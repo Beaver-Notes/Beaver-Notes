@@ -1,6 +1,6 @@
 import { mergeAttributes } from '@tiptap/core';
 import ListItem from '@tiptap/extension-list-item';
-import { centerElementInView } from '@/utils/ui/scroll';
+import { centerPosInView } from '@/utils/ui/scroll';
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -74,7 +74,7 @@ const Footnote = ListItem.extend({
               )
               .run();
 
-            centerElementInView(matchedFootnote.element);
+            centerPosInView(editor, matchedFootnote.from);
             return true;
           }
           return false;
