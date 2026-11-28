@@ -312,4 +312,113 @@ describe('focusFootnote', () => {
 
     editor.destroy();
   });
+
+  it('focus does not yank the page back to the top before the footnote glide lands', () => {
+    // focus() defaults to scrollIntoView:true. Its delayedFocus rAF asks
+    // ProseMirror to scroll the selection into view natively, which competes
+    // with the glide below and can snap the page back to the reference at the
+    // top. Mirror the known-good heading jump: disable that native scroll.
+    const frames = [];
+    let now = 0;
+    vi.stubGlobal('requestAnimationFrame', (cb) => frames.push(cb));
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
+    Object.defineProperty(window, 'scrollY', {
+      configurable: true,
+      writable: true,
+      value: 3000,
+    });
+    vi.spyOn(window, 'scrollTo').mockImplementation((_x, y) => {
+      window.scrollY = Math.max(0, y);
+    });
+    // jsdom's scrollBy is a no-op; make it really move the page so the
+    // focus-induced native scroll is observable. ProseMirror's
+    // scrollRectIntoView uses scrollBy for the document scroller.
+    const scrollBySpy = vi.spyOn(window, 'scrollBy').mockImplementation((_x, y) => {
+      window.scrollY = Math.max(0, window.scrollY + y);
+    });
+    vi.spyOn(window, 'matchMedia').mockImplementation(() => ({
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+
+    // Attach to the document so ProseMirror's scrollRectIntoView can walk up
+    // to document.body (where it scrolls the window).
+    const mount = document.createElement('div');
+    document.body.appendChild(mount);
+    const editor = new Editor({
+      element: mount,
+      content: contentWithTwoFootnotes,
+      extensions: [Document, Paragraph, Text, Footnote, Footnotes, FootnoteReference],
+      enableCoreExtensions: { paste: false, textDirection: false },
+    });
+
+    const block = editor.view.dom.querySelector('ol');
+    const targetLi = block?.querySelector('li[data-id="fn2"]');
+    expect(targetLi).not.toBeNull();
+
+    const rects = new Map([
+      [block, { ...emptyRect, top: 5000, height: 400, bottom: 5400 }],
+      [targetLi, { ...emptyRect, top: 5300, height: 40, bottom: 5340 }],
+    ]);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+      function () {
+        const rect = rects.get(this);
+        if (!rect) return emptyRect;
+        const top = rect.top - window.scrollY;
+        return { ...rect, top, bottom: top + rect.height };
+      }
+    );
+
+    // jsdom has no DOM selection, so give ProseMirror a real focus node inside
+    // the editor; otherwise scrollToSelection bails before measuring anything.
+    vi.spyOn(editor.view, 'domSelectionRange').mockReturnValue({
+      focusNode: targetLi,
+      anchorNode: targetLi,
+      focusOffset: 0,
+      anchorOffset: 0,
+    });
+    // Give the native scroll a measurable selection rect; with jsdom's zero
+    // rects ProseMirror skips scrolling and the race would be invisible.
+    vi.spyOn(editor.view, 'coordsAtPos').mockReturnValue({
+      top: -100000,
+      bottom: -99980,
+      left: 10,
+      right: 30,
+    });
+
+    const scrolledIntoView = [];
+    const dispatch = editor.view.dispatch.bind(editor.view);
+    vi.spyOn(editor.view, 'dispatch').mockImplementation((...args) => {
+      if (args[0]?.scrolledIntoView) scrolledIntoView.push(args[0]);
+      return dispatch(...args);
+    });
+
+    editor.commands.focusFootnote('fn2');
+
+    // frames[0] is focus()'s delayedFocus callback.
+    const focusFrame = frames.shift();
+    expect(focusFrame).toBeTypeOf('function');
+    now += 16;
+    focusFrame(now);
+
+    // The focus call must not trigger a native scroll back to the top.
+    expect(scrolledIntoView).toHaveLength(0);
+    expect(scrollBySpy).not.toHaveBeenCalled();
+    expect(window.scrollY).toBe(3000);
+
+    // The glide still lands on the referenced footnote.
+    for (let i = 0; i < 40 && frames.length; i += 1) {
+      const frame = frames.shift();
+      now += 16;
+      frame(now);
+    }
+    expect(window.scrollY).toBeGreaterThan(4800);
+    expect(window.scrollY).toBeLessThan(5000);
+
+    editor.destroy();
+    mount.remove();
+  });
 });

@@ -81,8 +81,9 @@ const Footnote = ListItem.extend({
             'data-id': id,
           });
           if (matchedFootnote) {
+            // Focus without letting ProseMirror auto-scroll; the glide below centers the note.
             chain()
-              .focus()
+              .focus(undefined, { scrollIntoView: false })
               .setTextSelection(
                 matchedFootnote.from + matchedFootnote.content.size
               )
