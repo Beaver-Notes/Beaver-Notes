@@ -116,10 +116,19 @@ function resolveThemeColors() {
   const read = (name, fallback) =>
     styles.getPropertyValue(name).trim() || fallback;
 
+  const bg = read('--app-theme-background', '#ffffff');
+  const fg = read('--text-dark', '#171717');
+  const muted = read('--text-muted', '#737373');
+  const border = read('--border-input', '#d1d5db');
+
   return {
-    bg: read('--app-theme-background', '#ffffff'),
-    fg: read('--text-dark', '#171717'),
-    muted: read('--text-muted', '#737373'),
+    bg,
+    fg,
+    muted,
+    line: border,
+    accent: fg,
+    surface: read('--bg-code', '#fafafa'),
+    border,
     transparent: true,
   };
 }

@@ -34,6 +34,16 @@ describe('mermaid-renderer', () => {
     unmount();
   });
 
+  it('emits explicit enrichment colors so fills do not depend on color-mix()', async () => {
+    const { host, unmount } = mount('graph TD\n  A --> B');
+    await nextTick();
+    const style = host.querySelector('.mermaid-viewer svg').getAttribute('style');
+    for (const name of ['--line', '--accent', '--surface', '--border']) {
+      expect(style).toMatch(new RegExp(`${name}:\\s*[^;]+`));
+    }
+    unmount();
+  });
+
   it('renders an SVG for pie', async () => {
     const { host, unmount } = mount('pie\n  "Cats" : 7\n  "Dogs" : 3');
     await nextTick();
