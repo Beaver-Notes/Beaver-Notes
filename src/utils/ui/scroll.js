@@ -2,7 +2,7 @@
 // (headings, search hits, footnote refs) glide instead of teleporting; the
 // cursor restore on note open deliberately stays instant and does not use this.
 
-const reduceMotion = () =>
+export const prefersReducedMotion = () =>
   typeof window.matchMedia === 'function' &&
   (window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
     document.documentElement.classList.contains('prefers-reduced-motion'));
@@ -41,7 +41,7 @@ function stopGlide() {
 export function scrollToTarget(scroller, measure, { duration = 450, onDone, ignoreLayoutDrift = false } = {}) {
   const c = scroller || window;
   stopGlide();
-  if (reduceMotion()) {
+  if (prefersReducedMotion()) {
     const goal = measure();
     if (goal != null) setTop(c, goal);
     onDone?.();
@@ -134,4 +134,59 @@ export function centerElementInView(el) {
     const r = el.getBoundingClientRect();
     return topOf(scroller) + r.top - center + r.height / 2;
   });
+}
+
+/**
+ * Edge auto-scroll for drags. The pointer keeps its own position (we only
+ * touch scrollTop) and every pointer update can redirect or stop the loop.
+ */
+export function createDragAutoScroller(container, { zone = 60, speed = 14 } = {}) {
+  let pointerY = null;
+  let frame = 0;
+  let expected = null;
+
+  function scrollStep() {
+    if (pointerY === null) return false;
+
+    const rect =
+      container === window
+        ? { top: 0, bottom: window.innerHeight }
+        : container.getBoundingClientRect();
+    let delta = 0;
+    if (pointerY < rect.top + zone) delta = -speed;
+    else if (pointerY > rect.bottom - zone) delta = speed;
+    if (!delta) return false;
+
+    const current = topOf(container);
+    // A manual scroll wins over the loop; don't pull the view back.
+    if (expected !== null && Math.abs(current - expected) > 1) return false;
+    setTop(container, current + delta);
+    expected = topOf(container);
+    return expected !== current;
+  }
+
+  function step() {
+    frame = 0;
+    if (scrollStep()) frame = requestAnimationFrame(step);
+  }
+
+  return {
+    update(clientY) {
+      pointerY = clientY;
+      if (prefersReducedMotion()) {
+        scrollStep();
+        return;
+      }
+      if (!frame) {
+        expected = null;
+        frame = requestAnimationFrame(step);
+      }
+    },
+    stop() {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      pointerY = null;
+      expected = null;
+    },
+  };
 }
