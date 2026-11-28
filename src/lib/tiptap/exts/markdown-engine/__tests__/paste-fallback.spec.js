@@ -11,8 +11,12 @@ vi.mock(import('@/utils/note/contentSecurity.js'), async (importOriginal) => {
   };
 });
 
-function makePasteHarness({ html = '', text = '', files = [] } = {}) {
-  const editor = { commands: { insertContent: vi.fn() } };
+function makePasteHarness({
+  html = '',
+  text = '',
+  files = [],
+  editor = { commands: { insertContent: vi.fn() } },
+} = {}) {
   const plugins = Paste.config.addProseMirrorPlugins.call({ editor });
   const handler = plugins[0].props.handleDOMEvents.paste;
   const event = {
@@ -32,6 +36,24 @@ function makePasteHarness({ html = '', text = '', files = [] } = {}) {
     },
   };
   return { editor, handler, event, view };
+}
+
+async function makeRealEditor() {
+  const { Editor } = await import('@tiptap/core');
+  const Doc = (await import('@tiptap/extension-document')).default;
+  const Paragraph = (await import('@tiptap/extension-paragraph')).default;
+  const Text = (await import('@tiptap/extension-text')).default;
+  return new Editor({ extensions: [Doc, Paragraph, Text], content: '<p></p>' });
+}
+
+function insertedRawText(calls) {
+  return calls
+    .map(([node]) => {
+      if (typeof node === 'string') return node;
+      if (node?.content) return node.content.map((child) => child.text || '').join('');
+      return '';
+    })
+    .join('');
 }
 
 describe('paste never loses content', () => {
@@ -67,7 +89,10 @@ describe('paste never loses content', () => {
     const handled = handler(view, event);
 
     expect(handled).toBe(true);
-    expect(editor.commands.insertContent).toHaveBeenCalledWith(text);
+    expect(editor.commands.insertContent).toHaveBeenCalledWith({
+      type: 'paragraph',
+      content: [{ type: 'text', text }],
+    });
   });
 
   it('falls back to raw text when HTML sanitizing throws', () => {
@@ -79,7 +104,59 @@ describe('paste never loses content', () => {
     const handled = handler(view, event);
 
     expect(handled).toBe(true);
-    expect(editor.commands.insertContent).toHaveBeenCalledWith('Hello world');
+    expect(editor.commands.insertContent).toHaveBeenCalledWith({
+      type: 'paragraph',
+      content: [{ type: 'text', text: 'Hello world' }],
+    });
+  });
+
+  it('inserts HTML-looking fallback text literally', async () => {
+    const text = '<div>A<script>B</script>C</div>';
+    vi.spyOn(MarkdownIt.prototype, 'render').mockImplementation(() => {
+      throw new Error('render failed');
+    });
+    const editor = await makeRealEditor();
+    try {
+      const { handler, event, view } = makePasteHarness({ text, editor });
+
+      const handled = handler(view, event);
+
+      expect(handled).toBe(true);
+      expect(editor.getText()).toBe(text);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it('inserts clipboard markup as text when HTML has no text counterpart', async () => {
+    const editor = await makeRealEditor();
+    try {
+      const { handler, event, view } = makePasteHarness({
+        html: '<hr>',
+        text: '',
+        editor,
+      });
+
+      const handled = handler(view, event);
+
+      expect(handled).toBe(true);
+      expect(editor.getText()).toBe('<hr>');
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it('inserts a paragraph for whitespace-only large paste', () => {
+    const text = ' '.repeat(40001);
+    const { editor, handler, event, view } = makePasteHarness({ text });
+
+    const handled = handler(view, event);
+
+    expect(handled).toBe(true);
+    expect(editor.commands.insertContent).toHaveBeenCalledWith({
+      type: 'paragraph',
+      content: [{ type: 'text', text }],
+    });
   });
 
   it('defers image-only paste before preventDefault', () => {
@@ -106,10 +183,11 @@ describe('paste never loses content', () => {
 
     expect(handled).toBe(true);
     await vi.waitFor(() => {
-      const inserted = editor.commands.insertContent.mock.calls.map((call) => call[0]).join('');
+      const inserted = insertedRawText(editor.commands.insertContent.mock.calls);
       expect(inserted).toContain('MARKER_A');
       expect(inserted).toContain('MARKER_B');
       expect(inserted).toContain('MARKER_C');
+      expect(inserted).toHaveLength(text.length - 1);
     });
   });
 });

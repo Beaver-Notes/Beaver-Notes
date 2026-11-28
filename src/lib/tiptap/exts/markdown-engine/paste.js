@@ -48,6 +48,21 @@ function getHtmlTextContent(html) {
   }
 }
 
+function insertRawText(editor, value) {
+  const text = typeof value === 'string' ? value : '';
+  return editor.commands.insertContent({
+    type: 'paragraph',
+    content: text ? [{ type: 'text', text }] : [],
+  });
+}
+
+function jsonToText(node) {
+  if (!node) return '';
+  if (node.type === 'hardBreak') return '\n';
+  if (typeof node.text === 'string') return node.text;
+  return (node.content || []).map(jsonToText).join('');
+}
+
 /**
  * One undo step for a streamed paste: the UndoManager groups consecutive
  * transactions within its captureTimeout, so a stopCapturing() before the
@@ -100,6 +115,10 @@ function splitMarkdownChunks(text, targetSize) {
 async function streamInsertMarkdown(editor, md, normalizedText) {
   const chunks = splitMarkdownChunks(normalizedText, PASTE_CHUNK_TARGET);
   stopUndoCapture(editor);
+  if (chunks.length === 0) {
+    insertRawText(editor, normalizedText);
+    return;
+  }
   for (let i = 0; i < chunks.length; i++) {
     try {
       const parsedHtml = md.render(chunks[i]);
@@ -115,7 +134,7 @@ async function streamInsertMarkdown(editor, md, normalizedText) {
       }
     } catch (error) {
       console.error('Error processing markdown chunk:', error);
-      editor.commands.insertContent(chunks[i]);
+      insertRawText(editor, chunks[i]);
     }
     // Yield: lets input events, the persistence timer and rendering run.
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -147,51 +166,19 @@ function getYjsBinding(editor) {
   }
 }
 
-export async function streamInsertHtml(editor, json) {
-  const blocks = json.content || [];
-  stopUndoCapture(editor);
-  const binding = getYjsBinding(editor);
-  const { absolutePositionToRelativePosition, relativePositionToAbsolutePosition } =
-    await import('@tiptap/y-tiptap');
+export async function streamInsertHtml(editor, json, fallbackText = '') {
+  try {
+    const blocks = json.content || [];
+    stopUndoCapture(editor);
+    const binding = getYjsBinding(editor);
+    const { absolutePositionToRelativePosition, relativePositionToAbsolutePosition } =
+      await import('@tiptap/y-tiptap');
 
-  let relCursor = null;
-  if (binding) {
-    try {
-      relCursor = absolutePositionToRelativePosition(
-        editor.state.selection.from,
-        binding.type,
-        binding.mapping,
-      );
-    } catch {
-      relCursor = null;
-    }
-  }
-
-  for (let i = 0; i < blocks.length; i += HTML_STREAM_BATCH) {
-    const batch = blocks.slice(i, i + HTML_STREAM_BATCH);
-    if (relCursor && binding) {
-      const pos = relativePositionToAbsolutePosition(
-        binding.doc,
-        binding.type,
-        relCursor,
-        binding.mapping,
-      );
-      if (pos === null) {
-        // The anchor was deleted or moved out of the fragment (user wiped the
-        // region mid-paste): fall back to the current selection.
-        editor.commands.insertContent(batch);
-      } else {
-        editor.commands.insertContentAt(pos, batch, { updateSelection: true });
-      }
-    } else {
-      editor.commands.insertContent(batch);
-    }
-    // Re-anchor at the end of the inserted batch (insertContentAt moves the
-    // selection there), so the next batch appends after this one.
+    let relCursor = null;
     if (binding) {
       try {
         relCursor = absolutePositionToRelativePosition(
-          editor.state.selection.to,
+          editor.state.selection.from,
           binding.type,
           binding.mapping,
         );
@@ -199,7 +186,49 @@ export async function streamInsertHtml(editor, json) {
         relCursor = null;
       }
     }
-    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    for (let i = 0; i < blocks.length; i += HTML_STREAM_BATCH) {
+      const batch = blocks.slice(i, i + HTML_STREAM_BATCH);
+      try {
+        if (relCursor && binding) {
+          const pos = relativePositionToAbsolutePosition(
+            binding.doc,
+            binding.type,
+            relCursor,
+            binding.mapping,
+          );
+          if (pos === null) {
+            // The anchor was deleted or moved out of the fragment (user wiped the
+            // region mid-paste): fall back to the current selection.
+            editor.commands.insertContent(batch);
+          } else {
+            editor.commands.insertContentAt(pos, batch, { updateSelection: true });
+          }
+        } else {
+          editor.commands.insertContent(batch);
+        }
+      } catch (error) {
+        console.error('Error streaming HTML batch:', error);
+        insertRawText(editor, batch.map(jsonToText).join('\n'));
+      }
+      // Re-anchor at the end of the inserted batch (insertContentAt moves the
+      // selection there), so the next batch appends after this one.
+      if (binding) {
+        try {
+          relCursor = absolutePositionToRelativePosition(
+            editor.state.selection.to,
+            binding.type,
+            binding.mapping,
+          );
+        } catch {
+          relCursor = null;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  } catch (error) {
+    console.error('Error streaming HTML:', error);
+    insertRawText(editor, fallbackText);
   }
 }
 
@@ -220,6 +249,7 @@ export const Paste = Extension.create({
 
               const html = clipboardData.getData('text/html');
               const text = clipboardData.getData('text/plain');
+              const fallbackText = text || getHtmlTextContent(html) || html;
 
               const { state } = view;
               const { $from } = state.selection;
@@ -296,13 +326,13 @@ export const Paste = Extension.create({
                   ) {
                     // Fire-and-forget: the handler stays synchronous (PM treats
                     // any truthy return as handled); preventDefault already ran.
-                    void streamInsertHtml(editor, json);
+                    void streamInsertHtml(editor, json, fallbackText);
                   } else {
                     insertIntelligently(json);
                   }
                 } catch (error) {
                   console.error('Error processing HTML:', error);
-                  editor.commands.insertContent(text || getHtmlTextContent(html));
+                  insertRawText(editor, fallbackText);
                   return true;
                 }
                 return true;
@@ -333,7 +363,7 @@ export const Paste = Extension.create({
                   insertIntelligently(json);
                 } catch (error) {
                   console.error('Error processing markdown:', error);
-                  editor.commands.insertContent(text);
+                  insertRawText(editor, text);
                   return true;
                 }
                 return true;
