@@ -244,6 +244,7 @@ import { debounce } from '@/utils/helpers';
 import { centerPosInView } from '@/utils/ui/scroll';
 import { useTranslations } from '@/composable/useTranslations';
 import { useSidebarAwareOverlay } from '@/composable/useSidebarAwareOverlay';
+import { useUiState } from '@/composable/useUiState';
 import { backend } from '@/lib/tauri-bridge';
 import { foldState } from '@/lib/foldable';
 import Mousetrap from '@/lib/mousetrap';
@@ -263,6 +264,8 @@ export default {
   setup(props) {
     const { translations } = useTranslations();
     const { boundsStyle } = useSidebarAwareOverlay();
+    const uiState = useUiState();
+    uiState.searchOpen = true;
     const mobileSearchInput = ref(null);
 
     // Presentation, not user agent: the unfolded Duo is a regular-width canvas
@@ -424,6 +427,7 @@ export default {
     });
 
     onUnmounted(() => {
+      uiState.searchOpen = false;
       if (!props.editor) return;
       state.query = '';
       state.replaceWith = '';

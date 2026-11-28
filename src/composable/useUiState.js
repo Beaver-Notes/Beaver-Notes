@@ -1,6 +1,7 @@
 import { reactive, ref } from 'vue';
 
 const inReaderMode = ref(false);
+const searchOpen = ref(false);
 const showPrompt = ref(false);
 const overlayCount = ref(0);
 const workspaceReady = ref(false);
@@ -15,6 +16,7 @@ function closeOverlay() {
 
 const state = reactive({
   inReaderMode,
+  searchOpen,
   showPrompt,
   overlayCount,
   workspaceReady,

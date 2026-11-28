@@ -45,6 +45,7 @@ vi.mock('@/composable/useTranslations', async () => {
 });
 
 import NoteSearch from '@/components/note/NoteSearch.vue';
+import { useUiState } from '@/composable/useUiState';
 
 function makeEditor({ text = '', results = [{ from: 4, to: 8 }, { from: 12, to: 16 }] } = {}) {
   const storage = { searchAndReplace: { results, resultIndex: 0 } };
@@ -114,10 +115,12 @@ describe('NoteSearch', () => {
     mousetrap.unbind.mockClear();
     foldState.isFoldable = false;
     foldState.orientation = 'none';
+    useUiState().searchOpen = false;
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    useUiState().searchOpen = false;
   });
 
   it('scrolls to the numeric result position when the down arrow is clicked', async () => {
@@ -152,6 +155,18 @@ describe('NoteSearch', () => {
 
     expect(wrapper.vm.state.query).toBe('Rome');
     expect(editor.commands.setSearchTerm).toHaveBeenCalledWith('Rome');
+  });
+
+  it('marks the shared UI state while the overlay is open and still moves the selection', async () => {
+    const editor = makeEditor({ text: 'Rome' });
+    const wrapper = mountSearch(editor);
+    await nextTick();
+
+    expect(useUiState().searchOpen).toBe(true);
+    expect(editor.commands.setTextSelection).toHaveBeenCalledWith({ from: 4, to: 8 });
+
+    wrapper.unmount();
+    expect(useUiState().searchOpen).toBe(false);
   });
 
   it('updates the result counter after navigating', async () => {

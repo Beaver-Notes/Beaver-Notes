@@ -249,10 +249,10 @@ export default {
     }
 
     const shouldShowMenuFn = ({ state }) =>
-      !uiState.inReaderMode && classifySelection(state) !== null;
+      !uiState.inReaderMode && !uiState.searchOpen && classifySelection(state) !== null;
 
     const currentMenuComponent = computed(() => {
-      if (!props.editor) return null;
+      if (!props.editor || uiState.searchOpen) return null;
       const kind = classifySelection(props.editor.state);
       if (kind === 'image') return 'note-bubble-menu-image';
       if (kind === 'video') return 'note-bubble-menu-video';
