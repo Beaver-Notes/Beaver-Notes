@@ -459,6 +459,10 @@ export default {
   container: note-search / inline-size;
 }
 
+.search-compact {
+  display: none;
+}
+
 @container note-search (max-width: 42rem) {
   .search-desktop {
     display: none;
@@ -467,10 +471,6 @@ export default {
   .search-compact {
     display: block;
   }
-}
-
-.search-compact {
-  display: none;
 }
 
 .runtime-compact .search-desktop {

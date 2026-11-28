@@ -213,4 +213,18 @@ describe('NoteSearch', () => {
     expect(source).toContain('container: note-search / inline-size;');
     expect(source).toContain('@container note-search (max-width: 42rem)');
   });
+
+  it('lets the container query override the compact base rule', () => {
+    const source = readFileSync(
+      resolve(process.cwd(), 'src/components/note/NoteSearch.vue'),
+      'utf8',
+    );
+    const baseRule = source.indexOf('.search-compact {\n  display: none;');
+    const containerRule = source.indexOf(
+      '@container note-search (max-width: 42rem)',
+    );
+
+    expect(baseRule).toBeGreaterThan(-1);
+    expect(containerRule).toBeGreaterThan(baseRule);
+  });
 });

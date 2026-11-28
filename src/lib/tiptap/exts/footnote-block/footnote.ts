@@ -3,14 +3,17 @@ import ListItem from '@tiptap/extension-list-item';
 import { centerElementInView, centerPosInView } from '@/utils/ui/scroll';
 
 let flashTimer = 0;
+let flashedFootnote: HTMLElement | null = null;
 
 function flashFootnote(el: HTMLElement) {
   window.clearTimeout(flashTimer);
+  if (flashedFootnote) flashedFootnote.classList.remove('footnote-target');
+  flashedFootnote = el;
   el.classList.add('footnote-target');
-  flashTimer = window.setTimeout(
-    () => el.classList.remove('footnote-target'),
-    1200,
-  );
+  flashTimer = window.setTimeout(() => {
+    if (flashedFootnote === el) flashedFootnote = null;
+    el.classList.remove('footnote-target');
+  }, 1200);
 }
 
 declare module '@tiptap/core' {

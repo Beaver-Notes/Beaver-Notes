@@ -264,4 +264,52 @@ describe('focusFootnote', () => {
 
     editor.destroy();
   });
+
+  it('clears the previous highlight when another footnote is clicked', () => {
+    vi.useFakeTimers();
+    const harness = makeScrollHarness();
+    const editor = new Editor({
+      content: contentWithTwoFootnotes,
+      extensions: [Document, Paragraph, Text, Footnote, Footnotes, FootnoteReference],
+      enableCoreExtensions: { paste: false, textDirection: false },
+    });
+
+    const block = editor.view.dom.querySelector('ol');
+    const first = block?.querySelector('li[data-id="fn1"]');
+    const second = block?.querySelector('li[data-id="fn2"]');
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+
+    const rects = new Map([
+      [block, { ...emptyRect, top: 5000, height: 400, bottom: 5400 }],
+      [first, { ...emptyRect, top: 5100, height: 40, bottom: 5140 }],
+      [second, { ...emptyRect, top: 5300, height: 40, bottom: 5340 }],
+    ]);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+      function () {
+        const rect = rects.get(this);
+        if (!rect) return emptyRect;
+        const top = rect.top - window.scrollY;
+        return { ...rect, top, bottom: top + rect.height };
+      }
+    );
+
+    editor.commands.focusFootnote('fn1');
+    harness.drain();
+    expect(first.classList.contains('footnote-target')).toBe(true);
+
+    vi.advanceTimersByTime(100);
+    editor.commands.focusFootnote('fn2');
+    harness.drain();
+    expect(second.classList.contains('footnote-target')).toBe(true);
+
+    vi.advanceTimersByTime(1100);
+    expect(first.classList.contains('footnote-target')).toBe(false);
+    expect(second.classList.contains('footnote-target')).toBe(true);
+
+    vi.advanceTimersByTime(100);
+    expect(second.classList.contains('footnote-target')).toBe(false);
+
+    editor.destroy();
+  });
 });
