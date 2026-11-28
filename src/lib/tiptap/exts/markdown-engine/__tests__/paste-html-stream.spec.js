@@ -51,6 +51,26 @@ describe('streamInsertHtml (large HTML paste)', () => {
     expect(insertCalls[0].length).toBe(1);
   });
 
+  it('inserts a failed batch as literal text instead of dropping it', async () => {
+    const blocks = [
+      { type: 'paragraph', content: [{ type: 'text', text: 'b0' }] },
+      { type: 'paragraph', content: [{ type: 'text', text: 'b1' }] },
+    ];
+    editor.commands.insertContent.mockImplementationOnce(() => {
+      throw new Error('insert failed');
+    });
+
+    await expect(
+      streamInsertHtml(editor, { type: 'doc', content: blocks }, 'full fallback'),
+    ).resolves.toBeUndefined();
+
+    expect(insertCalls).toHaveLength(1);
+    expect(insertCalls[0]).toEqual({
+      type: 'paragraph',
+      content: [{ type: 'text', text: 'b0\nb1' }],
+    });
+  });
+
   it('calls stopCapturing before the first insert', async () => {
     const blocks = Array.from({ length: 200 }, (_, i) => ({
       type: 'paragraph',
