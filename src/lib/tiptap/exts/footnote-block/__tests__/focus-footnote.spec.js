@@ -421,4 +421,23 @@ describe('focusFootnote', () => {
     editor.destroy();
     mount.remove();
   });
+
+  it('prevents the reference link from changing the hash', () => {
+    const editor = new Editor({
+      content,
+      extensions: [Document, Paragraph, Text, Footnote, Footnotes, FootnoteReference],
+      enableCoreExtensions: { paste: false, textDirection: false },
+    });
+    const link = editor.view.dom.querySelector('a.footnote-ref');
+    expect(link).not.toBeNull();
+
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+    link.dispatchEvent(event);
+
+    // Without this, the hash change is treated as a route change and the app's
+    // router hook resets the note scroll position to zero.
+    expect(event.defaultPrevented).toBe(true);
+
+    editor.destroy();
+  });
 });

@@ -103,6 +103,22 @@ const FootnoteReference = Node.create({
       new Plugin({
         key: new PluginKey('footnoteRefClick'),
 
+        // handleClickOn runs on mouseup, too late to stop the anchor's click
+        // from changing the hash and triggering the router's scroll reset.
+        view(view) {
+          const preventHashNavigation = (event: MouseEvent) => {
+            if ((event.target as Element | null)?.closest(`a.${REF_CLASS}`)) {
+              event.preventDefault();
+            }
+          };
+          view.dom.addEventListener('click', preventHashNavigation, true);
+          return {
+            destroy() {
+              view.dom.removeEventListener('click', preventHashNavigation, true);
+            },
+          };
+        },
+
         props: {
           // click the footnote reference once to get focus, click twice to scroll to the footnote
           handleClickOn(view, pos, node, nodePos, event) {
