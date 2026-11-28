@@ -1,4 +1,4 @@
-import { ref } from 'vue';
+import { onScopeDispose, ref } from 'vue';
 
 import { useFolderStore } from '@/store/folder';
 import { useNoteStore } from '@/store/note';
@@ -6,6 +6,10 @@ import {
   createFullSizeCardGhost,
   createAnimatedStackGhost,
 } from '@/utils/ui/ghost.js';
+import {
+  createDragAutoScroller,
+  scrollContainerOf,
+} from '@/utils/ui/scroll.js';
 
 export function useDragAndDrop({ selectedItems, clearSelection }) {
   const noteStore = useNoteStore();
@@ -18,9 +22,25 @@ export function useDragAndDrop({ selectedItems, clearSelection }) {
   const touchDragPayload = ref(null);
 
   let touchGhost = null;
-  let touchAutoScrollRaf = null;
-  const AUTO_SCROLL_ZONE = 60;
-  const AUTO_SCROLL_SPEED = 18;
+  let dragAutoScroll = null;
+
+  function onWindowDragOver(event) {
+    dragAutoScroll?.update(event.clientY);
+  }
+
+  function startDragAutoScroll(anchor) {
+    if (!anchor) return;
+    dragAutoScroll = createDragAutoScroller(scrollContainerOf(anchor));
+    window.addEventListener('dragover', onWindowDragOver);
+  }
+
+  function stopDragAutoScroll() {
+    window.removeEventListener('dragover', onWindowDragOver);
+    dragAutoScroll?.stop();
+    dragAutoScroll = null;
+  }
+
+  onScopeDispose(stopDragAutoScroll);
 
   function getIdsForDrag(kind, id) {
     const key = `${kind}-${id}`;
@@ -56,6 +76,7 @@ export function useDragAndDrop({ selectedItems, clearSelection }) {
       `[data-item-id="note-${noteId}"]`,
     );
     sourceElement?.setAttribute('data-dragging', '');
+    startDragAutoScroll(sourceElement);
     const noteIds = getIdsForDrag('note', noteId);
 
     const selectedElements = noteIds
@@ -97,6 +118,7 @@ export function useDragAndDrop({ selectedItems, clearSelection }) {
       `[data-item-id="folder-${folderId}"]`,
     );
     sourceElement?.setAttribute('data-dragging', '');
+    startDragAutoScroll(sourceElement);
     const folderIds = getIdsForDrag('folder', folderId);
 
     const selectedElements = folderIds
@@ -132,6 +154,7 @@ export function useDragAndDrop({ selectedItems, clearSelection }) {
   }
 
   function handleDragEnd() {
+    stopDragAutoScroll();
     document
       .querySelectorAll('[data-dragging]')
       .forEach((el) => el.removeAttribute('data-dragging'));
@@ -277,6 +300,8 @@ export function useDragAndDrop({ selectedItems, clearSelection }) {
     if (kind === 'folder') draggedFolderId.value = id;
 
     positionTouchGhost(touch);
+    startDragAutoScroll(sourceElement);
+    dragAutoScroll?.update(touch.clientY);
   }
 
   function updateTouchDrag(touch) {
@@ -285,10 +310,7 @@ export function useDragAndDrop({ selectedItems, clearSelection }) {
     positionTouchGhost(touch);
 
     // Edge auto-scroll so off-screen folders are reachable
-    const y = touch.clientY;
-    const viewportHeight = window.innerHeight;
-    if (y < AUTO_SCROLL_ZONE) window.scrollBy(0, -AUTO_SCROLL_SPEED);
-    else if (y > viewportHeight - AUTO_SCROLL_ZONE) window.scrollBy(0, AUTO_SCROLL_SPEED);
+    dragAutoScroll?.update(touch.clientY);
 
     const target = document
       .elementFromPoint(touch.clientX, touch.clientY)
@@ -329,10 +351,6 @@ export function useDragAndDrop({ selectedItems, clearSelection }) {
       touchGhost.parentNode.removeChild(touchGhost);
     }
     touchGhost = null;
-    if (touchAutoScrollRaf) {
-      cancelAnimationFrame(touchAutoScrollRaf);
-      touchAutoScrollRaf = null;
-    }
   }
 
   function cancelTouchDrag() {

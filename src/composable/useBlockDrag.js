@@ -13,6 +13,10 @@
  */
 import { ref, unref } from 'vue';
 import { NodeSelection } from '@tiptap/pm/state';
+import {
+  createDragAutoScroller,
+  scrollContainerOf,
+} from '@/utils/ui/scroll.js';
 
 const LONG_PRESS_MS = 450;
 const SCROLL_VS_DRAG_PX = 6;
@@ -33,6 +37,12 @@ export function useBlockDrag({
   let pressStart = null;
   let pressBlockPos = null;
   let dragStarted = false;
+  let autoScroll = null;
+
+  function stopAutoScroll() {
+    autoScroll?.stop();
+    autoScroll = null;
+  }
 
   // `enabled` may be a plain boolean or a computed ref (NoteEditor passes one).
   const isEnabled = () => Boolean(unref(enabled));
@@ -172,6 +182,10 @@ export function useBlockDrag({
       dragTargetPos.value = pressBlockPos;
       setHint(pressBlockPos, HINT_SOURCE);
       setHint(pressBlockPos, HINT_TARGET);
+      autoScroll = createDragAutoScroller(
+        scrollContainerOf(editor.value.view.dom),
+      );
+      autoScroll.update(touch.clientY);
       onDragStart?.(pressBlockPos);
     }, LONG_PRESS_MS);
   }
@@ -195,6 +209,7 @@ export function useBlockDrag({
     }
 
     event.preventDefault();
+    autoScroll?.update(touch.clientY);
 
     const block = findBlockPosAt(touch.clientX, touch.clientY);
     if (block && block.pos !== dragSourcePos.value) {
@@ -244,6 +259,7 @@ export function useBlockDrag({
     dragSourcePos.value = null;
     dragTargetPos.value = null;
     clearHints();
+    stopAutoScroll();
   }
 
   function resetPress() {
@@ -256,6 +272,7 @@ export function useBlockDrag({
     dragSourcePos.value = null;
     dragTargetPos.value = null;
     clearHints();
+    stopAutoScroll();
   }
 
   function bindBlockDrag(element) {

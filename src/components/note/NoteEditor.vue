@@ -71,6 +71,10 @@ import CollaborationCursor from '@tiptap/extension-collaboration-caret';
 import { CommentExtension } from '@sereneinserenade/tiptap-comment-extension';
 import { isIPadRuntime } from '@/lib/tauri/runtime';
 import { useBlockDrag } from '@/composable/useBlockDrag';
+import {
+  createDragAutoScroller,
+  scrollContainerOf,
+} from '@/utils/ui/scroll.js';
 import NoteBubbleMenu from './NoteBubbleMenu.vue';
 import TableHandle from '@/lib/tiptap/exts/table/TableHandle.vue';
 import TableSelectionOverlay from '@/lib/tiptap/exts/table/TableSelectionOverlay.vue';
@@ -163,52 +167,21 @@ export default {
         .run();
     }
 
-    const SCROLL_ZONE = 40;
-    const SCROLL_SPEED = 8;
-    let dragScrollRafId = null;
-    let lastClientY = 0;
-
-    function isOverEditor(x, y) {
-      if (!editor.value) return false;
-      const rect = editor.value.view.dom.getBoundingClientRect();
-      return (
-        x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
-      );
-    }
-
-    function tickDragScroll() {
-      dragScrollRafId = null;
-      const viewportHeight = window.innerHeight;
-      let deltaY = 0;
-      if (lastClientY < SCROLL_ZONE) {
-        deltaY = -SCROLL_SPEED;
-      } else if (lastClientY > viewportHeight - SCROLL_ZONE) {
-        deltaY = SCROLL_SPEED;
-      }
-      if (deltaY !== 0) {
-        const before = window.scrollY;
-        window.scrollBy(0, deltaY);
-        if (window.scrollY !== before + deltaY) {
-          window.scrollTo(0, before + deltaY);
-        }
-        dragScrollRafId = requestAnimationFrame(tickDragScroll);
-      }
-    }
+    let dragAutoScroll = null;
 
     function onDragOver(e) {
-      if (!editor.value) return;
-      if (!isOverEditor(e.clientX, e.clientY)) return;
-      lastClientY = e.clientY;
-      if (!dragScrollRafId) {
-        dragScrollRafId = requestAnimationFrame(tickDragScroll);
+      if (!isDragging.value || !editor.value) return;
+      if (!dragAutoScroll) {
+        dragAutoScroll = createDragAutoScroller(
+          scrollContainerOf(editor.value.view.dom),
+        );
       }
+      dragAutoScroll.update(e.clientY);
     }
 
     function onDragEnd() {
-      if (dragScrollRafId) {
-        cancelAnimationFrame(dragScrollRafId);
-        dragScrollRafId = null;
-      }
+      dragAutoScroll?.stop();
+      dragAutoScroll = null;
     }
 
     function onDrop() {
@@ -237,10 +210,7 @@ export default {
       window.removeEventListener('dragover', onDragOver);
       window.removeEventListener('dragend', onDragEnd);
       window.removeEventListener('drop', onDrop);
-      if (dragScrollRafId) {
-        cancelAnimationFrame(dragScrollRafId);
-        dragScrollRafId = null;
-      }
+      onDragEnd();
       if (blockDragUnbind) {
         blockDragUnbind();
         blockDragUnbind = null;
