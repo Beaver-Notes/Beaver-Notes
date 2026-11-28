@@ -35,7 +35,7 @@
             <div
               class="absolute right-2 rtl:left-2 top-1/2 -translate-y-1/2 text-xs opacity-50 font-medium tabular-nums pointer-events-none"
             >
-              {{ props.editor?.storage?.searchAndReplace?.resultIndex + 1 || 0 }}/{{ props.editor?.storage?.searchAndReplace?.results?.length || 0 }}
+              {{ state.resultIndex + 1 || 0 }}/{{ state.resultCount }}
             </div>
           </div>
 
@@ -62,7 +62,7 @@
           <div class="flex items-center shrink-0">
             <ui-button
               v-keep-focus
-              :disabled="!state.query"
+              :disabled="!state.query || state.resultCount === 0"
               icon
               @click="findPreviousResult"
             >
@@ -70,7 +70,7 @@
             </ui-button>
             <ui-button
               v-keep-focus
-              :disabled="!state.query"
+              :disabled="!state.query || state.resultCount === 0"
               icon
               @click="findNextResult"
             >
@@ -127,24 +127,14 @@
             <div
               class="absolute right-2 rtl:left-2 top-1/2 transform -translate-y-1/2 text-sm opacity-40 font-medium"
             >
-              {{
-                props.editor?.storage?.searchAndReplace?.resultIndex + 1 || 0
-              }}
-              /
-              {{
-                props.editor?.storage?.searchAndReplace?.results?.length || 0
-              }}
+              {{ state.resultIndex + 1 || 0 }}/{{ state.resultCount }}
             </div>
           </div>
 
           <div class="flex items-center space-x-1">
             <ui-button
               v-keep-focus
-              :disabled="
-                !state.query ||
-                (props.editor?.storage?.searchAndReplace?.results?.length ||
-                  0) === 0
-              "
+              :disabled="!state.query || state.resultCount === 0"
               icon
               class="p-2"
               @click="findPreviousResult"
@@ -157,11 +147,7 @@
 
             <ui-button
               v-keep-focus
-              :disabled="
-                !state.query ||
-                (props.editor?.storage?.searchAndReplace?.results?.length ||
-                  0) === 0
-              "
+              :disabled="!state.query || state.resultCount === 0"
               icon
               class="p-2"
               @click="findNextResult"
@@ -280,7 +266,9 @@ export default {
     // Presentation, not user agent: the unfolded Duo is a regular-width canvas
     // and gets the single-row layout.
     const isMobile = backend.isMobileRuntime() && !foldState.isFoldable;
-    const runtimeCompact = computed(() => isMobile || foldState.isFoldable);
+    const runtimeCompact = computed(
+      () => isMobile || (foldState.isFoldable && foldState.orientation !== 'none'),
+    );
 
     const wrapperStyle = computed(() => {
       return {
@@ -295,13 +283,23 @@ export default {
       useRegex: false,
       caseSensitive: false,
       showReplace: false, // Added for mobile toggle
+      resultIndex: -1,
+      resultCount: 0,
     });
+
+    function syncSearchState() {
+      const { results, resultIndex } =
+        props.editor?.storage?.searchAndReplace || {};
+      state.resultIndex = resultIndex ?? -1;
+      state.resultCount = results?.length || 0;
+    }
 
     function toggleRegex() {
       if (!props.editor) return;
       state.useRegex = !state.useRegex;
       props.editor.commands.setSearchTerm(state.query);
       props.editor.commands.setCaseSensitive(state.caseSensitive);
+      syncSearchState();
     }
 
     function clearSearch() {
@@ -311,6 +309,7 @@ export default {
       props.editor.commands.setSearchTerm('');
       props.editor.commands.setReplaceTerm('');
       props.editor.commands.resetIndex();
+      syncSearchState();
     }
 
     // The search extension rebuilds full-document decorations on every term
@@ -347,6 +346,7 @@ export default {
         props.editor.storage?.searchAndReplace || {};
       const position = results?.[resultIndex];
 
+      syncSearchState();
       if (!position) return;
 
       props.editor.commands.setTextSelection(position);
@@ -356,7 +356,7 @@ export default {
         if (props.editor.isDestroyed) return;
         try {
           props.editor.commands.setTextSelection(position);
-          if (!centerPosInView(props.editor, position)) {
+          if (!centerPosInView(props.editor, position.from)) {
             props.editor.commands.scrollIntoView();
           }
         } catch {
@@ -381,6 +381,7 @@ export default {
       if (!props.editor) return;
       state.caseSensitive = !state.caseSensitive;
       props.editor.commands.setCaseSensitive(state.caseSensitive);
+      syncSearchState();
     }
 
     const shortcuts = {
@@ -402,7 +403,10 @@ export default {
       const { from, to } = editorState.selection;
       const text = editorState.doc.textBetween(from, to, ' ');
 
-      if (text) state.query = text;
+      if (text) {
+        state.query = text;
+        startSearch();
+      }
 
       nextTick(() => {
         const el =
@@ -446,10 +450,6 @@ export default {
 </script>
 
 <style scoped>
-.search-overlay {
-  container: search-overlay / inline-size;
-}
-
 .search-compact {
   display: none;
 }
@@ -460,15 +460,5 @@ export default {
 
 .runtime-compact .search-compact {
   display: block;
-}
-
-@container search-overlay (max-width: 42rem) {
-  .search-desktop {
-    display: none;
-  }
-
-  .search-compact {
-    display: block;
-  }
 }
 </style>
