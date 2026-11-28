@@ -39,6 +39,15 @@ function htmlToJSON(html) {
   return ensurePasteParser().parse(dom).toJSON();
 }
 
+function getHtmlTextContent(html) {
+  try {
+    const dom = new window.DOMParser().parseFromString(html, 'text/html');
+    return dom.body.textContent || '';
+  } catch {
+    return '';
+  }
+}
+
 /**
  * One undo step for a streamed paste: the UndoManager groups consecutive
  * transactions within its captureTimeout, so a stopCapturing() before the
@@ -92,16 +101,21 @@ async function streamInsertMarkdown(editor, md, normalizedText) {
   const chunks = splitMarkdownChunks(normalizedText, PASTE_CHUNK_TARGET);
   stopUndoCapture(editor);
   for (let i = 0; i < chunks.length; i++) {
-    const parsedHtml = md.render(chunks[i]);
-    const json = htmlToJSON(parsedHtml);
-    if (i === 0) {
-      const unwrapped =
-        json.type === 'doc' && json.content?.length === 1 && json.content[0].type === 'paragraph'
-          ? json.content[0].content || []
-          : json;
-      editor.commands.insertContent(unwrapped);
-    } else {
-      editor.commands.insertContent(json);
+    try {
+      const parsedHtml = md.render(chunks[i]);
+      const json = htmlToJSON(parsedHtml);
+      if (i === 0) {
+        const unwrapped =
+          json.type === 'doc' && json.content?.length === 1 && json.content[0].type === 'paragraph'
+            ? json.content[0].content || []
+            : json;
+        editor.commands.insertContent(unwrapped);
+      } else {
+        editor.commands.insertContent(json);
+      }
+    } catch (error) {
+      console.error('Error processing markdown chunk:', error);
+      editor.commands.insertContent(chunks[i]);
     }
     // Yield: lets input events, the persistence timer and rendering run.
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -247,32 +261,32 @@ export const Paste = Extension.create({
                   if (isImageOnlyHtml(html)) return false;
                 }
                 event.preventDefault();
-                const doc = sanitizeImportedHtml(html);
-                const container = doc.body;
-
-                container.querySelectorAll('a').forEach((link) => {
-                  link.querySelectorAll('span').forEach((span) => {
-                    const textNode = document.createTextNode(
-                      span.textContent || ''
-                    );
-                    span.parentNode.replaceChild(textNode, span);
-                    for (const attr of span.attributes) {
-                      if (attr.name.startsWith('data-')) {
-                        link.setAttribute(
-                          attr.name,
-                          attr.value.replace(/&nbsp;/g, ' ')
-                        );
-                      }
-                    }
-                  });
-                });
-
-                container.innerHTML = container.innerHTML.replace(
-                  /&nbsp;/g,
-                  ' '
-                );
-
                 try {
+                  const doc = sanitizeImportedHtml(html);
+                  const container = doc.body;
+
+                  container.querySelectorAll('a').forEach((link) => {
+                    link.querySelectorAll('span').forEach((span) => {
+                      const textNode = document.createTextNode(
+                        span.textContent || ''
+                      );
+                      span.parentNode.replaceChild(textNode, span);
+                      for (const attr of span.attributes) {
+                        if (attr.name.startsWith('data-')) {
+                          link.setAttribute(
+                            attr.name,
+                            attr.value.replace(/&nbsp;/g, ' ')
+                          );
+                        }
+                      }
+                    });
+                  });
+
+                  container.innerHTML = container.innerHTML.replace(
+                    /&nbsp;/g,
+                    ' '
+                  );
+
                   // Parse the sanitized container directly through the cached
                   // paste parser (no serialize/reparse, no schema rebuild).
                   const json = ensurePasteParser().parse(container).toJSON();
@@ -287,8 +301,9 @@ export const Paste = Extension.create({
                     insertIntelligently(json);
                   }
                 } catch (error) {
-                  console.error('Error generating JSON from HTML:', error);
-                  return false;
+                  console.error('Error processing HTML:', error);
+                  editor.commands.insertContent(text || getHtmlTextContent(html));
+                  return true;
                 }
                 return true;
               }
@@ -313,16 +328,13 @@ export const Paste = Extension.create({
                   }
 
                   const parsedHtml = md.render(normalizedText);
-                  const json = generateJSON(parsedHtml, [
-                    ...extensions,
-                    CollapseHeading,
-                    heading,
-                  ]);
+                  const json = htmlToJSON(parsedHtml);
 
                   insertIntelligently(json);
                 } catch (error) {
                   console.error('Error processing markdown:', error);
-                  return false;
+                  editor.commands.insertContent(text);
+                  return true;
                 }
                 return true;
               }

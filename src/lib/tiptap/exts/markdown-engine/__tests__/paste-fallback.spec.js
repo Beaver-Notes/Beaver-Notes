@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import MarkdownIt from 'markdown-it';
+import '@/lib/tiptap';
 import { Paste } from '../paste.js';
 
 vi.mock(import('@/utils/note/contentSecurity.js'), async (importOriginal) => {
@@ -94,7 +95,7 @@ describe('paste never loses content', () => {
     expect(event.preventDefault).not.toHaveBeenCalled();
   });
 
-  it('keeps every streamed chunk when Markdown rendering throws', () => {
+  it('keeps every streamed chunk when Markdown rendering throws', async () => {
     const text = ['MARKER_A', 'x'.repeat(20000), 'MARKER_B', 'x'.repeat(20000), 'MARKER_C'].join('\n\n');
     vi.spyOn(MarkdownIt.prototype, 'render').mockImplementation(() => {
       throw new Error('render failed');
@@ -104,9 +105,11 @@ describe('paste never loses content', () => {
     const handled = handler(view, event);
 
     expect(handled).toBe(true);
-    const inserted = editor.commands.insertContent.mock.calls.map((call) => call[0]).join('');
-    expect(inserted).toContain('MARKER_A');
-    expect(inserted).toContain('MARKER_B');
-    expect(inserted).toContain('MARKER_C');
+    await vi.waitFor(() => {
+      const inserted = editor.commands.insertContent.mock.calls.map((call) => call[0]).join('');
+      expect(inserted).toContain('MARKER_A');
+      expect(inserted).toContain('MARKER_B');
+      expect(inserted).toContain('MARKER_C');
+    });
   });
 });
