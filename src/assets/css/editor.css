@@ -236,6 +236,25 @@ img.ProseMirror-selectednode {
       animation: none;
     }
   }
+  .footnote-target {
+    border-radius: 0.25rem;
+    animation: footnote-target-flash 1.2s ease-out;
+  }
+  @keyframes footnote-target-flash {
+    0%,
+    60% {
+      background-color: hsl(var(--twc-secondary) / 0.25);
+    }
+    100% {
+      background-color: transparent;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .footnote-target {
+      animation: none;
+      background-color: transparent;
+    }
+  }
   .inline-code {
     @apply p-0.5 px-1;
   }

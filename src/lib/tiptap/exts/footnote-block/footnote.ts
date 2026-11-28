@@ -1,6 +1,17 @@
 import { mergeAttributes } from '@tiptap/core';
 import ListItem from '@tiptap/extension-list-item';
-import { centerPosInView } from '@/utils/ui/scroll';
+import { centerElementInView, centerPosInView } from '@/utils/ui/scroll';
+
+let flashTimer = 0;
+
+function flashFootnote(el: HTMLElement) {
+  window.clearTimeout(flashTimer);
+  el.classList.add('footnote-target');
+  flashTimer = window.setTimeout(
+    () => el.classList.remove('footnote-target'),
+    1200,
+  );
+}
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -74,7 +85,24 @@ const Footnote = ListItem.extend({
               )
               .run();
 
-            centerPosInView(editor, matchedFootnote.from);
+            const domNode = editor.view.nodeDOM(matchedFootnote.from);
+            let target: HTMLElement | null = null;
+            if (
+              domNode instanceof HTMLElement &&
+              domNode.getAttribute('data-id') === id
+            ) {
+              target = domNode;
+            } else {
+              target = editor.view.dom.querySelector(
+                `li[data-id="${id}"]`,
+              ) as HTMLElement | null;
+            }
+            if (target?.getBoundingClientRect().height > 0) {
+              centerElementInView(target, { ignoreLayoutDrift: true });
+              flashFootnote(target);
+            } else {
+              centerPosInView(editor, matchedFootnote.from);
+            }
             return true;
           }
           return false;

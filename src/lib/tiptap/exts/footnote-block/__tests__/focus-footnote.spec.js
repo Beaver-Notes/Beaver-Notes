@@ -35,9 +35,81 @@ const content = {
   ],
 };
 
+const contentWithTwoFootnotes = {
+  type: 'doc',
+  content: [
+    {
+      type: 'paragraph',
+      content: [
+        { type: 'text', text: 'Intro ' },
+        {
+          type: 'footnoteReference',
+          attrs: { 'data-id': 'fn1', referenceNumber: '1' },
+        },
+        { type: 'text', text: ' and ' },
+        {
+          type: 'footnoteReference',
+          attrs: { 'data-id': 'fn2', referenceNumber: '2' },
+        },
+      ],
+    },
+    {
+      type: 'footnotes',
+      content: [
+        {
+          type: 'footnote',
+          attrs: { 'data-id': 'fn1', id: 'fn:1' },
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'First note' }] },
+          ],
+        },
+        {
+          type: 'footnote',
+          attrs: { 'data-id': 'fn2', id: 'fn:2' },
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'Second note' }] },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
 const emptyRect = { top: 0, left: 0, width: 0, height: 0, right: 0, bottom: 0 };
 
+function makeScrollHarness() {
+  const frames = [];
+  let now = 0;
+  vi.stubGlobal('requestAnimationFrame', (cb) => frames.push(cb));
+  vi.stubGlobal('cancelAnimationFrame', () => {});
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
+  Object.defineProperty(window, 'scrollY', {
+    configurable: true,
+    writable: true,
+    value: 0,
+  });
+  vi.spyOn(window, 'scrollTo').mockImplementation((_x, y) => {
+    window.scrollY = Math.max(0, y);
+  });
+  vi.spyOn(window, 'matchMedia').mockImplementation(() => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  return {
+    drain() {
+      for (let i = 0; i < 40 && frames.length; i += 1) {
+        const frame = frames.shift();
+        now += 16;
+        frame(now);
+      }
+    },
+  };
+}
+
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -91,7 +163,10 @@ describe('focusFootnote', () => {
     ]);
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
       function () {
-        return rects.get(this) || emptyRect;
+        const rect = rects.get(this);
+        if (!rect) return emptyRect;
+        const top = rect.top - window.scrollY;
+        return { ...rect, top, bottom: top + rect.height };
       }
     );
 
@@ -113,6 +188,78 @@ describe('focusFootnote', () => {
     );
     // The footnote's top-level block (top 5000) is centered in an 800px
     // viewport, so the document must scroll near 4600 — not stay at the top.
+    expect(window.scrollY).toBeGreaterThan(4000);
+
+    editor.destroy();
+  });
+
+  it('centers the exact footnote and flashes it', () => {
+    vi.useFakeTimers();
+    const harness = makeScrollHarness();
+    const editor = new Editor({
+      content: contentWithTwoFootnotes,
+      extensions: [Document, Paragraph, Text, Footnote, Footnotes, FootnoteReference],
+      enableCoreExtensions: { paste: false, textDirection: false },
+    });
+
+    const footnotesBlock = editor.view.dom.querySelector('ol');
+    const targetLi = footnotesBlock?.querySelector('li[data-id="fn2"]');
+    expect(targetLi).not.toBeNull();
+
+    const rects = new Map([
+      [footnotesBlock, { ...emptyRect, top: 5000, height: 400, bottom: 5400 }],
+      [targetLi, { ...emptyRect, top: 5300, height: 40, bottom: 5340 }],
+    ]);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+      function () {
+        const rect = rects.get(this);
+        if (!rect) return emptyRect;
+        const top = rect.top - window.scrollY;
+        return { ...rect, top, bottom: top + rect.height };
+      }
+    );
+
+    editor.commands.focusFootnote('fn2');
+    harness.drain();
+
+    expect(window.scrollY).toBeGreaterThan(4800);
+    expect(window.scrollY).toBeLessThan(5000);
+    expect(targetLi.classList.contains('footnote-target')).toBe(true);
+
+    vi.advanceTimersByTime(1200);
+    expect(targetLi.classList.contains('footnote-target')).toBe(false);
+
+    editor.destroy();
+  });
+
+  it('falls back to the list block when the footnote has no layout box', () => {
+    const harness = makeScrollHarness();
+    const editor = new Editor({
+      content: contentWithTwoFootnotes,
+      extensions: [Document, Paragraph, Text, Footnote, Footnotes, FootnoteReference],
+      enableCoreExtensions: { paste: false, textDirection: false },
+    });
+
+    const footnotesBlock = editor.view.dom.querySelector('ol');
+    const targetLi = footnotesBlock?.querySelector('li[data-id="fn2"]');
+    expect(targetLi).not.toBeNull();
+
+    const rects = new Map([
+      [footnotesBlock, { ...emptyRect, top: 5000, height: 400, bottom: 5400 }],
+    ]);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+      function () {
+        const rect = rects.get(this);
+        if (!rect) return emptyRect;
+        const top = rect.top - window.scrollY;
+        return { ...rect, top, bottom: top + rect.height };
+      }
+    );
+
+    expect(() => {
+      editor.commands.focusFootnote('fn2');
+      harness.drain();
+    }).not.toThrow();
     expect(window.scrollY).toBeGreaterThan(4000);
 
     editor.destroy();

@@ -125,15 +125,19 @@ export function centerPosInView(editor, pos, options) {
 }
 
 /** Center a DOM element in its scroll container. */
-export function centerElementInView(el) {
+export function centerElementInView(el, options) {
   if (!el) return;
   const scroller = scrollContainerOf(el);
   const rect = rectOf(scroller);
   const center = rect.top + rect.height / 2;
-  scrollToTarget(scroller, () => {
-    const r = el.getBoundingClientRect();
-    return topOf(scroller) + r.top - center + r.height / 2;
-  });
+  scrollToTarget(
+    scroller,
+    () => {
+      const r = el.getBoundingClientRect();
+      return topOf(scroller) + r.top - center + r.height / 2;
+    },
+    { ...options },
+  );
 }
 
 /**
