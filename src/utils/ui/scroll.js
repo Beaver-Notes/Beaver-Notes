@@ -141,6 +141,30 @@ export function centerElementInView(el, options) {
 }
 
 /**
+ * Center an element that can be replaced mid-glide. ProseMirror re-renders a
+ * footnote's <li> when the selection moves; holding the old node makes its
+ * rect collapse to zero and the glide walks back to the top of the note.
+ */
+export function centerLiveElementInView(resolve, options) {
+  const first = resolve();
+  if (!first) return false;
+  const scroller = scrollContainerOf(first);
+  const rect = rectOf(scroller);
+  const center = rect.top + rect.height / 2;
+  scrollToTarget(
+    scroller,
+    () => {
+      const el = resolve();
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return r.height ? topOf(scroller) + r.top - center + r.height / 2 : null;
+    },
+    { ...options },
+  );
+  return true;
+}
+
+/**
  * Edge auto-scroll for drags. The pointer keeps its own position (we only
  * touch scrollTop) and every pointer update can redirect or stop the loop.
  */

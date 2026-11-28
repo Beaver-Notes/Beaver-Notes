@@ -422,6 +422,50 @@ describe('focusFootnote', () => {
     mount.remove();
   });
 
+  it('keeps centering when the footnote item is re-rendered during the glide', () => {
+    // Selecting a footnote makes ProseMirror re-render its list item. The
+    // glide must follow the live <li>, not the node captured on click — a
+    // detached node reports a zero rect and walks the page back to the top.
+    const harness = makeScrollHarness();
+    const editor = new Editor({
+      content: contentWithTwoFootnotes,
+      extensions: [Document, Paragraph, Text, Footnote, Footnotes, FootnoteReference],
+      enableCoreExtensions: { paste: false, textDirection: false },
+    });
+
+    const block = editor.view.dom.querySelector('ol');
+    const original = block?.querySelector('li[data-id="fn2"]');
+    expect(original).not.toBeNull();
+    const itemRect = { ...emptyRect, top: 5300, height: 40, bottom: 5340 };
+    const rects = new Map([
+      [block, { ...emptyRect, top: 5000, height: 400, bottom: 5400 }],
+      [original, itemRect],
+    ]);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+      function () {
+        const rect = rects.get(this);
+        if (!rect) return emptyRect;
+        const top = rect.top - window.scrollY;
+        return { ...rect, top, bottom: top + rect.height };
+      }
+    );
+
+    editor.commands.focusFootnote('fn2');
+
+    const replacement = original.cloneNode(true);
+    original.replaceWith(replacement);
+    rects.delete(original);
+    rects.set(replacement, itemRect);
+
+    harness.drain();
+
+    expect(window.scrollY).toBeGreaterThan(4800);
+    expect(window.scrollY).toBeLessThan(5000);
+    expect(replacement.classList.contains('footnote-target')).toBe(true);
+
+    editor.destroy();
+  });
+
   it('prevents the reference link from changing the hash', () => {
     const editor = new Editor({
       content,

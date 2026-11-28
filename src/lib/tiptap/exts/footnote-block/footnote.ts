@@ -1,6 +1,6 @@
 import { mergeAttributes } from '@tiptap/core';
 import ListItem from '@tiptap/extension-list-item';
-import { centerElementInView, centerPosInView } from '@/utils/ui/scroll';
+import { centerLiveElementInView, centerPosInView } from '@/utils/ui/scroll';
 
 let flashTimer = 0;
 let flashedFootnote: HTMLElement | null = null;
@@ -89,21 +89,28 @@ const Footnote = ListItem.extend({
               )
               .run();
 
-            const domNode = editor.view.nodeDOM(matchedFootnote.from);
-            let target: HTMLElement | null = null;
-            if (
-              domNode instanceof HTMLElement &&
-              domNode.getAttribute('data-id') === id
-            ) {
-              target = domNode;
-            } else {
-              target = editor.view.dom.querySelector(
+            const resolveTarget = (): HTMLElement | null => {
+              const domNode = editor.view.nodeDOM(matchedFootnote.from);
+              if (
+                domNode instanceof HTMLElement &&
+                domNode.getAttribute('data-id') === id
+              ) {
+                return domNode;
+              }
+              return editor.view.dom.querySelector(
                 `li[data-id="${id}"]`,
               ) as HTMLElement | null;
-            }
-            if (target?.getBoundingClientRect().height > 0) {
-              centerElementInView(target, { ignoreLayoutDrift: true });
-              flashFootnote(target);
+            };
+            if (resolveTarget()?.getBoundingClientRect().height > 0) {
+              // Re-resolve each frame: selecting the footnote re-renders its
+              // <li>, and a detached node would drag the glide to the top.
+              centerLiveElementInView(resolveTarget, {
+                ignoreLayoutDrift: true,
+                onDone: () => {
+                  const live = resolveTarget();
+                  if (live) flashFootnote(live);
+                },
+              });
             } else {
               centerPosInView(editor, matchedFootnote.from);
             }
