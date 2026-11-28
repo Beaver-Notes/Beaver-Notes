@@ -4,6 +4,7 @@
     :class="{ 'runtime-compact': runtimeCompact }"
     :style="wrapperStyle"
   >
+    <div class="note-search-frame w-full">
     <div
       class="pointer-events-auto relative bg-white dark:bg-neutral-900 border rounded-2xl shadow-lg overflow-hidden w-[min(100%,56rem)]"
     >
@@ -233,6 +234,7 @@
         </div>
       </div>
     </div>
+    </div>
   </div>
 </template>
 
@@ -326,6 +328,7 @@ export default {
       if (!props.editor) return;
       props.editor.commands.setReplaceTerm(state.replaceWith);
       debouncedTermSearch();
+      syncSearchState();
     }
 
     function findNextResult() {
@@ -389,6 +392,8 @@ export default {
       'alt+enter': replaceText,
       'mod+alt+enter': replaceAllText,
       enter: findNextResult,
+      up: findPreviousResult,
+      down: findNextResult,
     };
 
     const shortcutKeys = Object.keys(shortcuts);
@@ -450,6 +455,20 @@ export default {
 </script>
 
 <style scoped>
+.note-search-frame {
+  container: note-search / inline-size;
+}
+
+@container note-search (max-width: 42rem) {
+  .search-desktop {
+    display: none;
+  }
+
+  .search-compact {
+    display: block;
+  }
+}
+
 .search-compact {
   display: none;
 }

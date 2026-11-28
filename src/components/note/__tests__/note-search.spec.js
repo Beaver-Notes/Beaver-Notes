@@ -1,12 +1,17 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount } from '@vue/test-utils';
 import { nextTick } from 'vue';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 const { centerPosInView } = vi.hoisted(() => ({
   centerPosInView: vi.fn(() => true),
 }));
 const { foldState } = vi.hoisted(() => ({
   foldState: { isFoldable: false, orientation: 'none' },
+}));
+const { mousetrap } = vi.hoisted(() => ({
+  mousetrap: { bind: vi.fn(), unbind: vi.fn() },
 }));
 
 vi.mock('@/utils/helpers', () => ({ debounce: (fn) => fn }));
@@ -15,9 +20,7 @@ vi.mock('@/lib/foldable', () => ({ foldState }));
 vi.mock('@/lib/tauri-bridge', () => ({
   backend: { isMobileRuntime: () => false },
 }));
-vi.mock('@/lib/mousetrap', () => ({
-  default: { bind: vi.fn(), unbind: vi.fn() },
-}));
+vi.mock('@/lib/mousetrap', () => ({ default: mousetrap }));
 vi.mock('@/composable/useSidebarAwareOverlay', async () => {
   const { ref } = await import('vue');
   return { useSidebarAwareOverlay: () => ({ boundsStyle: ref({}) }) };
@@ -107,6 +110,8 @@ describe('NoteSearch', () => {
     });
     centerPosInView.mockClear();
     centerPosInView.mockReturnValue(true);
+    mousetrap.bind.mockClear();
+    mousetrap.unbind.mockClear();
     foldState.isFoldable = false;
     foldState.orientation = 'none';
   });
@@ -137,6 +142,7 @@ describe('NoteSearch', () => {
 
     expect(desktopButton(wrapper, 3).attributes('disabled')).toBeDefined();
     expect(desktopButton(wrapper, 4).attributes('disabled')).toBeDefined();
+    expect(wrapper.text()).toContain('0/0');
   });
 
   it('starts searching when a selection seeds the query on mount', async () => {
@@ -178,5 +184,33 @@ describe('NoteSearch', () => {
     const wrapper = mountSearch(makeEditor());
 
     expect(wrapper.classes()).toContain('runtime-compact');
+  });
+
+  it('navigates with the up and down keyboard arrows', async () => {
+    const editor = makeEditor();
+    const wrapper = mountSearch(editor);
+    wrapper.vm.state.query = 'Rome';
+    wrapper.vm.startSearch();
+    await nextTick();
+
+    const handler = mousetrap.bind.mock.calls[0][1];
+    handler({ preventDefault: vi.fn() }, 'down');
+    await nextTick();
+    expect(centerPosInView).toHaveBeenCalledWith(editor, 12);
+
+    handler({ preventDefault: vi.fn() }, 'up');
+    await nextTick();
+    expect(centerPosInView).toHaveBeenLastCalledWith(editor, 4);
+  });
+
+  it('uses a width container for the search card', () => {
+    const wrapper = mountSearch(makeEditor());
+    const source = readFileSync(
+      resolve(process.cwd(), 'src/components/note/NoteSearch.vue'),
+      'utf8',
+    );
+    expect(wrapper.find('.note-search-frame').exists()).toBe(true);
+    expect(source).toContain('container: note-search / inline-size;');
+    expect(source).toContain('@container note-search (max-width: 42rem)');
   });
 });
