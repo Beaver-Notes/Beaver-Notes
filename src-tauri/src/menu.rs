@@ -103,7 +103,19 @@ fn menu_text(lang: &str, key: &str, fallback: &str) -> String {
 pub(crate) fn rebuild_menu(app: &AppHandle, ctx: &MenuContext) -> Result<(), AppError> {
     remember_context(ctx);
     let menu = build_app_menu_for(app, ctx)?;
+    // set_menu() re-shows the native menu; reapply the user's hidden preference.
+    let was_visible = app
+        .get_webview_window(MAIN_WINDOW_LABEL)
+        .and_then(|window| window.is_menu_visible().ok())
+        .unwrap_or(true);
     let _ = app.set_menu(menu).map_err(to_error)?;
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        if was_visible {
+            window.show_menu().map_err(to_error)?;
+        } else {
+            window.hide_menu().map_err(to_error)?;
+        }
+    }
     Ok(())
 }
 
