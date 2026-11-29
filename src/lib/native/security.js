@@ -54,6 +54,13 @@ export function submitEncryptionPassword(
   });
 }
 
+export function changeEncryptionPassphrase(currentPassword, newPassword) {
+  return backend.invoke('encryption:changePassphrase', {
+    currentPassword,
+    newPassword,
+  });
+}
+
 export function enableEncryption(password) {
   return backend.invoke('encryption:enable', password);
 }

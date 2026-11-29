@@ -534,6 +534,46 @@ pub(crate) fn publish_key_params(app: &AppHandle, state: &AppState) -> Result<()
     Ok(())
 }
 
+/// Publish newly rewrapped key params to the sync folder. Existing params must
+/// unwrap to the same data key under the CURRENT passphrase; otherwise this is
+/// a different vault and must not be clobbered.
+pub(crate) fn write_rewrapped_key_params(
+    app: &AppHandle,
+    state: &AppState,
+    params: &KeyParams,
+    current_password: &str,
+    data_key: &[u8; 32],
+) -> Result<(), AppError> {
+    let Some(path) = sync_key_params_path(app, state)? else {
+        return Ok(());
+    };
+    // Scoped storage is handled by the JS side; raw fs writes would create a
+    // junk file for a `scoped:` pseudo-path.
+    if path.to_string_lossy().starts_with("scoped:") {
+        return Ok(());
+    }
+    if let Some(existing) = read_key_params(app, state)? {
+        let salt = hex::decode(existing.salt_hex.trim())?;
+        let kek = derive_kek_argon2id_with_params(
+            current_password,
+            &salt,
+            existing.argon2_memory_kib,
+            existing.argon2_iterations,
+            existing.argon2_parallelism,
+        )?;
+        let old_key = decrypt_bytes_with_key(&kek, &existing.wrapped_items_key)
+            .map_err(|_| AppError::Crypto(KEY_PARAMS_DIFFERENT_VAULT.into()))?;
+        if old_key != data_key {
+            return Err(AppError::Crypto(KEY_PARAMS_DIFFERENT_VAULT.into()));
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&path, serde_json::to_string_pretty(params)?)?;
+    Ok(())
+}
+
 pub(crate) fn read_key_params(
     app: &AppHandle,
     state: &AppState,
@@ -769,6 +809,41 @@ pub(crate) fn recover_key_from_code(
     let mut key = [0u8; 32];
     key.copy_from_slice(&raw);
     Ok(key)
+}
+
+/// Rewrap an existing vault under a new passphrase while preserving the data key,
+/// key id, previous keys, and recovery code. Never mint a fresh data key: every
+/// existing note was encrypted under the current one.
+pub(crate) fn rewrap_encryption_manifest(
+    manifest: &EncryptionManifest,
+    current_passphrase: &str,
+    new_passphrase: &str,
+) -> Result<(EncryptionManifest, [u8; 32], [u8; 32]), AppError> {
+    let (data_key, old_kek) = unlock_key_from_manifest(
+        manifest,
+        current_passphrase,
+        APP_ENCRYPTION_SCOPE,
+        APP_PASSWORD_CHECK,
+    )?;
+    let new_kek = derive_kek_from_manifest(manifest, new_passphrase)?;
+    let mut rewrapped = manifest.clone();
+    rewrapped.wrapped_key = encrypt_bytes_with_key(&new_kek, &data_key)?;
+    for prev in &mut rewrapped.previous_keys {
+        let envelope = WrappedKeyEnvelope {
+            nonce: prev.nonce.clone(),
+            cipher: prev.cipher.clone(),
+        };
+        let raw = decrypt_bytes_with_key(&old_kek, &envelope)?;
+        if raw.len() != 32 {
+            return Err(AppError::Crypto("Wrapped previous key is corrupted.".into()));
+        }
+        let mut key = [0_u8; 32];
+        key.copy_from_slice(&raw[..32]);
+        let wrapped = encrypt_bytes_with_key(&new_kek, &key)?;
+        prev.nonce = wrapped.nonce;
+        prev.cipher = wrapped.cipher;
+    }
+    Ok((rewrapped, data_key, new_kek))
 }
 
 /// Unwrap items key from manifest, return with derived KEK. Callers reuse KEK (Argon2id ~200ms).
@@ -1272,5 +1347,74 @@ mod tests {
             Some(&params_b),
             &manifest_a
         ));
+    }
+
+    #[test]
+    fn rewrap_encryption_manifest_preserves_data_key_and_old_keys() {
+        let (mut manifest, data_key, old_kek) =
+            create_encryption_manifest(APP_ENCRYPTION_SCOPE, APP_PASSWORD_CHECK, "old-passphrase")
+                .expect("manifest");
+        let previous_key = random_key();
+        let previous_wrapped =
+            encrypt_bytes_with_key(&old_kek, &previous_key).expect("wrap previous key");
+        manifest.previous_keys.push(PreviousWrappedKey {
+            id: generate_key_id(),
+            nonce: previous_wrapped.nonce,
+            cipher: previous_wrapped.cipher,
+        });
+        let recovery_code = generate_recovery_code(&mut manifest, &data_key).expect("recovery");
+        let password_check_before = manifest.password_check.clone();
+        let recovery_before = manifest.recovery_kek.clone();
+
+        let (rewrapped, new_data_key, new_kek) = rewrap_encryption_manifest(
+            &manifest,
+            "old-passphrase",
+            "new-passphrase",
+        )
+        .expect("rewrap");
+
+        assert_eq!(new_data_key, data_key);
+        assert_ne!(new_kek, old_kek);
+        assert!(unlock_key_from_manifest(
+            &rewrapped,
+            "old-passphrase",
+            APP_ENCRYPTION_SCOPE,
+            APP_PASSWORD_CHECK
+        )
+        .is_err());
+        let (unlocked, _) = unlock_key_from_manifest(
+            &rewrapped,
+            "new-passphrase",
+            APP_ENCRYPTION_SCOPE,
+            APP_PASSWORD_CHECK,
+        )
+        .expect("unlock with new passphrase");
+        assert_eq!(unlocked, data_key);
+        let previous_envelope = WrappedKeyEnvelope {
+            nonce: rewrapped.previous_keys[0].nonce.clone(),
+            cipher: rewrapped.previous_keys[0].cipher.clone(),
+        };
+        assert_eq!(
+            decrypt_bytes_with_key(&new_kek, &previous_envelope).expect("unwrap previous key"),
+            previous_key.to_vec()
+        );
+        assert_eq!(rewrapped.password_check.nonce, password_check_before.nonce);
+        assert_eq!(rewrapped.password_check.cipher, password_check_before.cipher);
+        match (&rewrapped.recovery_kek, &recovery_before) {
+            (Some(actual), Some(expected)) => {
+                assert_eq!(actual.nonce, expected.nonce);
+                assert_eq!(actual.cipher, expected.cipher);
+            }
+            (None, None) => {}
+            _ => panic!("recovery KEK changed during passphrase change"),
+        }
+        assert_eq!(
+            recover_key_from_code(&rewrapped, &recovery_code).expect("recovery still works"),
+            data_key
+        );
+        let params = key_params_from_manifest(&rewrapped).expect("key params");
+        let (derived, _) =
+            derive_items_key_from_params(&params, "new-passphrase").expect("derive new params");
+        assert_eq!(derived, data_key);
     }
 }

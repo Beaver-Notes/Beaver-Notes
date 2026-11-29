@@ -222,6 +222,7 @@ pub fn run() {
             commands::security::asset_crypto_migrate_dir,
             commands::security::encryption_get_state,
             commands::security::encryption_submit_password,
+            commands::security::encryption_change_passphrase,
             commands::security::encryption_enable,
             commands::security::encryption_unlock,
             commands::security::encryption_lock,

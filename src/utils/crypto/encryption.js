@@ -1,6 +1,7 @@
 import {
   getEncryptionState,
   submitEncryptionPassword,
+  changeEncryptionPassphrase,
   encryptNotePayload,
   decryptNotePayload,
   reconcileSyncKeyParams,
@@ -193,6 +194,38 @@ export async function verifyPassphrase(passphrase) {
     const msg = err?.message || String(err);
     logger.error('[encryption] verify failed:', msg);
     return { ok: false, error: msg };
+  }
+}
+
+export async function changePassphrase(currentPass, newPass) {
+  if (!currentPass?.trim() || !newPass?.trim()) {
+    return { ok: false, error: 'Enter your current and new vault key.' };
+  }
+
+  try {
+    const result = await changeEncryptionPassphrase(currentPass, newPass);
+    if (!result?.ok) {
+      return {
+        ok: false,
+        error: errorMessage(result?.error) || 'Unable to change the vault key.',
+      };
+    }
+    persistSecureBlobInBackground(BLOB_KEY, newPass, 'encryption');
+    state.enabled = !!result?.state?.enabled;
+    state.loaded = !!result?.state?.unlocked;
+    // Publish the rewrapped params as-is. Fetching/reconciling here would
+    // overwrite them with stale cloud params and strand the new passphrase.
+    const { publishCloudKeyParams } = await import('@/utils/sync/vault-key-params.js');
+    await publishCloudKeyParams().catch((e) =>
+      logger.warn('[encryption] sync key-params publish failed:', e)
+    );
+    return { ok: true };
+  } catch (err) {
+    logger.error('[encryption] passphrase change failed:', err);
+    return {
+      ok: false,
+      error: errorMessage(err) || 'Unable to change the vault key.',
+    };
   }
 }
 

@@ -61,6 +61,7 @@ const commandAliases = {
   'crypto:clearDecryptedCaches': 'encryption_clear_decrypted_caches',
   'encryption:getState': 'encryption_get_state',
   'encryption:submitPassword': 'encryption_submit_password',
+  'encryption:changePassphrase': 'encryption_change_passphrase',
   'encryption:enable': 'encryption_enable',
   'encryption:unlock': 'encryption_unlock',
   'encryption:lock': 'encryption_lock',
@@ -312,6 +313,11 @@ function normalizePayload(channel: Channel, payload: Payload): Record<string, un
         ...(payload?.createIfMissing != null
           ? withKeyVariants('create_if_missing', payload.createIfMissing)
           : {}),
+      };
+    case 'encryption:changePassphrase':
+      return {
+        ...withKeyVariants('current_password', payload?.currentPassword),
+        ...withKeyVariants('new_password', payload?.newPassword),
       };
     case 'encryption:enable':
       return withKeyVariants('password', payload);

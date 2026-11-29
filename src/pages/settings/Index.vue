@@ -759,7 +759,7 @@ import { clipboard } from '@/lib/tauri-bridge';
 import { isMacOSRuntime } from '@/lib/tauri/runtime';
 import {
   isKeyLoaded,
-  setupEncryption,
+  changePassphrase,
   verifyPassphrase,
   generateRecoveryCode,
 } from '@/utils/crypto/encryption.js';
@@ -1101,7 +1101,7 @@ export default {
                     }
                     try {
                       encryptionBusy.value = true;
-                      const setupResult = await setupEncryption(newPass);
+                      const setupResult = await changePassphrase(currentPass, newPass);
                       if (!setupResult.ok) {
                         encryptionError.value =
                           setupResult.error || 'Failed to change the vault key.';

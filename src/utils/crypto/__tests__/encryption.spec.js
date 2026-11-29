@@ -5,6 +5,7 @@ vi.mock('@/lib/native/security.js', () => ({
   hasRemoteKeyParams: vi.fn(),
   getEncryptionState: vi.fn(() => Promise.resolve({ enabled: true, unlocked: true })),
   submitEncryptionPassword: vi.fn(),
+  changeEncryptionPassphrase: vi.fn(),
   reconcileSyncKeyParams: vi.fn(() => Promise.resolve()),
   syncEncryptPayload: vi.fn(),
   syncDecryptPayload: vi.fn(),
@@ -47,13 +48,21 @@ vi.mock('@/lib/settings', () => ({
 }));
 
 import {
+  changePassphrase,
   adoptVaultKey,
   ensureKeyReadyForWrite,
   hasRemoteVaultKeyParams,
   setupEncryption,
   verifyPassphrase,
 } from '@/utils/crypto/encryption.js';
-import { adoptKeyParams, hasRemoteKeyParams, getEncryptionState, submitEncryptionPassword } from '@/lib/native/security.js';
+import {
+  adoptKeyParams,
+  changeEncryptionPassphrase,
+  hasRemoteKeyParams,
+  getEncryptionState,
+  submitEncryptionPassword,
+} from '@/lib/native/security.js';
+import { persistSecureBlobInBackground } from '@/utils/crypto/safeStorageBlob.js';
 import { getSettingSync } from '@/lib/settings';
 import { getSyncPath } from '@/utils/sync/path.js';
 import {
@@ -61,6 +70,39 @@ import {
   cloudKeyParamsAbsent,
   publishCloudKeyParams,
 } from '@/utils/sync/vault-key-params.js';
+
+describe('changePassphrase', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('rewraps through the native command and stores the new passphrase', async () => {
+    changeEncryptionPassphrase.mockResolvedValue({
+      ok: true,
+      state: { enabled: true, unlocked: true },
+    });
+
+    const res = await changePassphrase('old-pass', 'new-pass');
+
+    expect(changeEncryptionPassphrase).toHaveBeenCalledWith('old-pass', 'new-pass');
+    expect(persistSecureBlobInBackground).toHaveBeenCalledWith(
+      'encryptionPassphraseBlob',
+      'new-pass',
+      'encryption'
+    );
+    await vi.waitFor(() => expect(publishCloudKeyParams).toHaveBeenCalled());
+    expect(res.ok).toBe(true);
+  });
+
+  it('surfaces backend errors without persisting the new passphrase', async () => {
+    changeEncryptionPassphrase.mockResolvedValue({ ok: false, error: 'Wrong password.' });
+
+    const res = await changePassphrase('old-pass', 'new-pass');
+
+    expect(res.ok).toBe(false);
+    expect(res.error).toBe('Wrong password.');
+    expect(persistSecureBlobInBackground).not.toHaveBeenCalled();
+    expect(publishCloudKeyParams).not.toHaveBeenCalled();
+  });
+});
 
 describe('adoptVaultKey', () => {
   beforeEach(() => vi.clearAllMocks());

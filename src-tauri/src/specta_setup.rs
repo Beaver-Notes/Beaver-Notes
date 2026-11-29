@@ -103,6 +103,9 @@ pub fn generate_bindings() {
                 specta::_fn_datatype!(crate::commands::security::encryption_submit_password)(
                     &mut types,
                 ),
+                specta::_fn_datatype!(crate::commands::security::encryption_change_passphrase)(
+                    &mut types,
+                ),
                 specta::_fn_datatype!(crate::commands::security::encryption_enable)(&mut types),
                 specta::_fn_datatype!(crate::commands::security::encryption_unlock)(&mut types),
                 specta::_fn_datatype!(crate::commands::security::encryption_lock)(&mut types),

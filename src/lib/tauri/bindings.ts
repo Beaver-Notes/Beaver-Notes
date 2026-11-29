@@ -126,6 +126,7 @@ export const commands = {
 	assetCryptoMigrateDir: () => typedError<AssetMigrationResult, AppError>(__TAURI_INVOKE("asset_crypto_migrate_dir")),
 	encryptionGetState: () => typedError<EncryptionStateResult, AppError>(__TAURI_INVOKE("encryption_get_state")),
 	encryptionSubmitPassword: (password: string, createIfMissing: boolean | null) => typedError<EncryptionSubmitResult, AppError>(__TAURI_INVOKE("encryption_submit_password", { password, createIfMissing })),
+	encryptionChangePassphrase: (currentPassword: string, newPassword: string) => typedError<EncryptionSubmitResult, AppError>(__TAURI_INVOKE("encryption_change_passphrase", { currentPassword, newPassword })),
 	encryptionEnable: (password: string) => typedError<null, AppError>(__TAURI_INVOKE("encryption_enable", { password })),
 	encryptionUnlock: (password: string) => typedError<null, AppError>(__TAURI_INVOKE("encryption_unlock", { password })),
 	encryptionLock: () => typedError<null, AppError>(__TAURI_INVOKE("encryption_lock")),

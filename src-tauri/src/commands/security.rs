@@ -249,6 +249,50 @@ pub(crate) async fn encryption_submit_password(
 
 #[tauri::command]
 #[specta::specta]
+pub(crate) async fn encryption_change_passphrase(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    current_password: String,
+    new_password: String,
+) -> Result<EncryptionSubmitResult, AppError> {
+    let _t = crate::shared::speed_log::scope("security.encryption_change_passphrase");
+    assert_not_locked(state.inner())?;
+
+    let manifest_path = app_encryption_manifest_path(&app, state.inner())?;
+    let manifest = load_encryption_manifest(&manifest_path)?
+        .ok_or_else(|| AppError::Other("Encryption manifest is missing.".into()))?;
+    let manifest_for_task = manifest.clone();
+    let current_for_task = current_password.clone();
+    let new_for_task = new_password.clone();
+    let (rewrapped, data_key, new_kek) = tokio::task::spawn_blocking(move || {
+        rewrap_encryption_manifest(&manifest_for_task, &current_for_task, &new_for_task)
+    })
+    .await
+    .map_err(to_error)??;
+
+    let params = key_params_from_manifest(&rewrapped)?;
+    write_rewrapped_key_params(&app, state.inner(), &params, &current_password, &data_key)?;
+    write_encryption_manifest(&manifest_path, &rewrapped)?;
+    populate_key_ring(state.inner(), &rewrapped, &new_kek)?;
+    {
+        let mut s = state.crypto.session.write()?;
+        s.app_data_key = Some(data_key);
+        s.active = true;
+    }
+    {
+        let mut f = state.security.failure_count.lock()?;
+        *f = 0;
+        *state.security.lockout_until.lock()? = None;
+    }
+    Ok(EncryptionSubmitResult {
+        ok: true,
+        error: None,
+        state: encryption_get_state(app, state)?,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
 pub(crate) async fn encryption_enable(
     app: AppHandle,
     state: State<'_, AppState>,
