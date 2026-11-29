@@ -700,6 +700,34 @@ mod path_access_tests {
             Path::new("/Users/u/dialog-picked-evilsync")
         ));
     }
+
+    #[test]
+    fn portal_root_uses_runtime_dir() {
+        let root = document_portal_root_from_runtime("/run/user/1000");
+        assert_eq!(root, PathBuf::from("/run/user/1000/doc"));
+    }
+
+    #[test]
+    fn sync_folder_identity_ignores_portal_runtime_root_change() {
+        assert_eq!(
+            stable_sync_folder_identity_with_root(
+                "/run/user/1000/doc/abc123/notes",
+                Some(Path::new("/run/user/1000/doc")),
+            ),
+            "portal:abc123"
+        );
+        assert_eq!(
+            stable_sync_folder_identity_with_root(
+                "/run/user/2000/doc/abc123/notes",
+                Some(Path::new("/run/user/2000/doc")),
+            ),
+            "portal:abc123"
+        );
+        assert_eq!(
+            stable_sync_folder_identity_with_root("/home/u/notes", None),
+            "/home/u/notes"
+        );
+    }
 }
 
 pub(crate) fn now_millis() -> u128 {
@@ -1134,6 +1162,44 @@ pub(crate) fn resolve_asset_path_from_uri(app: &AppHandle, uri: &str) -> Result<
     Ok(PathBuf::from(uri))
 }
 
+pub(crate) fn document_portal_root_from_runtime(runtime: &str) -> PathBuf {
+    PathBuf::from(runtime).join("doc")
+}
+
+pub(crate) fn document_portal_root() -> Option<PathBuf> {
+    std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .map(|runtime| document_portal_root_from_runtime(&runtime))
+}
+
+/// Portal document IDs stay stable across Flatpak restarts even when the
+/// runtime directory path changes. Collapse those paths to the ID so a
+/// re-export does not look like a different sync destination.
+pub(crate) fn stable_sync_folder_identity_with_root(
+    path: &str,
+    portal_root: Option<&Path>,
+) -> String {
+    let trimmed = path.trim();
+    if let Some(root) = portal_root {
+        if let Ok(relative) = Path::new(trimmed).strip_prefix(root) {
+            if let Some(id) = relative
+                .components()
+                .next()
+                .and_then(|component| component.as_os_str().to_str())
+            {
+                if !id.is_empty() && !id.contains('/') {
+                    return format!("portal:{id}");
+                }
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+pub(crate) fn stable_sync_folder_identity(path: &str) -> String {
+    stable_sync_folder_identity_with_root(path, document_portal_root().as_deref())
+}
+
 pub(crate) fn grant_trusted_path(state: &AppState, path: &Path) {
     if let Ok(mut granted) = state.security.granted_paths.lock() {
         granted.insert(path.to_path_buf());
@@ -1141,6 +1207,10 @@ pub(crate) fn grant_trusted_path(state: &AppState, path: &Path) {
 }
 
 pub(crate) fn grant_dialog_paths(state: &AppState, paths: &[PathBuf]) {
+    #[cfg(target_os = "linux")]
+    if let Some(root) = document_portal_root() {
+        grant_trusted_path(state, &root);
+    }
     for path in paths {
         grant_trusted_path(state, path);
         if let Ok(canonical) = fs::canonicalize(path) {
@@ -1156,6 +1226,13 @@ pub(crate) fn grant_dialog_paths(state: &AppState, paths: &[PathBuf]) {
 }
 
 pub(crate) fn sync_roots_from_settings(app: &AppHandle, state: &AppState) {
+    // The document portal root is a stable runtime path. Granting it once at
+    // startup means a previously chosen portal document remains reachable
+    // after reboot, even before its per-document symlink is re-exported.
+    #[cfg(target_os = "linux")]
+    if let Some(root) = document_portal_root() {
+        grant_trusted_path(state, &root);
+    }
     for key in ["syncPath", "defaultPath", "default-path"] {
         if let Some(value) = get_cached_settings_value(app, state, key) {
             let trimmed = value.trim();

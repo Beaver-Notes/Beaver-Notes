@@ -18,7 +18,9 @@ use super::cloud::{
 };
 use super::local::LOCAL_FOLDER_KEY;
 use crate::db;
-use crate::shared::{AppError, AppState, current_app_key, data_pool};
+use crate::shared::{
+    AppError, AppState, current_app_key, data_pool, stable_sync_folder_identity,
+};
 
 /// Full-cycle cadence (mirrors the JS engine 30s pull timer).
 const TICK_INTERVAL: Duration = Duration::from_secs(30);
@@ -956,7 +958,9 @@ fn ensure_loop(
         match data_pool(app, app_state.inner()) {
             Ok(pool) => {
                 let last = db::db_get(&pool, LOCAL_FOLDER_KEY, None).ok().flatten();
-                if last.as_deref() != Some(current.as_str()) {
+                let last_identity = last.as_deref().map(stable_sync_folder_identity);
+                let current_identity = stable_sync_folder_identity(current.as_str());
+                if last_identity.as_deref() != Some(current_identity.as_str()) {
                     match crate::db::reset_local_push_cursors(&pool) {
                         Ok(n) => {
                             let _ = db::db_set(&pool, LOCAL_FOLDER_KEY, &current, None);
