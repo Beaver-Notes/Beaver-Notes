@@ -99,8 +99,8 @@ function mountSearch(editor) {
   });
 }
 
-function desktopButton(wrapper, index) {
-  return wrapper.find('.search-desktop').findAll('button')[index];
+function rowButton(wrapper, index) {
+  return wrapper.find('.search-row').findAll('button')[index];
 }
 
 describe('NoteSearch', () => {
@@ -130,7 +130,7 @@ describe('NoteSearch', () => {
     wrapper.vm.startSearch();
     await nextTick();
 
-    await desktopButton(wrapper, 4).trigger('click');
+    await rowButton(wrapper, 4).trigger('click');
     await nextTick();
 
     expect(centerPosInView).toHaveBeenCalledWith(editor, 12);
@@ -143,8 +143,8 @@ describe('NoteSearch', () => {
     wrapper.vm.state.query = 'Rome';
     await nextTick();
 
-    expect(desktopButton(wrapper, 3).attributes('disabled')).toBeDefined();
-    expect(desktopButton(wrapper, 4).attributes('disabled')).toBeDefined();
+    expect(rowButton(wrapper, 3).attributes('disabled')).toBeDefined();
+    expect(rowButton(wrapper, 4).attributes('disabled')).toBeDefined();
     expect(wrapper.text()).toContain('0/0');
   });
 
@@ -177,28 +177,21 @@ describe('NoteSearch', () => {
     await nextTick();
     expect(wrapper.text()).toContain('1/2');
 
-    await desktopButton(wrapper, 4).trigger('click');
+    await rowButton(wrapper, 4).trigger('click');
     await nextTick();
 
     expect(wrapper.text()).toContain('2/2');
   });
 
-  it('uses the desktop layout on an unfolded foldable device', () => {
+  it('uses the same wrapping layout on folded and unfolded foldables', () => {
     foldState.isFoldable = true;
     foldState.orientation = 'none';
+    expect(mountSearch(makeEditor()).find('.search-row').exists()).toBe(true);
 
-    const wrapper = mountSearch(makeEditor());
-
-    expect(wrapper.classes()).not.toContain('runtime-compact');
-  });
-
-  it('still uses the compact layout when the device is folded', () => {
-    foldState.isFoldable = true;
     foldState.orientation = 'vertical';
-
     const wrapper = mountSearch(makeEditor());
-
-    expect(wrapper.classes()).toContain('runtime-compact');
+    expect(wrapper.classes()).not.toContain('runtime-compact');
+    expect(wrapper.find('.search-row').exists()).toBe(true);
   });
 
   it('navigates with the up and down keyboard arrows', async () => {
@@ -218,28 +211,21 @@ describe('NoteSearch', () => {
     expect(centerPosInView).toHaveBeenLastCalledWith(editor, 4);
   });
 
-  it('uses a width container for the search card', () => {
+  it('wraps the search row instead of switching between two layouts', () => {
     const wrapper = mountSearch(makeEditor());
     const source = readFileSync(
       resolve(process.cwd(), 'src/components/note/NoteSearch.vue'),
       'utf8',
     );
-    expect(wrapper.find('.note-search-frame').exists()).toBe(true);
-    expect(source).toContain('container: note-search / inline-size;');
-    expect(source).toContain('@container note-search (max-width: 42rem)');
+    expect(wrapper.find('.search-row').exists()).toBe(true);
+    expect(source).toContain('flex flex-wrap items-center gap-1 p-1.5');
+    expect(source).not.toContain('@container note-search');
   });
 
-  it('lets the container query override the compact base rule', () => {
-    const source = readFileSync(
-      resolve(process.cwd(), 'src/components/note/NoteSearch.vue'),
-      'utf8',
-    );
-    const baseRule = source.indexOf('.search-compact {\n  display: none;');
-    const containerRule = source.indexOf(
-      '@container note-search (max-width: 42rem)',
-    );
-
-    expect(baseRule).toBeGreaterThan(-1);
-    expect(containerRule).toBeGreaterThan(baseRule);
+  it('labels icon-only controls', () => {
+    const wrapper = mountSearch(makeEditor());
+    expect(rowButton(wrapper, 0).attributes('aria-label')).toBe('Match case');
+    expect(rowButton(wrapper, 1).attributes('aria-label')).toBe('Regex');
+    expect(rowButton(wrapper, 2).attributes('aria-label')).toBe('Previous result');
   });
 });

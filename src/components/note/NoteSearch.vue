@@ -1,14 +1,14 @@
 <template>
   <div
-    class="fixed inset-x-0 z-40 flex justify-center pointer-events-none transition-all duration-300 ease-[var(--ease-standard)] bottom-4 search-overlay px-2"
+    class="fixed inset-x-0 z-40 flex justify-center pointer-events-none bottom-4 search-overlay px-2"
     :style="wrapperStyle"
   >
     <div
-      class="pointer-events-auto relative bg-white dark:bg-neutral-900 border rounded-2xl shadow-lg overflow-hidden w-[min(100%,38rem)]"
+      class="pointer-events-auto relative w-[min(100%,38rem)] overflow-hidden rounded-[1.25rem] bg-white shadow-[var(--shadow-md)] dark:bg-neutral-900"
     >
       <!-- Search row. Wraps by itself on narrow widths: the field takes the full
            first line and the tools drop to a second line, right-aligned. -->
-      <div class="flex flex-wrap items-center gap-1 p-1.5">
+      <div class="search-row flex flex-wrap items-center gap-1 p-1.5">
         <div class="relative flex-1 basis-56 min-w-0">
           <ui-input
             v-model="state.query"
@@ -22,7 +22,7 @@
             class="absolute inset-y-0 right-1 rtl:right-auto rtl:left-1 flex items-center gap-0.5"
           >
             <span
-              class="text-xs opacity-50 font-medium tabular-nums pointer-events-none px-1"
+              class="text-xs font-medium tabular-nums text-neutral-500 dark:text-neutral-400 pointer-events-none px-1"
             >
               {{ state.resultIndex + 1 || 0 }}/{{ state.resultCount }}
             </span>
@@ -30,6 +30,7 @@
               v-if="state.query"
               v-keep-focus
               v-tooltip="translations.search.clear"
+              :aria-label="translations.search.clear"
               icon
               class="p-1"
               @click="clearSearch"
@@ -46,6 +47,7 @@
           <ui-button
             v-keep-focus
             v-tooltip="translations.search.caseSensitive || 'Match case'"
+            :aria-label="translations.search.caseSensitive || 'Match case'"
             icon
             class="p-2 transition-colors"
             :class="toggleClass(state.caseSensitive)"
@@ -57,6 +59,7 @@
           <ui-button
             v-keep-focus
             v-tooltip="translations.search.useRegex"
+            :aria-label="translations.search.useRegex"
             icon
             class="p-2 transition-colors"
             :class="toggleClass(state.useRegex)"
@@ -73,6 +76,7 @@
           <ui-button
             v-keep-focus
             :disabled="!state.query || state.resultCount === 0"
+            :aria-label="translations.search.previous || 'Previous result'"
             icon
             class="p-2"
             @click="findPreviousResult"
@@ -85,6 +89,7 @@
           <ui-button
             v-keep-focus
             :disabled="!state.query || state.resultCount === 0"
+            :aria-label="translations.search.next || 'Next result'"
             icon
             class="p-2"
             @click="findNextResult"
@@ -102,6 +107,7 @@
           <ui-button
             v-keep-focus
             v-tooltip="translations.search.replace || 'Replace'"
+            :aria-label="translations.search.replace || 'Replace'"
             icon
             class="p-2"
             :aria-expanded="state.showReplace"
@@ -112,7 +118,13 @@
               class="w-4 h-4 text-neutral-600 dark:text-neutral-400"
             />
           </ui-button>
-          <ui-button v-keep-focus icon class="p-2" @click="$emit('close')">
+          <ui-button
+            v-keep-focus
+            :aria-label="translations.common?.close || 'Close'"
+            icon
+            class="p-2"
+            @click="$emit('close')"
+          >
             <v-remixicon
               name="riCloseLine"
               class="w-4 h-4 text-neutral-600 dark:text-neutral-400"
@@ -124,7 +136,7 @@
       <!-- Replace row (collapsible) -->
       <div
         :class="[
-          'transition-[max-height,opacity] duration-200 ease-in-out overflow-hidden',
+          'transition-[max-height,opacity] duration-200 ease-[var(--ease-standard)] motion-reduce:transition-none overflow-hidden',
           state.showReplace ? 'max-h-20 opacity-100' : 'max-h-0 opacity-0',
         ]"
         :inert="state.showReplace ? null : ''"
