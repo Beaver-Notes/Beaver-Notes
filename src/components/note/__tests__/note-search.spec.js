@@ -85,14 +85,16 @@ function mountSearch(editor) {
           props: ['name'],
           template: '<span :data-icon="name" />',
         },
+        'ui-card': {
+          template: '<div><slot /></div>',
+        },
         'ui-button': {
           props: ['disabled'],
           template: '<button :disabled="disabled"><slot /></button>',
         },
         'ui-input': {
           props: ['modelValue'],
-          template:
-            `<input :value="modelValue" @input="$emit('update:modelValue', $event.target.value)" @keyup="$emit('keyup', $event)" />`,
+          template: `<span><input :value="modelValue" @input="$emit('update:modelValue', $event.target.value)" @keyup="$emit('keyup', $event)" /><slot name="append" /></span>`,
         },
       },
     },
@@ -211,7 +213,7 @@ describe('NoteSearch', () => {
     expect(centerPosInView).toHaveBeenLastCalledWith(editor, 4);
   });
 
-  it('wraps the search row and uses the app floating-surface language', () => {
+  it('uses ui components for the search surface', () => {
     const wrapper = mountSearch(makeEditor());
     const source = readFileSync(
       resolve(process.cwd(), 'src/components/note/NoteSearch.vue'),
@@ -219,16 +221,15 @@ describe('NoteSearch', () => {
     );
     expect(wrapper.find('.search-row').exists()).toBe(true);
     expect(source).toContain('flex flex-wrap items-center gap-1');
-    expect(source).toContain(
-      'rounded-xl border border-neutral-200 bg-white p-1.5 shadow-md dark:border-neutral-800 dark:bg-neutral-900',
-    );
-    expect(source).toContain(
-      'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
-    );
+    expect(source).toContain('<ui-card');
+    expect(source).toContain('<ui-input');
+    expect(source).toContain('<ui-button');
+    expect(source).toContain('radius="lg"');
+    expect(source).toContain('!h-8 !w-8 !rounded-lg !p-0');
+    expect(source).not.toContain('<button');
+    expect(source).not.toContain('<input');
     expect(source).not.toContain('@container note-search');
-    expect(source).not.toContain('rounded-[1.25rem]');
     expect(source).not.toContain('padding-inline-end');
-    expect(source).not.toContain('ui-button');
   });
 
   it('labels icon-only controls', () => {
