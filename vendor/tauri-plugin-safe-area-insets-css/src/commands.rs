@@ -34,3 +34,19 @@ pub(crate) async fn set_scribble_targets<R: Runtime>(
 ) -> Result<()> {
     app.safe_area_insets_css().set_scribble_targets(targets)
 }
+
+#[command]
+pub(crate) async fn set_background_color<R: Runtime>(
+    app: AppHandle<R>,
+    color: String,
+) -> Result<()> {
+    app.safe_area_insets_css().set_background_color(color)
+}
+
+#[command]
+pub(crate) async fn set_style<R: Runtime>(
+    app: AppHandle<R>,
+    style: String,
+) -> Result<()> {
+    app.safe_area_insets_css().set_style(style)
+}

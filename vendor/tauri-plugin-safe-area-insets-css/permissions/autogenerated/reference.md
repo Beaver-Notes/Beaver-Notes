@@ -9,6 +9,8 @@ Default permissions for the plugin
 - `allow-get-fold-state`
 - `allow-set-scribble-enabled`
 - `allow-set-scribble-targets`
+- `allow-set-background-color`
+- `allow-set-style`
 - `allow-registerListener`
 - `allow-unregister-listener`
 
@@ -180,6 +182,32 @@ Denies the register_listener command without any pre-configured scope.
 <tr>
 <td>
 
+`safe-area-insets-css:allow-set-background-color`
+
+</td>
+<td>
+
+Enables the set_background_color command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`safe-area-insets-css:deny-set-background-color`
+
+</td>
+<td>
+
+Denies the set_background_color command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `safe-area-insets-css:allow-set-scribble-enabled`
 
 </td>
@@ -225,6 +253,32 @@ Enables the set_scribble_targets command without any pre-configured scope.
 <td>
 
 Denies the set_scribble_targets command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`safe-area-insets-css:allow-set-style`
+
+</td>
+<td>
+
+Enables the set_style command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`safe-area-insets-css:deny-set-style`
+
+</td>
+<td>
+
+Denies the set_style command without any pre-configured scope.
 
 </td>
 </tr>

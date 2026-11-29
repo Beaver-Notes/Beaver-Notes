@@ -26,6 +26,14 @@ struct SetScribbleTargetsArgs: Decodable {
   let targets: [ScribbleTargetRect]
 }
 
+struct SetBackgroundColorArgs: Decodable {
+  let color: String
+}
+
+struct SetStyleArgs: Decodable {
+  let style: String
+}
+
 @available(iOS 14.0, *)
 class InsetPlugin: Plugin, UIScribbleInteractionDelegate {
   private weak var trackedWebView: WKWebView?
@@ -35,6 +43,7 @@ class InsetPlugin: Plugin, UIScribbleInteractionDelegate {
   private var scribbleInteraction: UIScribbleInteraction?
   private var scribbleEnabled = false
   private var scribbleTargets: [CGRect] = []
+  private var resolvedBackgroundColor: UIColor?
   private let scribbleLock = NSLock()
 
   // MARK: - Plugin loading
@@ -105,6 +114,32 @@ class InsetPlugin: Plugin, UIScribbleInteractionDelegate {
       self.scribbleLock.lock()
       self.scribbleTargets = targets
       self.scribbleLock.unlock()
+      invoke.resolve()
+    }
+  }
+
+  // MARK: - Command: native status bar surface
+  @objc public func setBackgroundColor(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(SetBackgroundColorArgs.self)
+    DispatchQueue.main.async { [weak self] in
+      guard let self, let webview = self.trackedWebView,
+            let color = self.color(from: args.color) else {
+        invoke.reject("Invalid background color")
+        return
+      }
+      self.applyResolvedBackgroundColor(color, for: webview)
+      invoke.resolve()
+    }
+  }
+
+  @objc public func setStyle(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(SetStyleArgs.self)
+    DispatchQueue.main.async {
+      let isDark = args.style.uppercased() == "DARK"
+      if let window = UIApplication.shared.windows.first {
+        window.overrideUserInterfaceStyle = isDark ? .dark : .light
+        window.rootViewController?.setNeedsStatusBarAppearanceUpdate()
+      }
       invoke.resolve()
     }
   }
@@ -195,6 +230,7 @@ class InsetPlugin: Plugin, UIScribbleInteractionDelegate {
   }
 
   private func applyResolvedBackgroundColor(_ backgroundColor: UIColor, for webview: WKWebView) {
+    resolvedBackgroundColor = backgroundColor
     webview.isOpaque = false
     webview.backgroundColor = .clear
     webview.scrollView.backgroundColor = backgroundColor
@@ -204,6 +240,26 @@ class InsetPlugin: Plugin, UIScribbleInteractionDelegate {
 
   private func color(from cssColor: String) -> UIColor? {
     let trimmed = cssColor.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    if trimmed.hasPrefix("#") {
+      let hex = String(trimmed.dropFirst())
+      guard hex.count == 6 || hex.count == 8 else { return nil }
+      var components: [CGFloat] = []
+      var index = hex.startIndex
+      while index < hex.endIndex {
+        let next = hex.index(index, offsetBy: 2)
+        guard let value = UInt8(String(hex[index..<next]), radix: 16) else { return nil }
+        components.append(CGFloat(value) / 255)
+        index = next
+      }
+      return UIColor(
+        red: components[0],
+        green: components[1],
+        blue: components[2],
+        alpha: components.count == 4 ? components[3] : 1
+      )
+    }
+
     let pattern = #"rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)"#
 
     guard

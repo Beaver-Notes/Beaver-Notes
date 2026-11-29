@@ -59,4 +59,16 @@ impl<R: Runtime> SafeAreaInsetsCss<R> {
             .run_mobile_plugin("setScribbleTargets", ScribbleTargetsRequest { targets })
             .map_err(Into::into)
     }
+
+    pub fn set_background_color(&self, color: String) -> crate::Result<()> {
+        self.0
+            .run_mobile_plugin("setBackgroundColor", SetBackgroundColorRequest { color })
+            .map_err(Into::into)
+    }
+
+    pub fn set_style(&self, style: String) -> crate::Result<()> {
+        self.0
+            .run_mobile_plugin("setStyle", SetStyleRequest { style })
+            .map_err(Into::into)
+    }
 }

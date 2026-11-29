@@ -39,7 +39,9 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::get_bottom_inset,
             commands::get_fold_state,
             commands::set_scribble_enabled,
-            commands::set_scribble_targets
+            commands::set_scribble_targets,
+            commands::set_background_color,
+            commands::set_style
         ])
         .setup(|app, api| {
             #[cfg(mobile)]

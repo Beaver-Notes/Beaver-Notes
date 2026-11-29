@@ -36,4 +36,12 @@ impl<R: Runtime> SafeAreaInsetsCss<R> {
     ) -> crate::Result<()> {
         Ok(())
     }
+
+    pub fn set_background_color(&self, _color: String) -> crate::Result<()> {
+        Ok(())
+    }
+
+    pub fn set_style(&self, _style: String) -> crate::Result<()> {
+        Ok(())
+    }
 }

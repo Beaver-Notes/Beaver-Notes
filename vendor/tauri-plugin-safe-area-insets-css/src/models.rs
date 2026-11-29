@@ -27,6 +27,18 @@ pub struct ScribbleTargetRect {
     pub height: f64,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetBackgroundColorRequest {
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetStyleRequest {
+    pub style: String,
+}
+
 /// Fold geometry as reported by the platform. Rect values are in CSS pixels
 /// (points on iOS, density-independent pixels on Android).
 #[derive(Debug, Clone, Deserialize, Serialize)]
