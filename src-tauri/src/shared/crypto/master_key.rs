@@ -23,6 +23,12 @@ pub(crate) const SAFE_STORAGE_MASTER_ACCOUNT: &str = "__safe_storage_master_key_
 pub(crate) const MASTER_KEY_FILE: &str = "master.key";
 pub(crate) const MASTER_KEY_ENC_FILE: &str = "master.key.enc";
 
+/// Linux fallback KEK file. 0600 and per-install; protects `master.key.enc`
+/// when no Secret Service or kernel keyring is available. Same-user processes
+/// can read it, so this is weaker than an OS keystore but never leaves plaintext
+/// master-key bytes on disk.
+const DEVICE_KEY_FILE: &str = "device.key";
+
 /// Android-only Keystore-wrapped master-key blob: readable without the
 /// Keystore key but useless without it.
 #[cfg(target_os = "android")]
@@ -51,8 +57,8 @@ enum MasterKeyState {
 static MASTER_KEY_STATE: Mutex<MasterKeyState> = Mutex::new(MasterKeyState::Pending);
 static MASTER_KEY_CONDVAR: Condvar = Condvar::new();
 
-/// Per-launch cache of the device-password KEK unlocking `master.key.enc`;
-/// never persisted. `None` = no device password supplied this session.
+/// Cached KEK unlocking `master.key.enc`. On Linux it is loaded from the
+/// 0600 `device.key` file at startup; a device password can override it.
 static DEVICE_KEK: Mutex<Option<[u8; 32]>> = Mutex::new(None);
 
 fn master_key_path() -> Result<PathBuf, AppError> {
@@ -61,6 +67,59 @@ fn master_key_path() -> Result<PathBuf, AppError> {
 
 fn master_key_enc_path() -> Result<PathBuf, AppError> {
     Ok(app_data_dir()?.join(MASTER_KEY_ENC_FILE))
+}
+
+fn device_key_path() -> Result<PathBuf, AppError> {
+    Ok(app_data_dir()?.join(DEVICE_KEY_FILE))
+}
+
+/// Load the local device KEK, creating a 0600 file on first run. Never mints a
+/// replacement over an existing encrypted master key: that would strand blobs.
+fn load_or_create_device_key_at(dir: &std::path::Path) -> Result<[u8; 32], AppError> {
+    let key_path = dir.join(DEVICE_KEY_FILE);
+    let enc_path = dir.join(MASTER_KEY_ENC_FILE);
+
+    let key: [u8; 32] = if key_path.exists() {
+        let raw = fs::read(&key_path)?;
+        raw.as_slice()
+            .try_into()
+            .map_err(|_| AppError::Crypto("Invalid device key length".into()))?
+    } else if enc_path.exists() {
+        // An encrypted master key exists but its KEK is gone; only the device
+        // password can recover it. Do not create a new key here.
+        return Err(AppError::DevicePasswordRequired);
+    } else {
+        let key = random_key();
+        atomic_write(&key_path, &key)?;
+        key
+    };
+
+    if enc_path.exists() {
+        let raw = fs::read_to_string(&enc_path)?;
+        let env: WrappedKeyEnvelope = serde_json::from_str(&raw)?;
+        decrypt_bytes_with_key(&key, &env).map_err(|_| AppError::DevicePasswordRequired)?;
+    }
+    Ok(key)
+}
+
+/// Populate the KEK cache from the local device key file. Idempotent.
+pub(crate) fn ensure_device_kek() -> Result<(), AppError> {
+    {
+        let guard = DEVICE_KEK
+            .lock()
+            .map_err(|_| AppError::Other("Device KEK lock poisoned".into()))?;
+        if guard.is_some() {
+            return Ok(());
+        }
+    }
+    let key = load_or_create_device_key_at(&app_data_dir()?)?;
+    let mut guard = DEVICE_KEK
+        .lock()
+        .map_err(|_| AppError::Other("Device KEK lock poisoned".into()))?;
+    if guard.is_none() {
+        *guard = Some(key);
+    }
+    Ok(())
 }
 
 /// Resolves the per-instance app data dir, including the Android fallback where
@@ -314,6 +373,8 @@ pub(crate) fn set_device_password(password: &str) -> Result<(), AppError> {
         let env: WrappedKeyEnvelope = serde_json::from_str(&raw)?;
         decrypt_bytes_with_key(&kek, &env).map_err(|_| AppError::WrongDevicePassword)?;
     }
+    // Persist the device password's KEK so later launches auto-unlock too.
+    atomic_write(&device_key_path()?, &kek)?;
     {
         let mut guard = DEVICE_KEK
             .lock()
@@ -556,6 +617,7 @@ impl MasterKeyBackend for EncryptedFileBackend {
     }
 
     fn get(&self) -> Result<Option<Vec<u8>>, AppError> {
+        ensure_device_kek()?;
         let enc_path = master_key_enc_path()?;
         if !enc_path.exists() {
             return Ok(None);
@@ -570,11 +632,12 @@ impl MasterKeyBackend for EncryptedFileBackend {
     }
 
     fn set(&self, key: &[u8]) -> Result<(), AppError> {
+        ensure_device_kek()?;
         write_enc_file(key)
     }
 
     fn is_alive(&self) -> bool {
-        DEVICE_KEK.lock().map(|k| k.is_some()).unwrap_or(false)
+        ensure_device_kek().is_ok()
     }
 }
 
@@ -1117,5 +1180,65 @@ mod tests {
         assert!(allowed_blob_key("accountSessionExtra:abc").is_err());
         assert!(allowed_blob_key("arbitrary:abc").is_err());
         assert!(allowed_blob_key("../escape:abc").is_err());
+    }
+
+    fn temp_device_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "beaver-device-key-test-{}-{name}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_test_enc(dir: &std::path::Path, kek: &[u8; 32], master_key: &[u8; 32]) {
+        let env = encrypt_bytes_with_key(kek, master_key).unwrap();
+        atomic_write(
+            &dir.join(MASTER_KEY_ENC_FILE),
+            serde_json::to_string(&env).unwrap().as_bytes(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn device_key_is_created_once_reused_and_private() {
+        let dir = temp_device_dir("reuse");
+        let first = load_or_create_device_key_at(&dir).unwrap();
+        let second = load_or_create_device_key_at(&dir).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 32);
+        assert!(dir.join(DEVICE_KEY_FILE).exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.join(DEVICE_KEY_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn existing_encrypted_master_without_device_key_requires_password() {
+        let dir = temp_device_dir("missing-key");
+        write_test_enc(&dir, &random_key(), &random_key());
+        let err = load_or_create_device_key_at(&dir).unwrap_err();
+        assert!(matches!(err, AppError::DevicePasswordRequired));
+        assert!(!dir.join(DEVICE_KEY_FILE).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn wrong_device_key_is_rejected_instead_of_overwriting_encrypted_master() {
+        let dir = temp_device_dir("wrong-key");
+        let master = random_key();
+        write_test_enc(&dir, &random_key(), &master);
+        atomic_write(&dir.join(DEVICE_KEY_FILE), &random_key()).unwrap();
+        let err = load_or_create_device_key_at(&dir).unwrap_err();
+        assert!(matches!(err, AppError::DevicePasswordRequired));
+        fs::remove_dir_all(dir).unwrap();
     }
 }
