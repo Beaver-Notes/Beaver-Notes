@@ -193,9 +193,10 @@ pub(crate) fn build_app_menu_for(
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let quit = PredefinedMenuItem::quit(app, Some(&text("exit", "Exit")))
-                .map_err(|e| AppError::Other(e.to_string()))?;
-            builder = builder.item(&quit);
+            let exit =
+                MenuItem::with_id(app, "exit", text("exit", "Exit"), true, None::<&str>)
+                    .map_err(|e| AppError::Other(e.to_string()))?;
+            builder = builder.item(&exit);
         }
         builder
             .build()
@@ -415,7 +416,7 @@ pub(crate) fn build_app_menu_for(
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let close = PredefinedMenuItem::close_window(app, Some(&text("close", "Close")))
+            let close = MenuItem::with_id(app, "close", text("close", "Close"), true, None::<&str>)
                 .map_err(|e| AppError::Other(e.to_string()))?;
             builder = builder.item(&close);
         }
@@ -508,6 +509,11 @@ pub(crate) fn handle_menu_event(app: &AppHandle, event: MenuEvent) {
         }
         "docs" => {
             let _ = app.opener().open_url(HELP_URL, None::<String>);
+        }
+        "exit" | "close" => {
+            if let Some(window) = maybe_window {
+                let _ = window.close();
+            }
         }
         "menu-back-to-notes"
         | "menu-duplicate-note"
