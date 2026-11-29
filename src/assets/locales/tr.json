@@ -17,7 +17,7 @@
   "updatesManagedByScoop": "Güncellemeler Scoop tarafından yönetiliyor. Güncellemek için scoop update beaver-notes komutunu çalıştırın.",
   "updatesManagedExternally": "Güncellemeler harici olarak yönetiliyor.",
   "versionLabel": "Sürüm",
-  "website": "Website"
+  "website": "Web sitesi"
  },
  "appearance": {
   "accessibility": "Erişilebilirlik",
@@ -144,7 +144,7 @@
   "removeLink": "Bağlantıyı kaldır",
   "wrapLeft": "Sola yasla",
   "wrapRight": "Sağa yasla",
-  "katexMacros": "KaTeX macros"
+  "katexMacros": "KaTeX makroları"
  },
  "filter": {
   "alphabetical": "Alfabetik",
@@ -169,8 +169,8 @@
   "noteSingular": "not",
   "root": "Kök",
   "untitledFolder": "İsimsiz Klasör",
-  "archived": "Archived",
-  "current": "Current"
+  "archived": "Arşivlenenler",
+  "current": "Geçerli"
  },
  "image": {
   "imgUrl": "Resim adresi(url)"
@@ -287,8 +287,8 @@
   "yellowCallout": "Sarı callout",
   "yellowCalloutDescription": "Sarı callout bloğu",
   "searchBlocks": "Bloklarda ara",
-  "exportError": "Failed to export PDF. Please try again.",
-  "insertBlock": "Add block"
+  "exportError": "PDF dışa aktarılamadı. Lütfen tekrar deneyin.",
+  "insertBlock": "Blok ekle"
  },
  "paper": {
   "dotted": "Noktalı",
@@ -369,7 +369,7 @@
   "installNow": "Şimdi yükle",
   "invalidData": "Geçersiz veri",
   "importReplaceWarning": "Bu yedeği içe aktarmak, bu cihazdaki tüm notların, klasörlerin, etiketlerin ve ayarların yerini alır. Bu işlem geri alınamaz. İçerikiniz saklanırken şifreli kalır. İçe aktarmadan sonra yedeğin oluşturulduğu sırada geçerli olan kasa parolasını girmeniz gerekebilir.",
-  "backupDifferentVaultKey": "Bu yedek farklı bir şifreyle oluşturuldu — içe aktarmak için onu girin.",
+  "backupDifferentVaultKey": "Bu yedek farklı bir şifreyle oluşturuldu. İçe aktarmak için o şifreyi girin.",
   "wrongBackupVaultKey": "Şifre yanlış. Bu yedeğin oluşturulduğu şifreyi girin.",
   "invalidPassword": "Geçersiz şifre",
   "later": "Daha sonra",
@@ -387,7 +387,7 @@
   "permissions": "Yetkiler",
   "platform": "Platform",
   "privacySecurity": "Gizlilik ve Güvenlik",
-  "relaunch": "Bu değişikliği sağlamak için uygulama yeniden başlatılmalı",
+  "relaunch": "Bu değişikliğin geçerli olması için uygulamanın yeniden başlatılması gerekiyor.",
   "relaunchButton": "Yeniden Başlat",
   "resetPassword": "Şifreyi Sıfırla",
   "resetPasswordTitle": "Şu Anki Şifreyi Girin",
@@ -398,8 +398,8 @@
   "shortcuts": "Kısayollar",
   "spellCheck": "Yazım Denetimi",
   "syncPath": "Eşitleme dosya yolu",
-  "syncProvisioningPending": "Bu cihaz tam olarak senkronize edilmedi — başka bir cihazdan şifre bekleniyor.",
-  "syncProvisioningKeyChanged": "Bir cihazın şifresi değişti — güvenlik için şifre paylaşılmadı. İnceleyin.",
+  "syncProvisioningPending": "Bu cihaz henüz tam senkronize edilmedi; başka bir cihazdan şifre bekleniyor.",
+  "syncProvisioningKeyChanged": "Bir cihazın şifresi değişti. Güvenlik nedeniyle şifre paylaşılmadı; lütfen inceleyin.",
   "retry": "Yeniden dene",
   "title": "Ayarlar",
   "updateAvailable": "Bir güncelleme mevcut",
@@ -432,7 +432,7 @@
   "setPassword": "Şifre belirle",
   "encryption": "Şifreleme",
   "encryptionDescription": "Bu cihazda saklanan not içeriğini şifreler.",
-  "keepSettingsOpen": "Şifreleme işlemi sırasında, işlemin başarıyla tamamlanmasını sağlamak için bu sayfayı açık tutun.",
+  "keepSettingsOpen": "Şifreleme tamamlanana kadar bu sayfayı açık tutun.",
   "encryptionPassphrase": "Şifreleme parolası",
   "vaultKeyPlaceholder": "Şifre",
   "whatUnlocksWhat": "Hangi anahtar neyi açar:\n• Hesap şifresi - Beaver Cloud hesabınızda oturum açmanızı sağlar.\n• Şifre - notlarınızı ve eklerinizi her cihazda çözer.\n• Hesap kurtarma kodu - passkey'lerinizi kaybederseniz hesap girişini kurtarır.\n• Şifre kurtarma kodu - unutursanız şifreyi kurtarır.",
@@ -474,37 +474,37 @@
   "unlockAppEncryptionBody": "Devam etmek için uygulama şifrelemesinin kilidini açın.",
   "unlockAppEncryptionTitle": "Şifrelemenin kilidini aç",
   "unlockWithBiometrics": "Biyometri ile kilidi aç",
-  "account": "Account",
-  "changePassphraseDesc": "Enter your current passphrase to change it. The underlying encryption key will be re-wrapped — your notes are not re-encrypted.",
-  "cloudSyncDescription": "Sync notes through Beaver Sync (instead of a folder).",
-  "confirmPassphrase": "Confirm Passphrase",
-  "confirmPassphrasePlaceholder": "Confirm passphrase",
-  "currentPassphrase": "Current passphrase",
-  "debug": "Debug",
-  "enterNewPassphrase": "Enter New Passphrase",
-  "exportDataDescription": "Save a full backup of all notes, folders, and labels as a dated archive.",
-  "exportHtml": "Export HTML",
-  "exportHtmlDescription": "Export all notes as .html files preserving folder structure. Open any file in a browser.",
-  "exportMarkdown": "Export Markdown",
-  "exportMarkdownDescription": "Export all notes as .md files with YAML frontmatter. Compatible with Obsidian, Bear, and most Markdown editors.",
-  "importDataDescription": "Restore notes from a previously exported Beaver Notes backup archive.",
-  "neverSynced": "Never synced yet",
-  "newPassphrase": "Choose a new passphrase. This will re-wrap your encryption key.",
-  "newPassphraseDesc": "Choose a new passphrase. This will re-wrap your encryption key.",
-  "nukeAndRestart": "Nuke app and restart",
-  "nukeDescription": "Debug-only reset that wipes local Beaver Notes state and relaunches into a fresh install experience.",
-  "passphraseChanged": "Passphrase Changed",
-  "passphraseChangedDesc": "Your encryption passphrase has been updated.",
-  "passwordTooShort": "Passphrase must be at least 8 characters.",
-  "spellCheckDescription": "Underline spelling errors in the editor as you type.",
+  "account": "Hesap",
+  "changePassphraseDesc": "Mevcut parolanızı girerek değiştirin. Notlarınız yeniden şifrelenmez; yalnızca şifreleme anahtarı yeniden sarılır.",
+  "cloudSyncDescription": "Notlarınızı klasör yerine Beaver Sync ile senkronize edin.",
+  "confirmPassphrase": "Parolayı onayla",
+  "confirmPassphrasePlaceholder": "Parolayı yeniden girin",
+  "currentPassphrase": "Mevcut parola",
+  "debug": "Hata ayıklama",
+  "enterNewPassphrase": "Yeni parola girin",
+  "exportDataDescription": "Tüm notların, klasörlerin ve etiketlerin tam yedeğini tarihli bir arşiv olarak kaydedin.",
+  "exportHtml": "HTML olarak dışa aktar",
+  "exportHtmlDescription": "Tüm notları klasör yapısını koruyarak .html dosyaları olarak dışa aktarın. Dosyalardan birini tarayıcıda açabilirsiniz.",
+  "exportMarkdown": "Markdown olarak dışa aktar",
+  "exportMarkdownDescription": "Tüm notları YAML üst bilgisiyle .md dosyaları olarak dışa aktarın. Bu dosyalar Obsidian, Bear ve çoğu Markdown editöründe açılır.",
+  "importDataDescription": "Notlarınızı daha önce dışa aktardığınız Beaver Notes yedek arşivinden geri yükleyin.",
+  "neverSynced": "Henüz hiç senkronize edilmedi",
+  "newPassphrase": "Yeni bir parola seçin. Şifreleme anahtarınız yeniden sarılacak.",
+  "newPassphraseDesc": "Yeni bir parola seçin. Şifreleme anahtarınız yeniden sarılacak.",
+  "nukeAndRestart": "Uygulamayı tamamen sil ve yeniden başlat",
+  "nukeDescription": "Yalnızca hata ayıklama için olan bu sıfırlama, yerel Beaver Notes verilerini siler ve uygulamayı yeni kurulum yapılmış gibi yeniden başlatır.",
+  "passphraseChanged": "Parola değiştirildi",
+  "passphraseChangedDesc": "Kasa anahtarınız güncellendi.",
+  "passwordTooShort": "Parola en az 8 karakter olmalıdır.",
+  "spellCheckDescription": "Yazarken editördeki yazım hatalarını altı çizili gösterir.",
   "spotlight": "Spotlight",
-  "spotlightIndexing": "Spotlight indexing",
-  "spotlightIndexingDescription": "Let iOS / macOS Spotlight index your notes so they can be found via system search.",
-  "syncPathDescription": "The folder where your notes and assets are stored on disk.",
-  "syncedJustNow": "Synced just now",
-  "syncedMinAgo": "Synced {n} min ago",
-  "timeFormatDescription": "Format used when inserting the current time via the /time command.",
-  "todayDateFormatDescription": "Format used when inserting today's date via the /today command."
+  "spotlightIndexing": "Spotlight dizinleme",
+  "spotlightIndexingDescription": "Notlarınızın iOS / macOS Spotlight tarafından dizinlenmesine izin verin; böylece sistem aramasıyla bulunabilirler.",
+  "syncPathDescription": "Notlarınızın ve eklerinizin diskte saklandığı klasör.",
+  "syncedJustNow": "Az önce senkronize edildi",
+  "syncedMinAgo": "{n} dk önce senkronize edildi",
+  "timeFormatDescription": "/time komutuyla şu anki saat eklenirken kullanılan biçim.",
+  "todayDateFormatDescription": "/today komutuyla bugünün tarihi eklenirken kullanılan biçim."
  },
  "shortcuts": {
   "arrowLeft": "Sol Ok",
@@ -549,9 +549,9 @@
   "notification": "Bildirim",
   "toggleDarkTheme": "Karanlık temayı aç/kapa",
   "toggleSync": "Senkronizasyonu başlat",
-  "recent": "Recent",
-  "sidebar": "Sidebar",
-  "sync": "Sync"
+  "recent": "Son kullanılanlar",
+  "sidebar": "Kenar çubuğu",
+  "sync": "Senkronizasyon"
  },
  "labels": {
   "deleteConfirm": "\"#{name}\" etiketi silinsin mi?",
@@ -627,12 +627,12 @@
   "noCollaborators": "Henüz işbirlikçi yok",
   "resetLink": "Bağlantıyı sıfırla",
   "viaWorkspace": "Çalışma alanı üzerinden",
-  "canEdit": "Can edit",
-  "canView": "Can view",
-  "neverExpires": "Never expires",
-  "removeCollaborator": "Remove collaborator",
-  "roleEditor": "Editor",
-  "roleViewer": "Viewer"
+  "canEdit": "Düzenleyebilir",
+  "canView": "Görüntüleyebilir",
+  "neverExpires": "Süresi dolmaz",
+  "removeCollaborator": "İşbirlikçiyi kaldır",
+  "roleEditor": "Düzenleyici",
+  "roleViewer": "Görüntüleyici"
  },
  "app": {
   "dismiss": "Kapat",
@@ -644,8 +644,8 @@
   "spotlightError": "Spotlight Hatası",
   "syncLockContent": "Senkronizasyon bu cihazda kilitli. Kilidi açmak için Ayarlar'ı açın. Verileriniz şifreli kalır.",
   "unknownError": "Bilinmeyen hata",
-  "mainNavigation": "Main navigation",
-  "skipToContent": "Skip to content"
+  "mainNavigation": "Ana gezinme",
+  "skipToContent": "İçeriğe geç"
  },
  "onboarding": {
   "subtitle": "Beaver Notes'u kurun veya notlarınızı Legacy'den taşıyın.",
@@ -659,8 +659,8 @@
   "syncFolderLabel": "Klasör",
   "syncFolderActive": "Beaver Notes bu klasörle senkronize olacak.",
   "syncFolderInactive": "Senkronize edilecek bir klasör seçin.",
-  "syncLocationCloud": "Beaver Cloud'a senkronizasyon — uçtan uca şifreli.",
-  "syncLocationLocal": "Yalnızca yerel — Ayarlar'dan senkronizasyonu açın.",
+  "syncLocationCloud": "Beaver Cloud ile senkronizasyon; uçtan uca şifreli.",
+  "syncLocationLocal": "Yalnızca yerel. Senkronizasyonu Ayarlar'dan açabilirsiniz.",
   "change": "Değiştir",
   "chooseFolder": "Klasör seç",
   "back": "Geri",
@@ -708,13 +708,13 @@
   "confirmPassword": "Parolayı onayla",
   "passwordDescription": "Notlarınızı korumak için bir parola oluşturun.",
   "passwordWarning": "Bu parolayı unutursanız, kilitli notlarınız kurtarılamaz.",
-  "continue": "Continue",
-  "importSummary": "Import summary",
-  "importedNotesCount": "Imported {notes} notes across {folders} folders.",
-  "importingFrom": "Importing from",
-  "issues": "Issues",
-  "openBeaverNotes": "Open Beaver Notes",
-  "yourNotesReady": "Your notes from {app} are ready."
+  "continue": "Devam et",
+  "importSummary": "İçe aktarma özeti",
+  "importedNotesCount": "{notes} not {folders} klasöre aktarıldı.",
+  "importingFrom": "Şuradan içe aktarılıyor",
+  "issues": "Sorunlar",
+  "openBeaverNotes": "Beaver Notes'u aç",
+  "yourNotesReady": "{app} uygulamasındaki notlarınız hazır."
  },
  "tray": {
   "noRecentItems": "Yakın zamanda öğe yok",
@@ -753,7 +753,7 @@
   "setLimit": "Ayarla",
   "clearLimit": "Temizle",
   "historyLocked": "Kilitli notlar için geçmiş kullanılamaz",
-  "back": "Back"
+  "back": "Geri"
  },
  "toolbar": {
   "active": "Etkin",
@@ -801,19 +801,19 @@
   "upload": "Yükle",
   "video": "Video",
   "videoUrl": "Video adresi(url)",
-  "alignCenter": "Align center",
-  "alignJustify": "Align justify",
-  "alignLeft": "Align left",
-  "alignRight": "Align right",
-  "back": "Back",
-  "decreaseFontSize": "Decrease font size",
-  "defaultFontSize": "Default font size",
-  "increaseFontSize": "Increase font size",
-  "removeHighlight": "Remove highlight",
-  "removeTextColor": "Remove text color",
-  "uploadFile": "Upload file",
-  "uploadImage": "Upload image",
-  "uploadVideo": "Upload video"
+  "alignCenter": "Ortaya hizala",
+  "alignJustify": "İki yana hizala",
+  "alignLeft": "Sola hizala",
+  "alignRight": "Sağa hizala",
+  "back": "Geri",
+  "decreaseFontSize": "Yazı tipini küçült",
+  "defaultFontSize": "Varsayılan yazı tipi boyutu",
+  "increaseFontSize": "Yazı tipini büyüt",
+  "removeHighlight": "Vurgulamayı kaldır",
+  "removeTextColor": "Metin rengini kaldır",
+  "uploadFile": "Dosya yükle",
+  "uploadImage": "Resim yükle",
+  "uploadVideo": "Video yükle"
  },
  "searchReplace": {
   "altEnter": "Alt+Enter",
@@ -901,7 +901,7 @@
   "undo": "Geri al",
   "clearActivity": "Etkinliği temizle",
   "clearActivityTitle": "Etkinlik temizlensin mi?",
-  "clearActivityBody": "Bu, bu notun etkinlik günlüğünü kaldırır. Notun kendisi değişmez.",
+  "clearActivityBody": "Bu işlem bu notun etkinlik günlüğünü kaldırır; notun kendisi değişmez.",
   "latest": "En yeni",
   "current": "Geçerli",
   "restoring": "Geri yükleniyor…",
@@ -920,7 +920,7 @@
   "plan": "Plan",
   "storage": "Depolama",
   "history": "Geçmiş",
-  "historyNotSpecified": "—",
+  "historyNotSpecified": "-",
   "members": "Üyeler",
   "emailOrUsername": "E-posta veya kullanıcı adı",
   "inviteRole": "Davet rolü",
@@ -1061,16 +1061,16 @@
   "useDefault": "Varsayılanı kullan",
   "usernameHint": "Bu ad işbirlikçiler tarafından görülebilir.",
   "vaultDetectedBody": "Mevcut bir kasa bulundu. Devam etmek için içe aktarın.",
-  "deletePasswordRequired": "Enter your password to confirm.",
-  "emailPasswordRequired": "Email and password are required.",
-  "importVaultTitle": "Import vault from sync",
-  "signInBody": "A Beaver Account is optional. Without one, your notes stay on this device only.",
-  "signInHeading": "Sign in to sync across devices.",
-  "signOutBody": "You can sign back in at any time. Local notes stay on this device.",
-  "signOutTitle": "Sign out?",
-  "vaultDetected": "Vault detected",
-  "vaultImported": "Vault imported",
-  "vaultImportedBody": "The vault has been imported. The app will reload."
+  "deletePasswordRequired": "Onaylamak için parolanızı girin.",
+  "emailPasswordRequired": "E-posta ve parola gerekli.",
+  "importVaultTitle": "Kasayı senkronizasyondan içe aktar",
+  "signInBody": "Beaver Hesabı isteğe bağlıdır. Hesap olmadan notlarınız yalnızca bu cihazda kalır.",
+  "signInHeading": "Cihazlar arasında senkronize etmek için giriş yapın.",
+  "signOutBody": "İstediğiniz zaman yeniden giriş yapabilirsiniz. Yerel notlar bu cihazda kalır.",
+  "signOutTitle": "Çıkış yapılsın mı?",
+  "vaultDetected": "Kasa algılandı",
+  "vaultImported": "Kasa içe aktarıldı",
+  "vaultImportedBody": "Kasa içe aktarıldı. Uygulama yeniden yüklenecek."
  },
  "dataView": {
   "export": "Dışa aktar",
@@ -1117,7 +1117,7 @@
   "comments": "yorum",
   "nResolved": "{n} çözüldü",
   "keyboardHint": "↵ gönder · ⇧↵ yeni satır · @ bahset",
-  "loading": "Loading..."
+  "loading": "Yükleniyor..."
  },
  "workspaceDialog": {
   "create": "Oluştur",
@@ -1142,7 +1142,7 @@
   "join": "Nota katıl",
   "signInToAccept": "Kabul etmek için giriş yapın",
   "joining": "Katılınıyor…",
-  "pendingTitle": "İstek gönderildi — onay bekleniyor",
+  "pendingTitle": "İstek gönderildi, onay bekleniyor",
   "pendingBody": "Bu notu açabilmeniz için bir not düzenleyicisinin sizi onaylaması gerekir.",
   "checkAgain": "Tekrar kontrol et",
   "successTitle": "Nota katıldınız!",
@@ -1166,9 +1166,9 @@
   "title": "PDF"
  },
  "workspace": {
-  "join": "Join",
-  "joinWorkspace": "Join Workspace",
-  "pasteInviteToken": "Paste invite token"
+  "join": "Katıl",
+  "joinWorkspace": "Çalışma alanına katıl",
+  "pasteInviteToken": "Davet belirtecini yapıştır"
  },
  "nativeMenu": {
   "backToNotes": "Notlara dön",

@@ -15,7 +15,7 @@ const expected = {
   en: {
     'onboarding.migrationDetectionFound': "Found your legacy workspace. It's ready to import.",
     'account.changePasswordDescription':
-      'Verifies your current password, then changes it and signs out your other sessions.',
+      'We verify your current password, change it, and sign out your other sessions.',
     'settings.exportMessage': 'Export notes as',
     'account.cantSignIn': "Can't sign in?",
     'settings.confirmDelete': 'Are you sure you want to delete {name} (id: {id})?',
@@ -77,6 +77,33 @@ describe('locale humanizer fixes', () => {
       for (const [path, value] of Object.entries(patches)) {
         expect(get(data, path)).toBe(value);
       }
+    });
+  }
+});
+
+
+function flatten(obj, prefix = '', out = []) {
+  for (const [key, value] of Object.entries(obj || {})) {
+    const path = prefix ? prefix + '.' + key : key;
+    if (typeof value === 'string') out.push([path, value]);
+    else if (value && typeof value === 'object') flatten(value, path, out);
+  }
+  return out;
+}
+
+const codes = ['ar', 'de', 'es', 'fr', 'it', 'nl', 'pt', 'ru', 'tr', 'uk', 'vi', 'zh'];
+const english = new Map(flatten(locale('en')));
+
+describe('locale cleanliness', () => {
+  for (const code of codes) {
+    it(code + ' has no em dashes or untranslated long English copy', () => {
+      const pairs = flatten(locale(code));
+      expect(pairs.filter(([, value]) => value.includes('—'))).toEqual([]);
+      const identical = pairs.filter(
+        ([path, value]) =>
+          value.length > 40 && english.get(path) === value && !/https?:|@/.test(value),
+      );
+      expect(identical).toEqual([]);
     });
   }
 });
