@@ -101,7 +101,8 @@ const Footnote = ListItem.extend({
                 `li[data-id="${id}"]`,
               ) as HTMLElement | null;
             };
-            if (resolveTarget()?.getBoundingClientRect().height > 0) {
+            const initialTarget = resolveTarget();
+            if (initialTarget && initialTarget.getBoundingClientRect().height > 0) {
               // Re-resolve each frame: selecting the footnote re-renders its
               // <li>, and a detached node would drag the glide to the top.
               centerLiveElementInView(resolveTarget, {
