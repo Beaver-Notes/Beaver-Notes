@@ -1,239 +1,254 @@
 <template>
   <div
-    class="fixed inset-x-0 z-40 flex justify-center pointer-events-none transition-all duration-300 ease-[var(--ease-standard)] bottom-4 search-overlay px-2"
+    class="fixed inset-x-0 z-40 flex justify-center pointer-events-none bottom-4 search-overlay px-2"
     :class="{ 'runtime-compact': runtimeCompact }"
     :style="wrapperStyle"
   >
     <div class="note-search-frame w-full">
-    <div
-      class="pointer-events-auto relative bg-white dark:bg-neutral-900 border rounded-2xl shadow-lg overflow-hidden w-[min(100%,56rem)]"
-    >
-      <!-- Desktop Layout -->
-      <div class="search-desktop p-2 space-y-2">
-        <div class="flex items-center gap-2">
-          <ui-button
-            v-keep-focus
-            v-tooltip="translations.search.useRegex"
-            icon
-            class="shrink-0"
-            @click="toggleRegex"
-          >
-            <v-remixicon
-              name="mdiRegex"
+      <div
+        class="pointer-events-auto relative w-[min(100%,56rem)] overflow-hidden rounded-[1.25rem] bg-white shadow-[var(--shadow-md)] dark:bg-neutral-900"
+      >
+        <!-- Desktop Layout -->
+        <div class="search-desktop p-2 space-y-2">
+          <div class="flex items-center gap-2">
+            <ui-button
+              v-keep-focus
+              v-tooltip="translations.search.useRegex"
+              icon
+              class="shrink-0"
+              :aria-label="translations.search.useRegex"
               :class="{ 'text-primary': state.useRegex }"
-            />
-          </ui-button>
-
-          <div class="relative flex-1 min-w-[10rem]">
-            <ui-input
-              v-model="state.query"
-              autofocus
-              prepend-icon="riSearchLine"
-              :placeholder="translations.search.searchPlaceholder"
-              class="w-full editor-search"
-              @keyup="startSearch"
-            />
-            <div
-              class="absolute right-2 rtl:left-2 top-1/2 -translate-y-1/2 text-xs opacity-50 font-medium tabular-nums pointer-events-none"
+              @click="toggleRegex"
             >
-              {{ state.resultIndex + 1 || 0 }}/{{ state.resultCount }}
-            </div>
-          </div>
-
-          <ui-button
-            v-keep-focus
-            v-tooltip="translations.search.clear"
-            icon
-            class="shrink-0"
-            @click="clearSearch"
-          >
-            <v-remixicon name="riDeleteBackLine" />
-          </ui-button>
-
-          <ui-button
-            v-keep-focus
-            :class="{ 'text-primary': state.caseSensitive }"
-            icon
-            class="shrink-0"
-            @click="toggleCaseSensitive"
-          >
-            <v-remixicon name="riFontSize" />
-          </ui-button>
-
-          <div class="flex items-center shrink-0">
-            <ui-button
-              v-keep-focus
-              :disabled="!state.query || state.resultCount === 0"
-              icon
-              @click="findPreviousResult"
-            >
-              <v-remixicon name="riArrowUpLine" class="text-neutral-600 dark:text-neutral-200" />
-            </ui-button>
-            <ui-button
-              v-keep-focus
-              :disabled="!state.query || state.resultCount === 0"
-              icon
-              @click="findNextResult"
-            >
-              <v-remixicon name="riArrowDownLine" class="text-neutral-600 dark:text-neutral-200" />
-            </ui-button>
-          </div>
-
-          <ui-button v-keep-focus icon class="shrink-0" @click="$emit('close')">
-            <v-remixicon name="riCloseLine" class="text-neutral-600 dark:text-neutral-200" />
-          </ui-button>
-        </div>
-
-        <div class="flex items-center gap-2">
-          <ui-input
-            v-model="state.replaceWith"
-            :placeholder="translations.search.replacePlaceholder"
-            class="flex-1 min-w-[10rem]"
-            @keyup="startSearch"
-          />
-          <ui-button
-            v-keep-focus
-            v-tooltip="translations.searchReplace?.altEnter || 'Alt+Enter'"
-            :disabled="!state.replaceWith"
-            class="shrink-0"
-            @click="replaceText"
-          >
-            {{ translations.search.replace || 'Replace' }}
-          </ui-button>
-          <ui-button
-            v-keep-focus
-            v-tooltip="translations.searchReplace?.ctrlAltEnter || 'Ctrl+Alt+Enter'"
-            :disabled="!state.replaceWith"
-            class="shrink-0"
-            @click="replaceAllText"
-          >
-            {{ translations.search.replaceAll || 'Replace All' }}
-          </ui-button>
-        </div>
-      </div>
-
-      <!-- Mobile Layout -->
-      <div class="search-compact">
-        <!-- Search Row -->
-        <div class="flex items-center p-2 space-x-2">
-          <div class="relative flex-1">
-            <ui-input
-              v-model="state.query"
-              ref="mobileSearchInput"
-              prepend-icon="riSearchLine"
-              :placeholder="translations.search.searchPlaceholder"
-              class="w-full editor-search"
-              @keyup="startSearch"
-            />
-            <div
-              class="absolute right-2 rtl:left-2 top-1/2 transform -translate-y-1/2 text-sm opacity-40 font-medium"
-            >
-              {{ state.resultIndex + 1 || 0 }}/{{ state.resultCount }}
-            </div>
-          </div>
-
-          <div class="flex items-center space-x-1">
-            <ui-button
-              v-keep-focus
-              :disabled="!state.query || state.resultCount === 0"
-              icon
-              class="p-2"
-              @click="findPreviousResult"
-            >
-              <v-remixicon
-                name="riArrowUpLine"
-                class="w-4 h-4 text-neutral-600 dark:text-neutral-400"
-              />
+              <v-remixicon name="mdiRegex" />
             </ui-button>
 
-            <ui-button
-              v-keep-focus
-              :disabled="!state.query || state.resultCount === 0"
-              icon
-              class="p-2"
-              @click="findNextResult"
-            >
-              <v-remixicon
-                name="riArrowDownLine"
-                class="w-4 h-4 text-neutral-600 dark:text-neutral-400"
-              />
-            </ui-button>
-          </div>
-
-          <ui-button
-            v-keep-focus
-            icon
-            class="p-2"
-            @click="state.showReplace = !state.showReplace"
-          >
-            <v-remixicon
-              :name="state.showReplace ? 'riArrowUpSLine' : 'riArrowDownSLine'"
-              class="w-4 h-4 text-neutral-600 dark:text-neutral-400"
-            />
-          </ui-button>
-
-          <ui-button v-keep-focus icon class="p-2" @click="$emit('close')">
-            <v-remixicon
-              name="riCloseLine"
-              class="w-4 h-4 text-neutral-600 dark:text-neutral-400"
-            />
-          </ui-button>
-        </div>
-
-        <!-- Replace Row (Collapsible) -->
-        <div
-          :class="[
-            'transition-[max-height,opacity] duration-200 ease-in-out overflow-hidden',
-            state.showReplace ? 'max-h-20 opacity-100' : 'max-h-0 opacity-0',
-          ]"
-        >
-          <div class="border-t border-neutral-200 dark:border-neutral-700 p-2">
-            <div class="flex items-center space-x-2">
+            <div class="relative flex-1 min-w-[10rem]">
               <ui-input
-                v-model="state.replaceWith"
-                :placeholder="translations.search.replacePlaceholder"
-                class="flex-1"
+                v-model="state.query"
+                autofocus
+                prepend-icon="riSearchLine"
+                :placeholder="translations.search.searchPlaceholder"
+                class="w-full editor-search"
                 @keyup="startSearch"
               />
+              <div
+                class="pointer-events-none absolute right-3 rtl:left-3 top-1/2 -translate-y-1/2 text-xs font-medium tabular-nums text-neutral-500 dark:text-neutral-400"
+              >
+                {{ state.resultIndex + 1 || 0 }}/{{ state.resultCount }}
+              </div>
+            </div>
 
-              <div class="flex items-center space-x-1">
-                <ui-button
-                  v-keep-focus
-                  :disabled="!state.replaceWith || !state.query"
-                  class="px-3 py-2 text-xs"
-                  @click="replaceText"
-                >
-                  {{ translations.search.replace || 'Replace' }}
-                </ui-button>
+            <ui-button
+              v-keep-focus
+              v-tooltip="translations.search.clear"
+              icon
+              class="shrink-0"
+              :aria-label="translations.search.clear"
+              @click="clearSearch"
+            >
+              <v-remixicon name="riDeleteBackLine" />
+            </ui-button>
 
-                <ui-button
-                  v-keep-focus
-                  :disabled="!state.replaceWith || !state.query"
-                  class="px-3 py-2 text-xs"
-                  @click="replaceAllText"
-                >
-                  {{ translations.search.replaceAll || 'All' }}
-                </ui-button>
+            <ui-button
+              v-keep-focus
+              icon
+              class="shrink-0"
+              :aria-label="translations.search.caseSensitive || 'Match case'"
+              :class="{ 'text-primary': state.caseSensitive }"
+              @click="toggleCaseSensitive"
+            >
+              <v-remixicon name="riFontSize" />
+            </ui-button>
 
-                <ui-button
-                  v-keep-focus
-                  :class="[
-                    'p-2 transition-colors',
-                    state.caseSensitive
-                      ? 'bg-secondary bg-opacity-20 text-primary'
-                      : 'text-neutral-600 dark:text-neutral-400',
-                  ]"
-                  icon
-                  @click="toggleCaseSensitive"
-                >
-                  <v-remixicon name="riFontSize" class="w-4 h-4" />
-                </ui-button>
+            <div class="flex items-center shrink-0">
+              <ui-button
+                v-keep-focus
+                :disabled="!state.query || state.resultCount === 0"
+                icon
+                :aria-label="translations.search.previous || 'Previous result'"
+                @click="findPreviousResult"
+              >
+                <v-remixicon name="riArrowUpLine" class="text-neutral-600 dark:text-neutral-400" />
+              </ui-button>
+              <ui-button
+                v-keep-focus
+                :disabled="!state.query || state.resultCount === 0"
+                icon
+                :aria-label="translations.search.next || 'Next result'"
+                @click="findNextResult"
+              >
+                <v-remixicon name="riArrowDownLine" class="text-neutral-600 dark:text-neutral-400" />
+              </ui-button>
+            </div>
+
+            <ui-button
+              v-keep-focus
+              icon
+              class="shrink-0"
+              :aria-label="translations.common?.close || 'Close'"
+              @click="$emit('close')"
+            >
+              <v-remixicon name="riCloseLine" class="text-neutral-600 dark:text-neutral-400" />
+            </ui-button>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <ui-input
+              v-model="state.replaceWith"
+              :placeholder="translations.search.replacePlaceholder"
+              class="flex-1 min-w-[10rem]"
+              @keyup="startSearch"
+            />
+            <ui-button
+              v-keep-focus
+              v-tooltip="translations.searchReplace?.altEnter || 'Alt+Enter'"
+              :disabled="!state.replaceWith"
+              class="shrink-0"
+              @click="replaceText"
+            >
+              {{ translations.search.replace || 'Replace' }}
+            </ui-button>
+            <ui-button
+              v-keep-focus
+              v-tooltip="translations.searchReplace?.ctrlAltEnter || 'Ctrl+Alt+Enter'"
+              :disabled="!state.replaceWith"
+              class="shrink-0"
+              @click="replaceAllText"
+            >
+              {{ translations.search.replaceAll || 'Replace All' }}
+            </ui-button>
+          </div>
+        </div>
+
+        <!-- Mobile Layout -->
+        <div class="search-compact">
+          <!-- Search Row -->
+          <div class="flex items-center gap-2 p-2">
+            <div class="relative flex-1 min-w-0">
+              <ui-input
+                v-model="state.query"
+                ref="mobileSearchInput"
+                prepend-icon="riSearchLine"
+                :placeholder="translations.search.searchPlaceholder"
+                class="w-full editor-search"
+                @keyup="startSearch"
+              />
+              <div
+                class="pointer-events-none absolute right-3 rtl:left-3 top-1/2 -translate-y-1/2 text-xs font-medium tabular-nums text-neutral-500 dark:text-neutral-400"
+              >
+                {{ state.resultIndex + 1 || 0 }}/{{ state.resultCount }}
+              </div>
+            </div>
+
+            <div class="flex items-center gap-1">
+              <ui-button
+                v-keep-focus
+                :disabled="!state.query || state.resultCount === 0"
+                icon
+                class="p-2"
+                :aria-label="translations.search.previous || 'Previous result'"
+                @click="findPreviousResult"
+              >
+                <v-remixicon
+                  name="riArrowUpLine"
+                  class="w-4 h-4 text-neutral-600 dark:text-neutral-400"
+                />
+              </ui-button>
+
+              <ui-button
+                v-keep-focus
+                :disabled="!state.query || state.resultCount === 0"
+                icon
+                class="p-2"
+                :aria-label="translations.search.next || 'Next result'"
+                @click="findNextResult"
+              >
+                <v-remixicon
+                  name="riArrowDownLine"
+                  class="w-4 h-4 text-neutral-600 dark:text-neutral-400"
+                />
+              </ui-button>
+            </div>
+
+            <ui-button
+              v-keep-focus
+              icon
+              class="p-2"
+              :aria-label="translations.search.toggleReplace || 'Toggle replace'"
+              @click="state.showReplace = !state.showReplace"
+            >
+              <v-remixicon
+                :name="state.showReplace ? 'riArrowUpSLine' : 'riArrowDownSLine'"
+                class="w-4 h-4 text-neutral-600 dark:text-neutral-400"
+              />
+            </ui-button>
+
+            <ui-button
+              v-keep-focus
+              icon
+              class="p-2"
+              :aria-label="translations.common?.close || 'Close'"
+              @click="$emit('close')"
+            >
+              <v-remixicon
+                name="riCloseLine"
+                class="w-4 h-4 text-neutral-600 dark:text-neutral-400"
+              />
+            </ui-button>
+          </div>
+
+          <!-- Replace Row (Collapsible) -->
+          <div
+            :class="[
+              'transition-[max-height,opacity] duration-200 ease-[var(--ease-standard)] motion-reduce:transition-none overflow-hidden',
+              state.showReplace ? 'max-h-20 opacity-100' : 'max-h-0 opacity-0',
+            ]"
+          >
+            <div class="border-t border-neutral-200 dark:border-neutral-700 p-2">
+              <div class="flex items-center gap-2">
+                <ui-input
+                  v-model="state.replaceWith"
+                  :placeholder="translations.search.replacePlaceholder"
+                  class="flex-1 min-w-0"
+                  @keyup="startSearch"
+                />
+
+                <div class="flex items-center gap-1">
+                  <ui-button
+                    v-keep-focus
+                    :disabled="!state.replaceWith || !state.query"
+                    class="px-3 py-2 text-xs"
+                    @click="replaceText"
+                  >
+                    {{ translations.search.replace || 'Replace' }}
+                  </ui-button>
+
+                  <ui-button
+                    v-keep-focus
+                    :disabled="!state.replaceWith || !state.query"
+                    class="px-3 py-2 text-xs"
+                    @click="replaceAllText"
+                  >
+                    {{ translations.search.replaceAll || 'All' }}
+                  </ui-button>
+
+                  <ui-button
+                    v-keep-focus
+                    icon
+                    class="p-2"
+                    :aria-label="translations.search.caseSensitive || 'Match case'"
+                    :class="{ 'text-primary': state.caseSensitive }"
+                    @click="toggleCaseSensitive"
+                  >
+                    <v-remixicon name="riFontSize" class="w-4 h-4" />
+                  </ui-button>
+                </div>
               </div>
             </div>
           </div>
         </div>
       </div>
-    </div>
     </div>
   </div>
 </template>
