@@ -162,6 +162,8 @@
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<true/>
 	</dict>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Beaver Notes uses speech recognition to transcribe audio notes into text.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

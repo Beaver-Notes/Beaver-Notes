@@ -23,11 +23,10 @@ if (!existsSync(viteBin)) {
 }
 
 const DEV_PORT = Number(process.env.TAURI_DEV_PORT || 5173);
-const candidateHosts = [
-  process.env.TAURI_DEV_HOST,
-  '127.0.0.1',
-  'localhost',
-].filter(Boolean);
+// A device WebView loads the TAURI_DEV_HOST address; a loopback server is unreachable there.
+const candidateHosts = process.env.TAURI_DEV_HOST
+  ? [process.env.TAURI_DEV_HOST]
+  : ['127.0.0.1', 'localhost'];
 
 function isPortOpen(port, host = '127.0.0.1') {
   return new Promise((resolve) => {

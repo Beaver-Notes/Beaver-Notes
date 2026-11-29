@@ -1143,6 +1143,12 @@ pub(crate) fn grant_trusted_path(state: &AppState, path: &Path) {
 pub(crate) fn grant_dialog_paths(state: &AppState, paths: &[PathBuf]) {
     for path in paths {
         grant_trusted_path(state, path);
+        if let Ok(canonical) = fs::canonicalize(path) {
+            grant_trusted_path(state, &canonical);
+            if let Some(parent) = canonical.parent() {
+                grant_trusted_path(state, parent);
+            }
+        }
         if let Some(parent) = path.parent() {
             grant_trusted_path(state, parent);
         }
