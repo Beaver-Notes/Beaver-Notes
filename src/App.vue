@@ -154,7 +154,7 @@ import { useDevicePasswordSetup } from './lib/device-password-setup';
 import AppNavbar from './components/app/AppNavbar.vue';
 import AppRail from './components/app/AppRail.vue';
 import { foldState } from '@/lib/foldable';
-import { getSettingSync } from '@/lib/settings';
+import { getSetting, getSettingSync } from '@/lib/settings';
 import { useTranslations } from '@/composable/useTranslations';
 import { backend } from '@/lib/tauri-bridge';
 import { PAID_FEATURES_ENABLED } from '@/utils/paid-features';
@@ -180,6 +180,24 @@ export default {
     const onboardingCompleted = ref(getSettingSync('onboardingCompleted'));
     const shell = useAppShell(onboardingCompleted.value);
     const mainRef = ref(null);
+
+    // The synchronous mirror is empty on a fresh install (and its namespace
+    // rotates per iOS install), so the sidebar gate must re-read the native
+    // source of truth once the shell is ready.
+    watch(
+      shell.retrieved,
+      async (retrieved) => {
+        if (!retrieved || onboardingCompleted.value) return;
+        try {
+          onboardingCompleted.value = Boolean(
+            await getSetting('onboardingCompleted'),
+          );
+        } catch (err) {
+          console.warn('[app] onboarding recheck failed:', err);
+        }
+      },
+      { immediate: true },
+    );
     const accountStore = useAccountStore();
     const cloudWorkspaces = useCloudWorkspaces();
     const { maybePrompt: maybePromptDevicePassword } = useDevicePasswordSetup();
@@ -206,10 +224,14 @@ export default {
     // reactive flag. This triggers the watcher below which starts init + ws-sync.
     watch(
       () => route.name,
-      (name) => {
+      async (name) => {
         if (name !== 'Onboarding' && !onboardingCompleted.value) {
-          const done = getSettingSync('onboardingCompleted');
-          if (done) onboardingCompleted.value = true;
+          try {
+            const done = await getSetting('onboardingCompleted');
+            if (done) onboardingCompleted.value = true;
+          } catch (err) {
+            console.warn('[app] onboarding route recheck failed:', err);
+          }
         }
       },
     );

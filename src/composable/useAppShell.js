@@ -212,6 +212,7 @@ export function useAppShell(onboardingCompleted = true) {
   const pluginKeyboardVisible = ref(false);
   const isMobileRuntime = computed(() => backend.isMobileRuntime());
   const isPhoneRuntime = computed(() => backend.isPhoneRuntime());
+  const isTabletRuntime = computed(() => backend.isTabletRuntime?.() ?? false);
   // Hardware, not size: a folded Duo must keep the same chrome as an open one.
   const isFoldableDevice = computed(() => foldState.isFoldable);
   const showSidebar = computed(
@@ -222,6 +223,7 @@ export function useAppShell(onboardingCompleted = true) {
       route.name !== ONBOARDING_ROUTE_NAME &&
       route.name !== 'Note' &&
       !isFoldableDevice.value &&
+      !isTabletRuntime.value &&
       (!isPhoneRuntime.value || !keyboardVisible.value),
   );
   const useMobileBottomDockSpacing = computed(
