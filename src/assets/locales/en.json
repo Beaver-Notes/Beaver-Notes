@@ -750,6 +750,7 @@
   "clearLimit": "Clear",
   "copied": "Copied!",
   "copyContent": "Copy content",
+  "copyMarkdown": "Copy Markdown",
   "searchHeadings": "Search headings…",
   "noHeadingsFound": "No headings found",
   "historyLocked": "History is unavailable for locked notes",

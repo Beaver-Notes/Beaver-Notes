@@ -302,6 +302,25 @@
             }}
           </span>
         </button>
+
+        <!-- Copy Markdown source -->
+        <button
+          class="flex w-full items-center gap-2 rounded-lg p-1.5 text-left hoverable transition-colors"
+          @click="copyMarkdownSource"
+        >
+          <v-remixicon
+            :name="markdownCopyState === 1 ? 'riCheckLine' : 'riMarkdownLine'"
+          />
+          <span
+            class="block text-sm font-medium dark:text-[color:var(--selected-dark-text)]"
+          >
+            {{
+              markdownCopyState === 1
+                ? translations.noteActions?.copied || 'Copied!'
+                : translations.noteActions?.copyMarkdown || 'Copy Markdown'
+            }}
+          </span>
+        </button>
       </ui-popover>
       </div>
     </div>
@@ -417,6 +436,7 @@ import { useClipboard } from '@/composable/clipboard';
 import { useDialog } from '@/lib/dialog';
 import { useTranslations } from '@/composable/useTranslations';
 import { extractTextFromContent } from '@/utils/note/serializer.js';
+import { tiptapToMarkdown } from '@/utils/markdown.js';
 import { verifyPassphrase } from '@/utils/crypto/encryption.js';
 import { useAccountStore } from '@/store/account';
 import { usePaywall } from '@/utils/paywall';
@@ -470,6 +490,10 @@ export default {
       },
     });
     const { copyState, copyToClipboard } = useClipboard();
+    const {
+      copyState: markdownCopyState,
+      copyToClipboard: copyMarkdownToClipboard,
+    } = useClipboard();
 
     const isAuthenticated = computed(() => accountStore.isAuthenticated);
     const paidFeaturesEnabled = PAID_FEATURES_ENABLED;
@@ -554,6 +578,14 @@ export default {
       }
     }
 
+    function copyMarkdownSource() {
+      if (!props.editor?.getJSON) return;
+      const markdown = tiptapToMarkdown(props.editor.getJSON(), {
+        noteId: props.id,
+      });
+      if (markdown) copyMarkdownToClipboard(markdown);
+    }
+
     const shellStyle = computed(() => ({
       paddingTop: isStuck.value ? 'calc(var(--app-safe-area-top))' : undefined,
     }));
@@ -579,6 +611,7 @@ export default {
     return {
       ...menu,
       copyState,
+      markdownCopyState,
       shellRef,
       shellStyle,
       toggleBookmark,
@@ -586,6 +619,7 @@ export default {
       toggleFullWidth,
       toggleWordCount,
       copyNoteContent,
+      copyMarkdownSource,
       lockNote,
       syncStickyState,
       showShareModal,
