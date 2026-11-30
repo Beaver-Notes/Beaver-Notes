@@ -107,3 +107,20 @@ describe('locale cleanliness', () => {
     });
   }
 });
+
+describe('recovery code copy', () => {
+  const codes = ['en', 'ar', 'de', 'es', 'fr', 'it', 'nl', 'pt', 'ru', 'tr', 'uk', 'vi', 'zh'];
+  for (const code of codes) {
+    it(code + ' uses a short explanation and a three-line secret map', () => {
+      const data = locale(code);
+      const body = get(data, 'settings.recoveryCodeBody');
+      const map = get(data, 'whatUnlocksWhat');
+      expect(body.length).toBeLessThanOrEqual(160);
+      expect(body).not.toContain('—');
+      expect(body).not.toMatch(/[0-9a-f]{32,}/i);
+      const lines = map.split('\n').filter((line) => line.trim() !== '');
+      expect(lines).toHaveLength(3);
+      expect(map).not.toContain('—');
+    });
+  }
+});

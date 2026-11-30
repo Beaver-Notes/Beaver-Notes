@@ -504,7 +504,8 @@
   "syncedJustNow": "刚刚同步",
   "syncedMinAgo": "{n} 分钟前同步",
   "timeFormatDescription": "通过 /time 命令插入当前时间时使用的格式。",
-  "todayDateFormatDescription": "通过 /today 命令插入今日日期时使用的格式。"
+  "todayDateFormatDescription": "通过 /today 命令插入今日日期时使用的格式。",
+  "recoveryCodeBody": "此代码可在你忘记保管库密钥时恢复它。请保存在只有你能访问的地方。"
  },
  "shortcuts": {
   "arrowLeft": "方向键左",
@@ -1221,5 +1222,6 @@
   "window": "窗口",
   "zoomIn": "放大",
   "zoomOut": "缩小"
- }
+ },
+ "whatUnlocksWhat": "账户密码：用于登录 Beaver Cloud。\n保管库密钥：在所有设备上解密你的笔记。\n保管库恢复代码：忘记时恢复保管库密钥。"
 }

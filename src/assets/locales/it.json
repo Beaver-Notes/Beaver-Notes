@@ -504,7 +504,8 @@
   "syncedJustNow": "Sincronizzato proprio ora",
   "syncedMinAgo": "Sincronizzato {n} min fa",
   "timeFormatDescription": "Formato usato quando inserisci l'ora corrente con il comando /time.",
-  "todayDateFormatDescription": "Formato usato quando inserisci la data di oggi con il comando /today."
+  "todayDateFormatDescription": "Formato usato quando inserisci la data di oggi con il comando /today.",
+  "recoveryCodeBody": "Questo codice ripristina la chiave del vault se la dimentichi. Salvalo in un posto accessibile solo a te."
  },
  "shortcuts": {
   "arrowLeft": "Freccia sinistra",
@@ -1221,5 +1222,6 @@
   "window": "Finestra",
   "zoomIn": "Aumenta zoom",
   "zoomOut": "Riduci zoom"
- }
+ },
+ "whatUnlocksWhat": "Password dell'account: accedi a Beaver Cloud.\nChiave del vault: decrittografa le note su ogni dispositivo.\nCodice di recupero del vault: ripristina la chiave del vault se la dimentichi."
 }

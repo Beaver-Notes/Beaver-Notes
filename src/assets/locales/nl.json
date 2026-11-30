@@ -504,7 +504,8 @@
   "syncedJustNow": "Zojuist gesynchroniseerd",
   "syncedMinAgo": "{n} min geleden gesynchroniseerd",
   "timeFormatDescription": "Notatie die wordt gebruikt bij het invoegen van de huidige tijd via de opdracht /time.",
-  "todayDateFormatDescription": "Notatie die wordt gebruikt bij het invoegen van de datum van vandaag via de opdracht /today."
+  "todayDateFormatDescription": "Notatie die wordt gebruikt bij het invoegen van de datum van vandaag via de opdracht /today.",
+  "recoveryCodeBody": "Deze code herstelt je kluissleutel als je die vergeet. Bewaar hem op een plek die alleen jij kunt bereiken."
  },
  "shortcuts": {
   "arrowLeft": "Linkerpijl",
@@ -1221,5 +1222,6 @@
   "window": "Venster",
   "zoomIn": "Inzoomen",
   "zoomOut": "Uitzoomen"
- }
+ },
+ "whatUnlocksWhat": "Accountwachtwoord: meldt je aan bij Beaver Cloud.\nKluissleutel: ontgrendelt je notities op elk apparaat.\nKluisherstelcode: herstelt de kluissleutel als je die vergeet."
 }

@@ -504,7 +504,8 @@
   "syncedJustNow": "Synchronisé à l'instant",
   "syncedMinAgo": "Synchronisé il y a {n} min",
   "timeFormatDescription": "Format utilisé lors de l'insertion de l'heure actuelle via la commande /time.",
-  "todayDateFormatDescription": "Format utilisé lors de l'insertion de la date du jour via la commande /today."
+  "todayDateFormatDescription": "Format utilisé lors de l'insertion de la date du jour via la commande /today.",
+  "recoveryCodeBody": "Ce code restaure la clé de votre coffre si vous l’oubliez. Conservez-le dans un endroit auquel vous seul pouvez accéder."
  },
  "shortcuts": {
   "arrowLeft": "Flèche vers la gauche",
@@ -1221,5 +1222,6 @@
   "window": "Fenêtre",
   "zoomIn": "Zoom avant",
   "zoomOut": "Zoom arrière"
- }
+ },
+ "whatUnlocksWhat": "Mot de passe du compte : vous connecte à Beaver Cloud.\nClé du coffre : déchiffre vos notes sur tous les appareils.\nCode de récupération du coffre : restaure la clé du coffre en cas d’oubli."
 }

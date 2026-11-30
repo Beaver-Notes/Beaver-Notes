@@ -504,7 +504,8 @@
   "syncedJustNow": "Synced just now",
   "syncedMinAgo": "Synced {n} min ago",
   "timeFormatDescription": "Format used when inserting the current time via the /time command.",
-  "todayDateFormatDescription": "Format used when inserting today's date via the /today command."
+  "todayDateFormatDescription": "Format used when inserting today's date via the /today command.",
+  "recoveryCodeBody": "This code restores your vault key if you forget it. Save it somewhere only you can reach."
  },
  "shortcuts": {
   "arrowLeft": "Arrow Left",
@@ -1222,5 +1223,6 @@
   "window": "Window",
   "zoomIn": "Zoom In",
   "zoomOut": "Zoom Out"
- }
+ },
+ "whatUnlocksWhat": "Account password: signs you in to Beaver Cloud.\nVault key: unlocks your notes on every device.\nVault recovery code: restores the vault key if you forget it."
 }

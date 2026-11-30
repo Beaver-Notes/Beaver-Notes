@@ -504,7 +504,8 @@
   "syncedJustNow": "Sincronizado agora mesmo",
   "syncedMinAgo": "Sincronizado há {n} min",
   "timeFormatDescription": "Formato usado ao inserir a hora atual com o comando /time.",
-  "todayDateFormatDescription": "Formato usado ao inserir a data de hoje com o comando /today."
+  "todayDateFormatDescription": "Formato usado ao inserir a data de hoje com o comando /today.",
+  "recoveryCodeBody": "Este código restaura a chave do cofre se você a esquecer. Guarde-o em um lugar que só você possa acessar."
  },
  "shortcuts": {
   "arrowLeft": "Seta para a esquerda",
@@ -1221,5 +1222,6 @@
   "window": "Janela",
   "zoomIn": "Ampliar",
   "zoomOut": "Reduzir"
- }
+ },
+ "whatUnlocksWhat": "Senha da conta: conecta você à Beaver Cloud.\nChave do cofre: descriptografa suas notas em todos os dispositivos.\nCódigo de recuperação do cofre: restaura a chave do cofre se você a esquecer."
 }

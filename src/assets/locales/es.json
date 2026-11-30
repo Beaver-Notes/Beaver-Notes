@@ -504,7 +504,8 @@
   "syncedJustNow": "Sincronizado ahora mismo",
   "syncedMinAgo": "Sincronizado hace {n} min",
   "timeFormatDescription": "Formato para insertar la hora actual con el comando /time.",
-  "todayDateFormatDescription": "Formato para insertar la fecha de hoy con el comando /today."
+  "todayDateFormatDescription": "Formato para insertar la fecha de hoy con el comando /today.",
+  "recoveryCodeBody": "Este código restaura la clave de tu bóveda si la olvidas. Guárdalo en un lugar al que solo tú puedas acceder."
  },
  "shortcuts": {
   "arrowLeft": "Flecha izquierda",
@@ -1221,5 +1222,6 @@
   "window": "Ventana",
   "zoomIn": "Acercar",
   "zoomOut": "Alejar"
- }
+ },
+ "whatUnlocksWhat": "Contraseña de cuenta: inicia sesión en Beaver Cloud.\nClave de la bóveda: descifra tus notas en todos los dispositivos.\nCódigo de recuperación de la bóveda: restaura la clave de la bóveda si la olvidas."
 }

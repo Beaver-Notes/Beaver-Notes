@@ -504,7 +504,8 @@
   "syncedJustNow": "Vừa đồng bộ xong",
   "syncedMinAgo": "Đã đồng bộ {n} phút trước",
   "timeFormatDescription": "Định dạng dùng khi chèn thời gian hiện tại bằng lệnh /time.",
-  "todayDateFormatDescription": "Định dạng dùng khi chèn ngày hôm nay bằng lệnh /today."
+  "todayDateFormatDescription": "Định dạng dùng khi chèn ngày hôm nay bằng lệnh /today.",
+  "recoveryCodeBody": "Mã này khôi phục khóa kho của bạn nếu bạn quên. Hãy lưu nó ở nơi chỉ bạn có thể truy cập."
  },
  "shortcuts": {
   "arrowLeft": "Mũi tên trái",
@@ -1221,5 +1222,6 @@
   "window": "Cửa sổ",
   "zoomIn": "Phóng to",
   "zoomOut": "Thu nhỏ"
- }
+ },
+ "whatUnlocksWhat": "Mật khẩu tài khoản: đăng nhập vào Beaver Cloud.\nKhóa kho: giải mã ghi chú trên mọi thiết bị.\nMã khôi phục kho: khôi phục khóa kho nếu bạn quên."
 }

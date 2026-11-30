@@ -504,7 +504,8 @@
   "syncedJustNow": "Gerade synchronisiert",
   "syncedMinAgo": "Vor {n} Min. synchronisiert",
   "timeFormatDescription": "Format, das beim Einfügen der aktuellen Uhrzeit über den Befehl /time verwendet wird.",
-  "todayDateFormatDescription": "Format, das beim Einfügen des heutigen Datums über den Befehl /today verwendet wird."
+  "todayDateFormatDescription": "Format, das beim Einfügen des heutigen Datums über den Befehl /today verwendet wird.",
+  "recoveryCodeBody": "Dieser Code stellt deinen Tresorschlüssel wieder her, falls du ihn vergisst. Bewahre ihn sicher auf."
  },
  "shortcuts": {
   "arrowLeft": "Pfeil links",
@@ -1221,5 +1222,6 @@
   "window": "Fenster",
   "zoomIn": "Vergrößern",
   "zoomOut": "Verkleinern"
- }
+ },
+ "whatUnlocksWhat": "Kontopasswort: meldet dich bei Beaver Cloud an.\nTresorschlüssel: entsperrt deine Notizen auf allen Geräten.\nTresor-Wiederherstellungscode: stellt den Tresorschlüssel wieder her."
 }

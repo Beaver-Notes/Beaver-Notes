@@ -504,7 +504,8 @@
   "syncedJustNow": "Az önce senkronize edildi",
   "syncedMinAgo": "{n} dk önce senkronize edildi",
   "timeFormatDescription": "/time komutuyla şu anki saat eklenirken kullanılan biçim.",
-  "todayDateFormatDescription": "/today komutuyla bugünün tarihi eklenirken kullanılan biçim."
+  "todayDateFormatDescription": "/today komutuyla bugünün tarihi eklenirken kullanılan biçim.",
+  "recoveryCodeBody": "Bu kod, kasa anahtarını unutursanız geri yükler. Yalnızca sizin erişebileceğiniz bir yerde saklayın."
  },
  "shortcuts": {
   "arrowLeft": "Sol Ok",
@@ -1221,5 +1222,6 @@
   "window": "Pencere",
   "zoomIn": "Yakınlaştır",
   "zoomOut": "Uzaklaştır"
- }
+ },
+ "whatUnlocksWhat": "Hesap parolası: Beaver Cloud oturumunu açar.\nKasa anahtarı: notlarınızı tüm cihazlarda şifreler.\nKasa kurtarma kodu: kasa anahtarını unutursanız geri yükler."
 }
