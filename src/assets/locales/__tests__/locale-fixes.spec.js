@@ -91,7 +91,7 @@ function flatten(obj, prefix = '', out = []) {
   return out;
 }
 
-const codes = ['ar', 'de', 'es', 'fr', 'it', 'nl', 'pt', 'ru', 'tr', 'uk', 'vi', 'zh'];
+const codes = ['ar', 'de', 'es', 'fr', 'he', 'it', 'nl', 'pt', 'ru', 'tr', 'uk', 'vi', 'zh'];
 const english = new Map(flatten(locale('en')));
 
 describe('locale cleanliness', () => {
@@ -109,7 +109,7 @@ describe('locale cleanliness', () => {
 });
 
 describe('recovery code copy', () => {
-  const codes = ['en', 'ar', 'de', 'es', 'fr', 'it', 'nl', 'pt', 'ru', 'tr', 'uk', 'vi', 'zh'];
+  const codes = ['en', 'ar', 'de', 'es', 'fr', 'he', 'it', 'nl', 'pt', 'ru', 'tr', 'uk', 'vi', 'zh'];
   for (const code of codes) {
     it(code + ' uses a short explanation and a three-line secret map', () => {
       const data = locale(code);

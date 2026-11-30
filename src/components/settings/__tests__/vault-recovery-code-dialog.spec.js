@@ -1,10 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount } from '@vue/test-utils';
 
-const { copyToClipboard } = vi.hoisted(() => ({ copyToClipboard: vi.fn() }));
+const { copyToClipboard, copyState } = vi.hoisted(() => ({
+  copyToClipboard: vi.fn(),
+  copyState: { value: 0 },
+}));
 
 vi.mock('@/composable/clipboard', () => ({
-  useClipboard: () => ({ copyState: 0, copyToClipboard }),
+  useClipboard: () => ({ copyState: copyState.value, copyToClipboard }),
 }));
 
 vi.mock('@/composable/useTranslations', async () => {
@@ -17,7 +20,7 @@ vi.mock('@/composable/useTranslations', async () => {
           recoveryCodeBody: 'Keep this code somewhere safe.',
           whatUnlocksWhat: 'Account password: sign in\nVault key: decrypt notes\nVault recovery code: restore the key',
         },
-        common: { close: 'Done', copy: 'Copy' },
+        common: { close: 'Done', copy: 'Copy', copied: 'Copied' },
       }),
     }),
   };
@@ -36,7 +39,10 @@ function mountDialog(props = {}) {
           emits: ['click'],
           template: `<button @click="$emit('click')"><slot /></button>`,
         },
-        'v-remixicon': { template: '<span />' },
+        'v-remixicon': {
+          props: ['name'],
+          template: '<span :data-icon="name" />',
+        },
       },
     },
   });
@@ -52,7 +58,25 @@ function buttonByText(wrapper, label) {
 }
 
 describe('VaultRecoveryCodeDialog', () => {
-  beforeEach(() => copyToClipboard.mockClear());
+  beforeEach(() => {
+    copyToClipboard.mockClear();
+    copyState.value = 0;
+  });
+
+  it('reports a successful copy with a check icon and Copied label', () => {
+    copyState.value = 1;
+    const wrapper = mountDialog();
+    expect(wrapper.find('[data-icon="riCheckLine"]').exists()).toBe(true);
+    expect(buttonByText(wrapper, 'Copied')).toBeDefined();
+  });
+
+  it('reports a failed copy with a polite live message', () => {
+    copyState.value = 2;
+    const wrapper = mountDialog();
+    const hint = wrapper.find('[aria-live="polite"]');
+    expect(hint.exists()).toBe(true);
+    expect(hint.text()).toContain('Copy failed');
+  });
 
   it('shows the code, copies it, and closes on Done', async () => {
     const wrapper = mountDialog();

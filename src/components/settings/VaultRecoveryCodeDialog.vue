@@ -23,12 +23,19 @@
         >{{ code }}</code>
         <ui-button
           icon
-          :aria-label="copyLabel"
+          :aria-label="copyState === 1 ? copiedLabel : copyLabel"
           @click="copyToClipboard(code)"
         >
-          <v-remixicon name="riFileCopyLine" class="size-5" />
+          <v-remixicon
+            :name="copyState === 1 ? 'riCheckLine' : 'riFileCopyLine'"
+            class="size-5"
+          />
         </ui-button>
       </div>
+
+      <p v-if="copyState === 2" aria-live="polite" class="text-xs text-red-600 dark:text-red-400">
+        {{ copyFailedLabel }}
+      </p>
 
       <p
         class="whitespace-pre-line text-xs leading-relaxed text-neutral-500 dark:text-neutral-400"
@@ -56,18 +63,30 @@ export default {
   emits: ['close'],
   setup() {
     const { translations } = useTranslations();
-    const { copyToClipboard } = useClipboard();
+    const { copyState, copyToClipboard } = useClipboard();
     const t = computed(() => translations.value || {});
 
     const title = computed(() => t.value.settings?.recoveryCode || 'Vault recovery code');
     const body = computed(() => t.value.settings?.recoveryCodeBody || 'Keep this code somewhere safe.');
     const copyLabel = computed(() => t.value.common?.copy || 'Copy');
+    const copiedLabel = computed(() => t.value.common?.copied || 'Copied');
+    const copyFailedLabel = computed(() => t.value.common?.copyFailed || 'Copy failed');
     const doneLabel = computed(() => t.value.common?.close || 'Done');
     const secretsMap = computed(() =>
       t.value.whatUnlocksWhat || t.value.settings?.whatUnlocksWhat || ''
     );
 
-    return { title, body, copyLabel, doneLabel, secretsMap, copyToClipboard };
+    return {
+      title,
+      body,
+      copyLabel,
+      copiedLabel,
+      copyFailedLabel,
+      doneLabel,
+      secretsMap,
+      copyState,
+      copyToClipboard,
+    };
   },
 };
 </script>
