@@ -46,7 +46,7 @@
 
     <template v-else>
       <div
-        class="flex flex-col items-start text-left mobile:flex-col gap-3 mb-4 mobile:mt-6"
+        class="flex w-full flex-col items-start text-left mobile:flex-col gap-3 mb-4 mobile:mt-6"
       >
         <div v-if="state.options.icon" class="flex-shrink-0">
           <div
@@ -68,7 +68,7 @@
             />
           </div>
         </div>
-        <div class="flex-1 min-w-0">
+        <div class="w-full flex-1 min-w-0">
           <h3 class="font-semibold text-lg tracking-tight leading-snug mb-3">{{ state.options.title }}</h3>
 
           <div v-if="state.options.body" class="mb-4">
