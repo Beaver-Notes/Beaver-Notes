@@ -229,25 +229,16 @@
               translations.settings.changePassphrase || 'Change vault key'
             }}</ui-button
           >
-          <details>
-            <summary
-              class="text-sm cursor-pointer text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-300"
-            >
-              {{ translations.settings.advanced || 'Advanced' }}
-            </summary>
-            <div class="mt-2">
-              <ui-button
-                class="text-sm"
-                variant="secondary"
-                :disabled="encryptionBusy || !keyLoaded"
-                @click="showRecoveryCode"
-                >{{
-                  translations.settings.showRecoveryCode ||
-                  'Vault recovery code'
-                }}</ui-button
-              >
-            </div>
-          </details>
+          <ui-button
+            class="text-sm"
+            variant="secondary"
+            :disabled="encryptionBusy || !keyLoaded"
+            @click="showRecoveryCode"
+            >{{
+              translations.settings.showRecoveryCode ||
+              'Vault recovery code'
+            }}</ui-button
+          >
         </div>
       </div>
     </settings-group>
@@ -730,6 +721,11 @@
         >
       </div>
     </settings-group>
+    <vault-recovery-code-dialog
+      :show="!!recoveryCode"
+      :code="recoveryCode"
+      @close="recoveryCode = ''"
+    />
   </div>
 </template>
 
@@ -766,9 +762,15 @@ import {
 import SettingsGroup from '@/components/settings/SettingsGroup.vue';
 import SettingsRow from '@/components/settings/SettingsRow.vue';
 import SyncProvisioningNotice from '@/components/settings/SyncProvisioningNotice.vue';
+import VaultRecoveryCodeDialog from '@/components/settings/VaultRecoveryCodeDialog.vue';
 
 export default {
-  components: { SettingsGroup, SettingsRow, SyncProvisioningNotice },
+  components: {
+    SettingsGroup,
+    SettingsRow,
+    SyncProvisioningNotice,
+    VaultRecoveryCodeDialog,
+  },
   setup() {
     const isDebugMode = import.meta.env.DEV;
     const { translations } = useTranslations();
@@ -1006,6 +1008,7 @@ export default {
     // Security (simplified)
     const keyLoaded = ref(isKeyLoaded());
     const encryptionBusy = ref(false);
+    const recoveryCode = ref('');
     const encryptionProgress = ref({ phase: '', processed: 0, total: 0 });
     const encryptionError = ref('');
     const encryptionProgressPercent = computed(() => {
@@ -1166,16 +1169,7 @@ export default {
               });
               return;
             }
-            dialog.alert({
-              title: t.settings.recoveryCode || 'Vault recovery code',
-              body:
-                (t.settings.recoveryCodeBody ||
-                  'Store this code somewhere safe. It can restore your notes if you forget the vault key.\n\n') +
-                code +
-                '\n\n' +
-                whatUnlocksWhat(t),
-              okText: t.dialog?.close || 'Close',
-            });
+            recoveryCode.value = code;
           } catch (e) {
             dialog.alert({
               title: t.settings.alertTitle || 'Alert',
@@ -1253,6 +1247,7 @@ export default {
       encryptionProgressLabel,
       changeEncryptionPassphrase,
       showRecoveryCode,
+      recoveryCode,
       toggleSpotlight,
     };
   },
