@@ -220,6 +220,102 @@ unsafe extern "C-unwind" fn document_open_imp(
     Bool::YES
 }
 
+/// Core Spotlight selections are delivered to
+/// application:continueUserActivity:restorationHandler: with the item's
+/// identifier in userInfo[kCSSearchableItemActivityIdentifier]. tao's delegate
+/// only handles NSUserActivityTypeBrowsingWeb, so replace that one method to
+/// route "notes" items to the same deep-link path as custom-scheme URLs.
+#[cfg(target_os = "macos")]
+static SPOTLIGHT_APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+/// Original tao implementation, called for non-Spotlight activities (Handoff).
+#[cfg(target_os = "macos")]
+static ORIGINAL_CONTINUE_IMP: std::sync::OnceLock<objc2::runtime::Imp> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+pub(crate) fn install_spotlight_open_delegate(app: &AppHandle) {
+    use objc2::ffi::class_replaceMethod;
+    use objc2::runtime::{AnyClass, Imp};
+    use objc2::{class, sel};
+    use std::mem::transmute;
+
+    if SPOTLIGHT_APP.set(app.clone()).is_err() {
+        return;
+    }
+    type ContinueImp = unsafe extern "C-unwind" fn(
+        *const objc2::runtime::AnyObject,
+        objc2::runtime::Sel,
+        *mut objc2::runtime::AnyObject,
+        *mut objc2::runtime::AnyObject,
+        *mut objc2::runtime::AnyObject,
+    ) -> objc2::runtime::Bool;
+    unsafe {
+        let cls = class!(TaoAppDelegateParent) as *const AnyClass as *mut AnyClass;
+        let imp: Imp = transmute(spotlight_continue_activity_imp as ContinueImp);
+        if let Some(original) = class_replaceMethod(
+            cls,
+            sel!(application:continueUserActivity:restorationHandler:),
+            imp,
+            c"B@:@@@".as_ptr(),
+        ) {
+            let _ = ORIGINAL_CONTINUE_IMP.set(original);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C-unwind" fn spotlight_continue_activity_imp(
+    _this: *const objc2::runtime::AnyObject,
+    _sel: objc2::runtime::Sel,
+    _application: *mut objc2::runtime::AnyObject,
+    activity: *mut objc2::runtime::AnyObject,
+    _restoration_handler: *mut objc2::runtime::AnyObject,
+) -> objc2::runtime::Bool {
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2_foundation::NSString;
+
+    let Some(app) = SPOTLIGHT_APP.get() else {
+        return Bool::NO;
+    };
+    if activity.is_null() {
+        return Bool::NO;
+    }
+    let activity_type: Option<Retained<NSString>> = msg_send![activity, activityType];
+    let is_spotlight = activity_type
+        .as_ref()
+        .map(|s| s.to_string() == "com.apple.corespotlightitem")
+        .unwrap_or(false);
+    if !is_spotlight {
+        // Preserve tao's Handoff / web-browsing behaviour.
+        type ContinueImp = unsafe extern "C-unwind" fn(
+            *const objc2::runtime::AnyObject,
+            objc2::runtime::Sel,
+            *mut objc2::runtime::AnyObject,
+            *mut objc2::runtime::AnyObject,
+            *mut objc2::runtime::AnyObject,
+        ) -> Bool;
+        if let Some(original) = ORIGINAL_CONTINUE_IMP.get() {
+            let original: ContinueImp = std::mem::transmute(*original);
+            return original(_this, _sel, _application, activity, _restoration_handler);
+        }
+        return Bool::NO;
+    }
+    let user_info: Option<Retained<AnyObject>> = msg_send![activity, userInfo];
+    let Some(user_info) = user_info else {
+        return Bool::NO;
+    };
+    let key = NSString::from_str("kCSSearchableItemActivityIdentifier");
+    let id: Option<Retained<NSString>> = msg_send![&*user_info, objectForKey: &*key];
+    let Some(id) = id else {
+        return Bool::NO;
+    };
+    let url = format!("beaver-notes://note/{}", id.to_string());
+    crate::emit_deep_link(app, &url);
+    Bool::YES
+}
+
 fn bootstrap_file_open_from_argv(app: &AppHandle, state: &AppState) {
     for arg in std::env::args().skip(1) {
         let lower = arg.to_lowercase();
@@ -1132,6 +1228,8 @@ pub(crate) fn setup_app(app: &mut App<Wry>) -> Result<(), AppError> {
     bootstrap_file_open_from_argv(app.handle(), state.inner());
     #[cfg(target_os = "ios")]
     install_document_open_delegate(app.handle());
+    #[cfg(target_os = "macos")]
+    install_spotlight_open_delegate(app.handle());
     if let Ok(manifest_path) = app_encryption_manifest_path(app.handle(), state.inner()) {
         let mut s = state.inner().crypto.session.write()?;
         s.active = manifest_path.exists();

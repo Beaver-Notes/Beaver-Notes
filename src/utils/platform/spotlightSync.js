@@ -20,6 +20,7 @@ function buildSpotItem(note) {
     title: note.title || 'Untitled',
     snippet,
     keywords: note.labels || [],
+    url: 'beaver-notes://note/' + note.id,
   };
 }
 

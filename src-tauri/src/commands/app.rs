@@ -517,6 +517,18 @@ pub(crate) fn app_ready(app: AppHandle, state: State<AppState>) -> Result<(), Ap
             .map_err(|e| AppError::Other(e.to_string()))?;
     }
 
+    // Flush deep links that arrived before the JS listener was mounted (cold
+    // launch), then mark the frontend ready so later ones emit immediately.
+    state
+        .files
+        .frontend_ready
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let queued_links = state.files.pending_deep_links.lock()?.clone();
+    for link in queued_links {
+        app.emit_to(MAIN_WINDOW_LABEL, "deep-link://received", link)
+            .map_err(|e| AppError::Other(e.to_string()))?;
+    }
+
     Ok(())
 }
 
