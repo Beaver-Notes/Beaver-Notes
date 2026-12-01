@@ -101,9 +101,14 @@ pub(crate) async fn import_bea(
             }
         }
 
+        // Return only note metadata/content — never echo the base64 assets
+        // back across the bridge (that would re-introduce the OOM we fixed).
         let mut result = data.clone();
         if let Some(obj) = result.as_object_mut() {
             obj.insert("id".into(), Value::String(note_id));
+            obj.insert("assets".into(), serde_json::json!({
+                "notesAssets": {}, "fileAssets": {}
+            }));
         }
         Ok(RawJson(result))
     })

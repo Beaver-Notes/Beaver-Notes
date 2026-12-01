@@ -32,6 +32,13 @@ describe('large bea import', () => {
     expect(importFn).not.toContain('stat(filePath)');
   });
 
+  it('does not echo base64 assets back across the bridge from import_bea', () => {
+    const fs = source('src-tauri/src/commands/fs.rs');
+    // The native result must replace the asset maps with empty ones; returning
+    // data.clone() unchanged re-introduces the multi-hundred-MB bridge payload.
+    expect(fs).toMatch(/obj\.insert\(\s*"assets"\.into\(\),\s*serde_json::json!/);
+  });
+
   it('surfaces a visible error when note import fails', () => {
     const shell = source('src/composable/useAppShell.js');
     expect(shell).toContain("import { useDialog } from '@/lib/dialog'");
