@@ -190,6 +190,7 @@ pub fn run() {
             commands::app::show_edit_context_menu,
             commands::external::open_file_external,
             commands::fs::fs_copy,
+            commands::fs::import_bea,
             commands::fs::fs_output_json,
             commands::fs::fs_read_json,
             commands::fs::fs_ensure_dir,

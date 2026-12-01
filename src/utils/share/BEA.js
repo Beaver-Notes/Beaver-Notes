@@ -2,28 +2,17 @@ import { useNoteStore } from '../../store/note';
 import { useLabelStore } from '@/store/label';
 import { useI18nStore } from '@/store/i18n';
 import { readNoteContents } from '@/lib/yjs/meta-store.js';
-import { nanoid } from 'nanoid';
 import { path } from '@/lib/tauri-bridge';
 import { getAppDirectory } from '@/lib/native/app';
-import { readDir, stat } from '@/lib/native/fs';
 import {
   chooseExportDirectory,
-  ensureExportDir,
   readExportData,
-  readImportJson,
   writeExportJson,
-  writeExportFile,
 } from '@/lib/native/exports';
 import { sanitizeNoteContent } from '@/utils/note/contentSecurity.js';
-import { sanitizeFilename } from '@/utils/import/helpers.js';
-import { errorMessage } from '@/lib/tauri/errors';
+import { invokeCommand } from '@/lib/tauri/commands';
 
-// SC-4-10: untrusted .bea payloads are bounded before they can OOM the
-// renderer (readJson/JSON.parse + per-asset atob). Generous for legitimate
-// note assets, fatal only for bombs.
-const MAX_IMPORT_FILE_BYTES = 256 * 1024 * 1024;
 const MAX_ASSET_BASE64_LENGTH = 64 * 1024 * 1024;
-const MAX_IMPORTED_ASSETS = 2000;
 
 // SC-4-01: the note id from a .bea file is attacker-controlled and feeds
 // storage paths; only nanoid-shaped ids (no separators, dots or JS magic
@@ -185,65 +174,30 @@ export async function exportBEA(noteId, noteTitle) {
 }
 
 export async function importBEA(filePath, router, store, folderId = null) {
-  const share = getShareTranslations();
-  try {
-    // SC-4-10: cap the file before the bridge reads + parses it.
-    const info = await stat(filePath).catch(() => null);
-    if (info && Number.isFinite(info.size) && info.size > MAX_IMPORT_FILE_BYTES) {
-      throw new Error(share.fileTooLarge || 'Imported file is too large.');
-    }
-    const fileContent = await readImportJson(filePath);
-    if (!fileContent || !fileContent.data)
-      throw new Error(
-        share.invalidFileFormat || 'Invalid file format or empty file.'
-      );
-    const fileData = fileContent.data;
-    if (
-      !fileData.id ||
-      !fileData.title ||
-      !fileData.content ||
-      typeof fileData.content !== 'object' ||
-      !fileData.assets
-    )
-      throw new Error(
-        share.missingEssentialFields ||
-          'Missing essential note fields in the imported file.'
-      );
-    const { notesAssets, fileAssets } = fileData.assets;
-    if (typeof notesAssets !== 'object' || typeof fileAssets !== 'object')
-      throw new Error(
-        share.invalidAssetsStructure ||
-          'Invalid assets structure in the imported note.'
-      );
-    await processImportedNote(fileData, router, folderId);
-    return true;
-  } catch (error) {
-    console.error('Error importing note:', error);
-    return { success: false, message: errorMessage(error) };
-  }
+  // The native command reads and parses the .bea and streams every asset to
+  // disk; only note metadata/content crosses the bridge, so large notes no
+  // longer OOM the webview and the per-asset base64 cap does not apply.
+  const fileData = await invokeCommand('import:bea', { path: filePath });
+  if (!fileData || !fileData.id || !fileData.title || !fileData.content)
+    throw new Error('Invalid file format or empty file.');
+  await processImportedNote(fileData, router, folderId);
+  return true;
 }
 
 async function processImportedNote(noteData, router, folderId = null) {
   const noteStore = useNoteStore();
   const labelStore = useLabelStore();
   try {
-    const appDirectory = await getAppDirectory();
     for (const label of noteData.labels || []) {
       if (!labelStore.data.includes(label)) await labelStore.add(label);
     }
+    // The native importer validated the id and wrote assets under it.
+    const noteId = noteData.id;
     const isLocked =
       typeof noteData.isLocked === 'boolean'
         ? noteData.isLocked
         : !!(noteData.lockedNotes && noteData.lockedNotes[claimedId]);
-    // SC-4-01: honor the claimed id only when it is a safe shape; otherwise
-    // generate one locally and re-point asset refs at it. `noteId` — never
-    // the raw file value — drives storage paths below.
-    const claimedId = safeImportedNoteId(noteData.id);
-    const noteId = claimedId || nanoid();
     const content = sanitizeNoteContent(noteData.content);
-    if (noteId !== String(noteData.id ?? '')) {
-      rewriteImportedAssetRefs(content, noteData.id, noteId);
-    }
     const notePayload = {
       id: noteId,
       title: noteData.title,
@@ -254,51 +208,9 @@ async function processImportedNote(noteData, router, folderId = null) {
     };
     if (noteStore.data[noteId]) await noteStore.update(noteId, notePayload);
     else await noteStore.add(notePayload);
-    if (noteData.assets) {
-      const { notesAssets, fileAssets } = noteData.assets;
-      const assetsDir = path.join(appDirectory, 'assets', noteId);
-      await ensureExportDir(assetsDir);
-      let written = 0;
-      outer: for (const assets of [notesAssets, fileAssets]) {
-        for (const [filename, base64Data] of Object.entries(assets || {})) {
-          if (written >= MAX_IMPORTED_ASSETS) {
-            console.warn('Imported asset count cap reached; rest skipped.');
-            break outer;
-          }
-          // Asset keys come straight from the imported JSON: reject hostile
-          // keys, sanitize the rest, and verify the join stays inside this
-          // note's own asset prefix. One bad entry never aborts the import
-          // (SC-4-01).
-          if (!isSafeAssetKey(filename)) {
-            console.warn(
-              `Asset "${String(filename).slice(0, 80)}" rejected (unsafe key); skipping.`
-            );
-            continue;
-          }
-          const safeName = sanitizeFilename(filename);
-          const target = path.join(assetsDir, safeName);
-          if (!isInsideDir(target, assetsDir)) {
-            console.warn(
-              `Asset "${safeName}" escapes the note asset dir; skipping.`
-            );
-            continue;
-          }
-          const data = decodeImportedAsset(base64Data);
-          if (!data) {
-            console.warn(`Asset "${safeName}" skipped (size cap or invalid base64).`);
-            continue;
-          }
-          try {
-            await writeExportFile(target, data);
-            written += 1;
-          } catch (error) {
-            console.warn(`Asset "${safeName}" could not be written:`, error);
-          }
-        }
-      }
-    }
+    // Assets were written natively under this note's id already.
     await noteStore.retrieve();
-    router.push(`/note/${noteId}`);
+    router.push('/note/' + noteId);
   } catch (error) {
     console.error('Error processing imported note:', error);
     throw error;

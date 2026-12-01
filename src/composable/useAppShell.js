@@ -28,6 +28,8 @@ import { useAccountStore } from '@/store/account';
 import { useStore } from '@/store';
 
 import { importBEA } from '@/utils/share/BEA';
+import { useDialog } from '@/lib/dialog';
+import { errorMessage } from '@/lib/tauri/errors';
 import { logger } from '@/utils/logger';
 import { backend, onFileOpened } from '@/lib/tauri-bridge';
 import {
@@ -1190,6 +1192,11 @@ export function useAppShell(onboardingCompleted = true) {
       }
     } catch (error) {
       console.error(`Failed to import ${type} file:`, error);
+      useDialog().alert({
+        title: 'Import failed',
+        body: errorMessage(error) || String(error),
+        okText: 'OK',
+      });
     } finally {
       importFilePath.value = '';
       importNoteTitle.value = '';

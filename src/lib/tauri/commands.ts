@@ -29,6 +29,7 @@ const commandAliases = {
   'fs:writeFile': 'fs_write_file',
   'fs:appendFile': 'fs_append_file',
   'fs:copy': 'fs_copy',
+  'import:bea': 'import_bea',
   'fs:isFile': 'fs_is_file',
   'fs:access': 'fs_access',
   'fs:downloadUrl': 'fs_download_url',

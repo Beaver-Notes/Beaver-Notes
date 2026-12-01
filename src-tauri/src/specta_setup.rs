@@ -40,6 +40,7 @@ pub fn generate_bindings() {
                 specta::_fn_datatype!(crate::commands::backup::backup_import)(&mut types),
                 specta::_fn_datatype!(crate::commands::external::open_file_external)(&mut types),
                 specta::_fn_datatype!(crate::commands::fs::fs_copy)(&mut types),
+                specta::_fn_datatype!(crate::commands::fs::import_bea)(&mut types),
                 specta::_fn_datatype!(crate::commands::fs::fs_output_json)(&mut types),
                 specta::_fn_datatype!(crate::commands::fs::fs_read_json)(&mut types),
                 specta::_fn_datatype!(crate::commands::fs::fs_ensure_dir)(&mut types),

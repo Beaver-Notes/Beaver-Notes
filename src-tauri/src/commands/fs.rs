@@ -16,6 +16,139 @@ use crate::shared::{RawJson, *};
 
 const DOWNLOAD_CHUNK_SIZE: usize = 64 * 1024; // 64 KB
 
+/// Import a .bea note natively: parse the JSON on the Rust side and stream
+/// each base64 asset straight to disk. The renderer never sees the base64
+/// payloads, so a large note no longer buffers/OOMs the webview and the old
+/// 64 MB per-asset cap no longer applies.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn import_bea(
+    app: AppHandle,
+    path: String,
+) -> Result<RawJson, AppError> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let source = PathBuf::from(path);
+        assert_path_access(&app, &state, &source, "import source")?;
+
+        let raw = fs::read_to_string(&source)?;
+        let parsed: Value = serde_json::from_str(&raw)?;
+        let data = parsed
+            .get("data")
+            .ok_or_else(|| AppError::Other("Invalid file format or empty file.".into()))?;
+        let content = data.get("content").ok_or_else(|| {
+            AppError::Other("Missing essential note fields in the imported file.".into())
+        })?;
+        if !content.is_object() {
+            return Err(AppError::Other("Missing essential note fields in the imported file.".into()));
+        }
+        let assets = data.get("assets").ok_or_else(|| {
+            AppError::Other("Missing essential note fields in the imported file.".into())
+        })?;
+        let notes_assets = assets.get("notesAssets").and_then(Value::as_object);
+        let file_assets = assets.get("fileAssets").and_then(Value::as_object);
+        if notes_assets.is_none() && file_assets.is_none() {
+            return Err(AppError::Other("Invalid assets structure in the imported note.".into()));
+        }
+
+        // SC-4-01: only nanoid-shaped ids may drive storage paths. Exported
+        // .bea files always carry one; reject anything else rather than
+        // inventing a new id (which would desync asset refs from the note).
+        let note_id = data.get("id").and_then(Value::as_str).unwrap_or("");
+        if !is_safe_imported_note_id(note_id) {
+            return Err(AppError::Other("Invalid note id in imported file.".into()));
+        }
+        let note_id = note_id.to_string();
+
+        let app_dir = app_storage_dir(&app, &state)?;
+        let assets_dir = app_dir.join("assets").join(&note_id);
+        fs::create_dir_all(&assets_dir)?;
+
+        let _barrier = write_barrier();
+        let key = current_app_key(&state)?;
+        let mut written = 0usize;
+        for group in [notes_assets, file_assets].into_iter().flatten() {
+            for (name, value) in group {
+                if written >= 2000 {
+                    break;
+                }
+                if !is_safe_imported_asset_key(name) {
+                    continue;
+                }
+                let Some(base64) = value.as_str() else { continue };
+                let safe_name = sanitize_imported_filename(name);
+                let target = assets_dir.join(&safe_name);
+                if !target.starts_with(&assets_dir) {
+                    continue;
+                }
+                // Decode natively (never crosses into the WebView) and write
+                // to a temp file, then stream-encrypt into the final asset path.
+                let decoded = BASE64.decode(base64).map_err(|e| {
+                    AppError::Other(format!("Invalid asset base64: {e}"))
+                })?;
+                let temp = assets_dir.join(format!(".{}.import.tmp", safe_name));
+                fs::write(&temp, &decoded)?;
+                match key {
+                    Some(ref k) if !source_is_encrypted(&temp)? => {
+                        let final_temp = assets_dir.join(format!(".{}.enc.tmp", safe_name));
+                        encrypt_asset_streaming(&temp, &final_temp, k)?;
+                        let _ = fs::remove_file(&temp);
+                        fs::rename(&final_temp, &target)?;
+                    }
+                    _ => fs::rename(&temp, &target)?,
+                }
+                written += 1;
+            }
+        }
+
+        let mut result = data.clone();
+        if let Some(obj) = result.as_object_mut() {
+            obj.insert("id".into(), Value::String(note_id));
+        }
+        Ok(RawJson(result))
+    })
+    .await
+    .map_err(|e| AppError::Other(e.to_string()))?
+}
+
+fn is_safe_imported_note_id(id: &str) -> bool {
+    if id.is_empty() || id.len() > 64 {
+        return false;
+    }
+    if matches!(id, "__proto__" | "constructor" | "prototype") {
+        return false;
+    }
+    id.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn is_safe_imported_asset_key(key: &str) -> bool {
+    let value = key.trim();
+    if value.is_empty() || value.len() > 255 {
+        return false;
+    }
+    if value.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    if value.starts_with('/') || value.starts_with('\\') {
+        return false;
+    }
+    let bytes = value.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return false;
+    }
+    !value.split(['/', '\\']).any(|seg| seg.is_empty() || seg == "." || seg == "..")
+}
+
+fn sanitize_imported_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '-' } else { c })
+        .collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() { "Untitled".to_string() } else { cleaned.to_string() }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn fs_copy(app: AppHandle, path: String, dest: String) -> Result<(), AppError> {
