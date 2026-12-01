@@ -39,6 +39,19 @@ describe('large bea import', () => {
     expect(fs).toMatch(/obj\.insert\(\s*"assets"\.into\(\),\s*serde_json::json!/);
   });
 
+  it('does not reference the deleted claimedId variable in the lockedNotes fallback', () => {
+    const bea = source('src/utils/share/BEA.js');
+    const processFn = between(
+      bea,
+      'async function processImportedNote',
+      '\n}\n'
+    );
+    expect(processFn.length).toBeGreaterThan(0);
+    expect(processFn).not.toContain('claimedId');
+    // The legacy lockedNotes lookup must use the validated note id.
+    expect(processFn).toContain('noteData.lockedNotes[noteId]');
+  });
+
   it('surfaces a visible error when note import fails', () => {
     const shell = source('src/composable/useAppShell.js');
     expect(shell).toContain("import { useDialog } from '@/lib/dialog'");

@@ -196,7 +196,7 @@ async function processImportedNote(noteData, router, folderId = null) {
     const isLocked =
       typeof noteData.isLocked === 'boolean'
         ? noteData.isLocked
-        : !!(noteData.lockedNotes && noteData.lockedNotes[claimedId]);
+        : !!(noteData.lockedNotes && noteData.lockedNotes[noteId]);
     const content = sanitizeNoteContent(noteData.content);
     const notePayload = {
       id: noteId,
