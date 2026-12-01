@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::{Arc, Mutex, RwLock},
+    sync::{atomic::AtomicBool, Arc, Mutex, RwLock},
     time::SystemTime,
 };
 
@@ -111,6 +111,8 @@ impl CacheState {
 /// Filesystem paths and handles for external/open-file tracking.
 pub(crate) struct FileState {
     pub(crate) pending_open_files: Arc<Mutex<Vec<String>>>,
+    pub(crate) pending_deep_links: Arc<Mutex<Vec<String>>>,
+    pub(crate) frontend_ready: AtomicBool,
     pub(crate) external_open_files: Arc<Mutex<HashMap<PathBuf, PathBuf>>>,
     /// Behind locks so setup can relocate them into the app sandbox on
     /// Android, where std::env::temp_dir() is not writable (EACCES abort).
@@ -143,6 +145,8 @@ impl FileState {
     ) -> Self {
         Self {
             pending_open_files: Arc::new(Mutex::new(Vec::new())),
+            pending_deep_links: Arc::new(Mutex::new(Vec::new())),
+            frontend_ready: AtomicBool::new(false),
             external_open_files: Arc::new(Mutex::new(HashMap::new())),
             asset_cache_dir: RwLock::new(asset_cache_dir),
             external_open_dir: RwLock::new(external_open_dir),

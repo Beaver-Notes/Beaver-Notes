@@ -52,9 +52,15 @@ export function useAppShellActions({ includeSettingsNav = false } = {}) {
     router.push('/settings');
   }
 
-  function openLastEdited() {
+  async function openLastEdited() {
     const noteId = localStorage.getItem('lastNoteEdit');
-    if (noteId) router.push(`/note/${noteId}`);
+    if (!noteId) return;
+    const noteWorkspace = localStorage.getItem('lastNoteWorkspace') || '';
+    const { useWorkspaceStore } = await import('@/store/workspace.ts');
+    const activeWorkspace = useWorkspaceStore().activeId || '';
+    if (noteWorkspace && activeWorkspace && noteWorkspace !== activeWorkspace) return;
+    if (!noteStore.getById(noteId)) return;
+    router.push(`/note/${noteId}`);
   }
 
   async function addNote() {

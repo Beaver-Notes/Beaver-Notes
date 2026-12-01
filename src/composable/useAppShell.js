@@ -788,18 +788,6 @@ export function useAppShell(onboardingCompleted = true) {
         }
         await useWorkspaceStore().retrieve();
 
-        // Open the last note only inside the workspace it belongs to: a note
-        // restored under another workspace left the chip and the open note
-        // disagreeing (F26). No marker (older build) keeps the old behaviour.
-        if (appStore.setting.openLastEdited && route.name !== ONBOARDING_ROUTE_NAME) {
-          const lastNoteEdit = localStorage.getItem('lastNoteEdit');
-          const noteWorkspace = localStorage.getItem('lastNoteWorkspace') || '';
-          const activeWorkspace = useWorkspaceStore().activeId || '';
-          if (lastNoteEdit && (!noteWorkspace || noteWorkspace === activeWorkspace)) {
-            router.push(`/note/${lastNoteEdit}`);
-          }
-        }
-
         // Join meta room now activeId known (was null at loadWorkspaceDoc).
         const { getWsSync, retryParkedNoteJoins, fireAndLog } = await import(
           '@/lib/sync/ws-sync'
@@ -822,6 +810,26 @@ export function useAppShell(onboardingCompleted = true) {
     } catch (err) {
       console.warn('[app] pre-sync auth/workspace hydrate failed:', err);
     }
+
+    // Restore the last note for local and authenticated users alike. This must
+    // sit outside the auth branch above so local-only users get their note back.
+    if (appStore.setting.openLastEdited && route.name !== ONBOARDING_ROUTE_NAME) {
+      try {
+        const { useWorkspaceStore: wsStore } = await import('@/store/workspace.ts');
+        const lastNoteEdit = localStorage.getItem('lastNoteEdit');
+        const noteWorkspace = localStorage.getItem('lastNoteWorkspace') || '';
+        const activeWorkspace = wsStore().activeId || '';
+        if (
+          lastNoteEdit &&
+          (!noteWorkspace || !activeWorkspace || noteWorkspace === activeWorkspace)
+        ) {
+          router.push(`/note/${lastNoteEdit}`);
+        }
+      } catch (err) {
+        console.warn('[app] last-note restore failed:', err);
+      }
+    }
+
     void initAppSync().catch((err) =>
       logger.warn('[sync] init failed:', err?.message || err),
     );
@@ -861,6 +869,14 @@ export function useAppShell(onboardingCompleted = true) {
           ? payload
           : payload?.url || payload?.path || '';
       const path = raw.replace(/^beaver-notes:\/\//, '');
+      if (path.startsWith('note/')) {
+        const noteId = path.slice('note/'.length);
+        if (noteId) {
+          await router.isReady();
+          router.push('/note/' + encodeURIComponent(noteId));
+        }
+        return;
+      }
       if (path.startsWith('join-ws/')) {
         const token = path.slice('join-ws/'.length);
         if (!token) return;

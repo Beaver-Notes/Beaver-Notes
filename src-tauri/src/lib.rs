@@ -28,7 +28,16 @@ use crate::{
 
 pub(crate) fn emit_deep_link(app: &tauri::AppHandle, url: &str) {
     if url.starts_with("beaver-notes://") {
-        let _ = app.emit("deep-link://received", url.to_string());
+        let state = app.state::<AppState>();
+        if state
+            .files
+            .frontend_ready
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            let _ = app.emit("deep-link://received", url.to_string());
+        } else if let Ok(mut pending) = state.files.pending_deep_links.lock() {
+            pending.push(url.to_string());
+        }
     }
 }
 
