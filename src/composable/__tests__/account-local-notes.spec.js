@@ -137,7 +137,8 @@ vi.mock('@/lib/yjs/meta-store', () => ({
 }));
 
 import { useAccountAuth } from '@/composable/useAccountAuth';
-import { clearIndex } from '@/lib/accounts-index';
+import { clearIndex, saveIndex } from '@/lib/accounts-index';
+import { saveSessionToken } from '@/lib/account-storage';
 
 describe('adding an account to an install with local notes', () => {
   let signIn = null;
@@ -204,5 +205,31 @@ describe('adding an account to an install with local notes', () => {
 
     expect(appendBatchSpy).not.toHaveBeenCalled();
     expect(seedSpy).not.toHaveBeenCalled();
+  });
+
+  it('copies local notes into the account workspace when the session is restored on boot', async () => {
+    noteData.n1 = { id: 'n1', title: 'Before the account' };
+    await saveIndex({
+      accounts: [
+        {
+          id: 'n1',
+          email: 'new@test.test',
+          workspaces: [{ id: 'w-new' }],
+          activeWorkspaceId: 'w-new',
+        },
+      ],
+      activeAccountId: 'n1',
+    });
+    await saveSessionToken('tok', 'n1');
+
+    await useAccountAuth().hydrate();
+
+    // Restored sessions must run the same handover as an interactive sign-in:
+    // without it the local notes stay behind in 'default' and the new cloud
+    // workspace is registered empty.
+    expect(appendBatchSpy).toHaveBeenCalledWith(['n1'], ['AAAA'], ['dev-1']);
+    expect(seedSpy).toHaveBeenCalledTimes(1);
+    expect(Object.keys(seedSpy.mock.calls[0][0])).toEqual(['n1']);
+    expect(markCopiedSpy).toHaveBeenCalledWith('default');
   });
 });

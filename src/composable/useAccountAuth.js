@@ -468,6 +468,23 @@ async function offerArchiveOfLocalWorkspace(captured) {
   }
 }
 
+// Moving the notes out of a local-only workspace is needed on both paths that
+// can arrive at an account: an interactive sign-in and a restored session on
+// boot. Keep the capture BEFORE the switch — it clears the note store and
+// swaps the pool, so the local notes are only readable at that moment.
+async function handoffLocalWorkspaceNotes(accountId, failureLabel) {
+  if (!accountId) return;
+  const localNotes = await captureLocalWorkspaceNotes();
+  try {
+    const { switched } = await performSwitch({ accountId, force: true });
+    if (switched && (await seedArrivingWorkspace(localNotes))) {
+      await offerArchiveOfLocalWorkspace(localNotes);
+    }
+  } catch (err) {
+    console.warn(failureLabel, err?.message || err);
+  }
+}
+
 export function useAccountAuth() {
   const accountStore = useAccountStore();
 
@@ -666,17 +683,7 @@ export function useAccountAuth() {
     // workspace for the arriving account. In place nothing did, so the notes
     // list and the sync scope stayed on the account we just left.
     if (persist && accountId) {
-      // Captured before the switch: it clears the note store and swaps the
-      // pool, so a local-only workspace's notes are only readable right now.
-      const localNotes = await captureLocalWorkspaceNotes();
-      try {
-        const { switched } = await performSwitch({ accountId, force: true });
-        if (switched && (await seedArrivingWorkspace(localNotes))) {
-          await offerArchiveOfLocalWorkspace(localNotes);
-        }
-      } catch (err) {
-        console.warn('[auth] workspace handover after sign-in failed:', err?.message || err);
-      }
+      await handoffLocalWorkspaceNotes(accountId, '[auth] workspace handover after sign-in failed:');
     }
     return { token: sessionId, user, subscription };
   }
@@ -892,6 +899,10 @@ export function useAccountAuth() {
     if (cached) accountStore.setProfile(cached);
     await ensureDeviceId();
     await fetchProfile();
+    // A restored session used to register the arriving cloud workspace but
+    // never copy the local notes into it, leaving them stranded in 'default'.
+    const accountId = getActiveAccountId();
+    await handoffLocalWorkspaceNotes(accountId, '[auth] workspace handover after restore failed:');
     return true;
   }
 
