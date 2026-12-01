@@ -17,6 +17,10 @@ const {
   markCopiedSpy,
   archiveSpy,
   confirmSpy,
+  fetchWorkspacesSpy,
+  switchLocalWorkspaceSpy,
+  cloudRegistered,
+  requireRegistration,
 } = vi.hoisted(() => ({
   blobs: new Map(),
   noteData: {},
@@ -29,6 +33,20 @@ const {
   markCopiedSpy: vi.fn(async () => {}),
   archiveSpy: vi.fn(async () => {}),
   confirmSpy: vi.fn(),
+  // Cloud workspaces only become switchable once the native registry knows
+  // them. The app registers them through fetchWorkspaces(); a switch before
+  // that fails with "Workspace not found", which is what we simulate here.
+  cloudRegistered: { value: false },
+  requireRegistration: { value: false },
+  fetchWorkspacesSpy: vi.fn(async () => {
+    cloudRegistered.value = true;
+  }),
+  switchLocalWorkspaceSpy: vi.fn(async (id) => {
+    if (requireRegistration.value && !cloudRegistered.value) {
+      throw new Error(`Workspace not found: ${id}`);
+    }
+    localWorkspace.value = { id, cloudSync: true };
+  }),
 }));
 
 vi.mock('@/lib/native/security', () => ({
@@ -50,6 +68,12 @@ vi.mock('@/lib/api/auth', () => ({
     token: 'tok',
     user: { id: 'n1', email: 'new@test.test' },
     subscription: { plan: 'pro' },
+  })),
+  // Registration replies often carry only the session token and the created
+  // organization, with the user id living in the profile fetched afterwards.
+  passwordRegister: vi.fn(async () => ({
+    token: 'tok',
+    organization: { id: 'o1', workspaces: [{ id: 'w-new', name: 'Untitled Workspace' }] },
   })),
 }));
 vi.mock('@/lib/api/account', () => ({
@@ -102,15 +126,13 @@ vi.mock('@/composable/useCloudWorkspaces', async (importOriginal) => {
     useCloudWorkspaces: () => ({
       ...actual.useCloudWorkspaces(),
       teardownLiveWorkspaceState: vi.fn(async () => {}),
-      fetchWorkspaces: vi.fn(async () => {}),
+      fetchWorkspaces: fetchWorkspacesSpy,
     }),
   };
 });
 vi.mock('@/lib/native/workspaces', () => ({
   // The pool swap makes the account workspace the active one.
-  switchLocalWorkspace: vi.fn(async (id) => {
-    localWorkspace.value = { id, cloudSync: true };
-  }),
+  switchLocalWorkspace: switchLocalWorkspaceSpy,
   listLocalWorkspaces: vi.fn(async () => []),
   getActiveLocalWorkspace: vi.fn(async () => localWorkspace.value),
   localNotesCopied: localNotesCopiedSpy,
@@ -156,6 +178,8 @@ describe('adding an account to an install with local notes', () => {
     markCopiedSpy.mockResolvedValue(undefined);
     archiveSpy.mockResolvedValue(undefined);
     confirmSpy.mockReset();
+    cloudRegistered.value = false;
+    requireRegistration.value = false;
     await clearIndex();
     signIn = useAccountAuth().signInWithPassword;
   });
@@ -205,6 +229,35 @@ describe('adding an account to an install with local notes', () => {
 
     expect(appendBatchSpy).not.toHaveBeenCalled();
     expect(seedSpy).not.toHaveBeenCalled();
+  });
+
+  it('copies local notes when a new account is created from Settings', async () => {
+    noteData.n1 = { id: 'n1', title: 'Before the account' };
+
+    await useAccountAuth().signUpWithPassword('new@test.test', 'password123456');
+
+    // Creating the account registers an empty cloud workspace; the notes that
+    // were already in 'default' must be moved into it, not left behind.
+    expect(appendBatchSpy).toHaveBeenCalledWith(['n1'], ['AAAA'], ['dev-1']);
+    expect(seedSpy).toHaveBeenCalledTimes(1);
+    expect(Object.keys(seedSpy.mock.calls[0][0])).toEqual(['n1']);
+    expect(markCopiedSpy).toHaveBeenCalledWith('default');
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('registers the cloud workspace before switching into it', async () => {
+    noteData.n1 = { id: 'n1', title: 'Before the account' };
+    // A freshly created account's cloud workspace is not in the native
+    // registry until fetchWorkspaces() runs. Simulate the real native guard:
+    // switching before registration throws "Workspace not found".
+    requireRegistration.value = true;
+
+    await useAccountAuth().signUpWithPassword('new@test.test', 'password123456');
+
+    expect(fetchWorkspacesSpy).toHaveBeenCalled();
+    expect(appendBatchSpy).toHaveBeenCalledWith(['n1'], ['AAAA'], ['dev-1']);
+    expect(seedSpy).toHaveBeenCalledTimes(1);
+    expect(markCopiedSpy).toHaveBeenCalledWith('default');
   });
 
   it('copies local notes into the account workspace when the session is restored on boot', async () => {

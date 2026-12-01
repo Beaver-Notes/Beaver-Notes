@@ -17,6 +17,7 @@ const { blobs, ctl, accountState } = vi.hoisted(() => ({
     listArchived: vi.fn(async () => []),
     restoreLocal: vi.fn(async () => {}),
     renameLocal: vi.fn(async () => {}),
+    saveDecoration: vi.fn(async () => {}),
     updateDecoration: vi.fn(async () => ({})),
     storeRename: vi.fn(async () => {}),
   },
@@ -61,7 +62,7 @@ vi.mock('@/store/account', () => ({
 }));
 
 vi.mock('@/store/workspace', () => ({
-  saveLocalWorkspaceDecoration: vi.fn(async () => {}),
+  saveLocalWorkspaceDecoration: ctl.saveDecoration,
   useWorkspaceStore: () => ({
     workspaces: [
       { id: 'ws1', name: 'Personal', role: 'owner' },
@@ -230,6 +231,28 @@ describe('WorkspaceSwitcher accounts', () => {
 
     expect(ctl.renameLocal).toHaveBeenCalledWith('ws-local', 'New');
     expect(ctl.storeRename).not.toHaveBeenCalled();
+  });
+
+  it('persists decoration for a local workspace edit', async () => {
+    const wrapper = mountSwitcher();
+    await flushPromises();
+
+    wrapper.vm.formDialogMode = 'edit';
+    wrapper.vm.formDialogWorkspace = {
+      id: 'ws-local',
+      name: 'Old',
+      local: true,
+    };
+    await wrapper.vm.handleFormConfirm({
+      name: 'New',
+      emoji: '📁',
+      color: '#aabbcc',
+    });
+
+    expect(ctl.saveDecoration).toHaveBeenCalledWith('ws-local', {
+      emoji: '📁',
+      color: '#aabbcc',
+    });
   });
 
   it('routes a cloud edit through decoration and rename', async () => {

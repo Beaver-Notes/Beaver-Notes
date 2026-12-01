@@ -228,6 +228,18 @@ async function performSwitch({ accountId, workspaceId, force = false } = {}) {
     return { switched: false, reason: 'already-active' };
   }
 
+  // The target can be a freshly created cloud workspace that is not yet in
+  // the native registry: resolveAccountWorkspace takes the explicit-id path
+  // when the record already has activeWorkspaceId, so it never fetches. A
+  // switch before registration fails with "Workspace not found" and silently
+  // strands the local notes. fetchWorkspaces() registers cloud workspaces
+  // (and coalesces with any in-flight fetch from the auth watcher).
+  try {
+    await cloud.fetchWorkspaces();
+  } catch (err) {
+    console.warn('[auth] cloud workspace registration before switch failed:', err?.message || err);
+  }
+
   await cloud.teardownLiveWorkspaceState();
   try {
     const [{ clearWorkspaceKeyCache }, { clearSharedSyncKeys }] = await Promise.all([
@@ -603,7 +615,9 @@ export function useAccountAuth() {
     // The account id keys every credential slot. When the reply omits the user
     // the install keeps today's single-slot behaviour rather than recording an
     // account whose session it never wrote.
-    const accountId = user?.id || null;
+    // Registration replies sometimes omit the user; fetchProfile below
+    // resolves the real id from the profile, so keep this mutable.
+    let accountId = user?.id || null;
     if (persist) {
       await persistToken(sessionId, user, accountId);
       // Keep the rotating refresh token beside the session so a later 401 can
@@ -638,6 +652,10 @@ export function useAccountAuth() {
       }
     }
     const accountData = await fetchProfile();
+    // A fresh registration may not echo the user id. The profile we just
+    // fetched is authoritative — without this the account record is never
+    // seeded and the local-notes handover is silently skipped.
+    if (!accountId && accountData?.profile?.id) accountId = accountData.profile.id;
     // Re-arm realtime: a prior sign-out called `stop()`, which dropped every
     // provider. Without this, rooms stay dead until an app restart (L7).
     try {

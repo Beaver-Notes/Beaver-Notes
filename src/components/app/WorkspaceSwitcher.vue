@@ -321,7 +321,10 @@
 import { ref, computed, onMounted, nextTick, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import emitter from 'tiny-emitter/instance';
-import { useWorkspaceStore } from '@/store/workspace';
+import {
+  useWorkspaceStore,
+  saveLocalWorkspaceDecoration,
+} from '@/store/workspace';
 import { useAccountStore } from '@/store/account';
 import { getTranslations } from '@/utils/i18n/getTranslations';
 import { normalizeInviteToken } from '@/lib/api/collaboration';
@@ -528,10 +531,15 @@ export default {
         if (wsId) {
           if (formDialogWorkspace.value.local) {
             // Local workspaces live in the Rust registry, which has no
-            // emoji/color fields — only the rename persists.
+            // emoji/color fields — keep those in the local decoration store.
             await renameLocalWorkspace(wsId, name.trim());
+            saveLocalWorkspaceDecoration(wsId, { emoji, color });
             const ws = workspaceStore.workspaces.find((w) => w.id === wsId);
-            if (ws) ws.name = name.trim();
+            if (ws) {
+              ws.name = name.trim();
+              ws.emoji = emoji;
+              ws.color = color;
+            }
           } else {
             const cloud = await import('@/composable/useCloudWorkspaces');
             await cloud
