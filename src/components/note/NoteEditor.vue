@@ -269,7 +269,11 @@ export default {
     ];
     // Always registered (mobile keeps its block picker as an extra affordance).
     exts.push(Commands.configure({ id: props.id }));
-    exts.push(appStore.setting.collapsibleHeading ? CollapseHeading : heading);
+    exts.push(
+      appStore.setting.collapsibleHeading
+        ? CollapseHeading.configure({ levels: [1, 2, 3, 4, 5, 6] })
+        : heading
+    );
     exts.push(VersionPreview);
     // Live (Google-Docs-style) attribution for remote websocket edits. Stays
     // editable and does NOT touch the async review/banner path.

@@ -193,7 +193,8 @@ export default Heading.extend({
         const $pos = selection.$from;
         if (
           $pos.parent.type.name === 'heading' &&
-          $pos.parent.content.size === 1
+          $pos.parent.content.size <= 2 &&
+          $pos.parentOffset === $pos.parent.content.size
         ) {
           return commands.command(({ tr }) => {
             const from = $pos.before();
@@ -217,7 +218,8 @@ export default Heading.extend({
         const $pos = selection.$from;
         if (
           $pos.parent.type.name === 'heading' &&
-          $pos.parent.content.size === 1
+          $pos.parent.content.size <= 2 &&
+          $pos.parentOffset === $pos.parent.content.size
         ) {
           return commands.command(({ tr }) => {
             const from = $pos.before();
@@ -403,11 +405,11 @@ export default Heading.extend({
   },
 
   addNodeView() {
-    return ({ HTMLAttributes, node, editor }) => {
+    return ({ node, editor }) => {
       const container = document.createElement('div');
       container.style.position = 'relative';
 
-      const content = document.createElement(`h${node.attrs.level}`);
+      let content = document.createElement(`h${node.attrs.level}`);
       content.style.marginLeft = '30px';
       content.style.position = 'relative';
 
@@ -451,7 +453,19 @@ export default Heading.extend({
             : !container.contains(e.target) || container === e.target;
         },
         update: (r) => {
-          return r.type === this.type && r.attrs.level === HTMLAttributes.level;
+          // Keep the same node view across level / selection / `open` changes:
+          // rebuilding it detaches contentDOM and leaves the heading untypeable.
+          // Only the heading tag itself needs replacing when the level changes.
+          if (r.type !== this.type) return false;
+          if (r.attrs.level !== node.attrs.level) {
+            const replacement = document.createElement(`h${r.attrs.level}`);
+            replacement.style.marginLeft = '30px';
+            replacement.style.position = 'relative';
+            container.replaceChild(replacement, content);
+            content = replacement;
+          }
+          node = r;
+          return true;
         },
       };
     };

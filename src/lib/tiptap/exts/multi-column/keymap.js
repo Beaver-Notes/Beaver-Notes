@@ -18,10 +18,9 @@ function findParentColumn($pos) {
   return null;
 }
 
-const isSuggestionOpen = () => {
-  const popup = document.querySelector('[data-command-menu]');
-  return !!popup;
-};
+const isSuggestionOpen = (state) =>
+  !!document.querySelector('[data-command-menu]') ||
+  state.plugins.some((plugin) => plugin.getState?.(state)?.active === true);
 
 export const liftEmptyBlock = (state, dispatch) => {
   const { $cursor } = state.selection;
@@ -71,7 +70,7 @@ const splitListItem = (_listItem) => (state, dispatch) => {
 
 export const columnsKeymap = keymap({
   Enter: (state, dispatch, view) => {
-    if (isSuggestionOpen()) {
+    if (isSuggestionOpen(state)) {
       return false;
     }
 
