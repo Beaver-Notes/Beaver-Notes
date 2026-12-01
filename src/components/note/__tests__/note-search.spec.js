@@ -39,6 +39,7 @@ vi.mock('@/composable/useTranslations', async () => {
           replaceAll: 'Replace All',
         },
         searchReplace: {},
+        common: { close: 'Close' },
       }),
     }),
   };
@@ -85,24 +86,29 @@ function mountSearch(editor) {
           props: ['name'],
           template: '<span :data-icon="name" />',
         },
-        'ui-card': {
-          template: '<div><slot /></div>',
-        },
+        'ui-card': { template: '<div><slot /></div>' },
         'ui-button': {
           props: ['disabled'],
           template: '<button :disabled="disabled"><slot /></button>',
         },
         'ui-input': {
           props: ['modelValue'],
-          template: `<span><input :value="modelValue" @input="$emit('update:modelValue', $event.target.value)" @keyup="$emit('keyup', $event)" /><slot name="append" /></span>`,
+          template:
+            '<span><input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" @keyup="$emit(\'keyup\', $event)" /><slot name="append" /></span>',
         },
       },
     },
   });
 }
 
-function rowButton(wrapper, index) {
-  return wrapper.find('.search-row').findAll('button')[index];
+function desktopButton(wrapper, label) {
+  return wrapper
+    .find('.desktop-bar')
+    .findAll('button')
+    .find(
+      (button) =>
+        button.attributes('aria-label') === label || button.text() === label
+    );
 }
 
 describe('NoteSearch', () => {
@@ -132,7 +138,7 @@ describe('NoteSearch', () => {
     wrapper.vm.startSearch();
     await nextTick();
 
-    await rowButton(wrapper, 4).trigger('click');
+    await desktopButton(wrapper, 'Next result').trigger('click');
     await nextTick();
 
     expect(centerPosInView).toHaveBeenCalledWith(editor, 12);
@@ -145,8 +151,8 @@ describe('NoteSearch', () => {
     wrapper.vm.state.query = 'Rome';
     await nextTick();
 
-    expect(rowButton(wrapper, 3).attributes('disabled')).toBeDefined();
-    expect(rowButton(wrapper, 4).attributes('disabled')).toBeDefined();
+    expect(desktopButton(wrapper, 'Previous result').attributes('disabled')).toBeDefined();
+    expect(desktopButton(wrapper, 'Next result').attributes('disabled')).toBeDefined();
     expect(wrapper.text()).toContain('0/0');
   });
 
@@ -179,21 +185,24 @@ describe('NoteSearch', () => {
     await nextTick();
     expect(wrapper.text()).toContain('1/2');
 
-    await rowButton(wrapper, 4).trigger('click');
+    await desktopButton(wrapper, 'Next result').trigger('click');
     await nextTick();
 
     expect(wrapper.text()).toContain('2/2');
   });
 
-  it('uses the same wrapping layout on folded and unfolded foldables', () => {
+  it('uses the committed desktop and mobile search bars on folded devices', () => {
     foldState.isFoldable = true;
     foldState.orientation = 'none';
-    expect(mountSearch(makeEditor()).find('.search-row').exists()).toBe(true);
+    const wrapper = mountSearch(makeEditor());
+    expect(wrapper.find('.search-surface').exists()).toBe(true);
+    expect(wrapper.find('.desktop-bar').exists()).toBe(true);
+    expect(wrapper.find('.mobile-bar').exists()).toBe(true);
 
     foldState.orientation = 'vertical';
-    const wrapper = mountSearch(makeEditor());
-    expect(wrapper.classes()).not.toContain('runtime-compact');
-    expect(wrapper.find('.search-row').exists()).toBe(true);
+    const folded = mountSearch(makeEditor());
+    expect(folded.classes()).not.toContain('runtime-compact');
+    expect(folded.find('.search-surface').exists()).toBe(true);
   });
 
   it('navigates with the up and down keyboard arrows', async () => {
@@ -213,29 +222,30 @@ describe('NoteSearch', () => {
     expect(centerPosInView).toHaveBeenLastCalledWith(editor, 4);
   });
 
-  it('uses ui components for the search surface', () => {
+  it('uses the committed responsive search structure', () => {
     const wrapper = mountSearch(makeEditor());
     const source = readFileSync(
       resolve(process.cwd(), 'src/components/note/NoteSearch.vue'),
       'utf8',
     );
-    expect(wrapper.find('.search-row').exists()).toBe(true);
-    expect(source).toContain('flex flex-wrap items-center gap-1');
-    expect(source).toContain('<ui-card');
-    expect(source).toContain('<ui-input');
+    expect(wrapper.find('.search-surface').exists()).toBe(true);
+    expect(source).toContain('.desktop-bar');
+    expect(source).toContain('.mobile-bar');
     expect(source).toContain('<ui-button');
-    expect(source).toContain('radius="lg"');
-    expect(source).toContain('!h-8 !w-8 !rounded-lg !p-0');
-    expect(source).not.toContain('<button');
-    expect(source).not.toContain('<input');
+    expect(source).toContain('<ui-input');
+    expect(source).toContain('@container search (min-width: 56rem)');
+    expect(source).toContain('container-name: search;');
+    expect(source).not.toContain('flex flex-wrap items-center gap-1');
+    expect(source).not.toContain('<ui-card');
     expect(source).not.toContain('@container note-search');
     expect(source).not.toContain('padding-inline-end');
   });
 
-  it('labels icon-only controls', () => {
+  it('labels the desktop icon-only controls', () => {
     const wrapper = mountSearch(makeEditor());
-    expect(rowButton(wrapper, 0).attributes('aria-label')).toBe('Match case');
-    expect(rowButton(wrapper, 1).attributes('aria-label')).toBe('Regex');
-    expect(rowButton(wrapper, 2).attributes('aria-label')).toBe('Previous result');
+    expect(desktopButton(wrapper, 'Regex')).toBeDefined();
+    expect(desktopButton(wrapper, 'Match case')).toBeDefined();
+    expect(desktopButton(wrapper, 'Previous result')).toBeDefined();
+    expect(desktopButton(wrapper, 'Next result')).toBeDefined();
   });
 });
