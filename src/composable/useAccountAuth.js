@@ -377,11 +377,19 @@ async function captureLocalWorkspaceNotes() {
 async function seedArrivingWorkspace(captured) {
   if (!captured) return true;
   try {
-    const [{ appendBatch }, { getDeviceId }, { getWorkspaceDoc }] = await Promise.all([
+    const [{ appendBatch }, { getDeviceId }, { getWorkspaceDoc }, { getSetting, setSetting }] = await Promise.all([
       import('@/lib/native/yjs'),
       import('@/lib/yjs/helpers'),
       import('@/lib/yjs/meta-doc'),
+      import('@/lib/settings'),
     ]);
+    // The pool swap pointed settings at a fresh settings.db with no rows. Carry
+    // the completed marker over, or the router sends the user back through
+    // onboarding on the next restart (localStorage alone is install-wide and
+    // not the source of truth after the swap).
+    if (await getSetting('onboardingCompleted')) {
+      await setSetting('onboardingCompleted', true);
+    }
     // Copy only the ids the arriving workspace does not already have: a second
     // sign-in, or a workspace seeded elsewhere, must not get duplicates or
     // overwritten metadata.

@@ -158,6 +158,44 @@ vi.mock('@/lib/yjs/meta-store', () => ({
   writeStoresFromWorkspace: vi.fn(async () => {}),
 }));
 
+// Model the native settings pool per workspace. workspace_switch points Rust at
+// a fresh settings.db, so reads after the swap see the arriving workspace's
+// rows; the localStorage mirror is install-wide and keeps the leaving value.
+const { settingsPools, activePool, setSettingSpy } = vi.hoisted(() => ({
+  settingsPools: { value: {} },
+  activePool: { value: 'default' },
+  setSettingSpy: vi.fn(async (key, value) => {
+    const pool = (settingsPools.value[activePool.value] ||= {});
+    pool[key] = value;
+  }),
+}));
+vi.mock('@/lib/settings', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    setSetting: setSettingSpy,
+    getSetting: vi.fn(async (key) => {
+      const pool = settingsPools.value[activePool.value] || {};
+      return key in pool ? pool[key] : actual.getSettingSync(key);
+    }),
+  };
+});
+
+vi.mock('@/lib/native/workspaces', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    switchLocalWorkspace: async (id) => {
+      await switchLocalWorkspaceSpy(id);
+      activePool.value = id;
+    },
+    getActiveLocalWorkspace: vi.fn(async () => localWorkspace.value),
+    localNotesCopied: localNotesCopiedSpy,
+    markLocalNotesCopied: markCopiedSpy,
+    archiveLocalWorkspace: archiveSpy,
+  };
+});
+
 import { useAccountAuth } from '@/composable/useAccountAuth';
 import { clearIndex, saveIndex } from '@/lib/accounts-index';
 import { saveSessionToken } from '@/lib/account-storage';
@@ -180,6 +218,12 @@ describe('adding an account to an install with local notes', () => {
     confirmSpy.mockReset();
     cloudRegistered.value = false;
     requireRegistration.value = false;
+    // Fresh install: onboarding was completed in the local workspace, so the
+    // native settings pool for 'default' holds the marker and the JS mirror
+    // shows it. The arriving cloud workspace has an empty settings pool.
+    settingsPools.value = { default: { onboardingCompleted: true } };
+    activePool.value = 'default';
+    localStorage.setItem('onboardingCompleted', 'true');
     await clearIndex();
     signIn = useAccountAuth().signInWithPassword;
   });
@@ -284,5 +328,16 @@ describe('adding an account to an install with local notes', () => {
     expect(seedSpy).toHaveBeenCalledTimes(1);
     expect(Object.keys(seedSpy.mock.calls[0][0])).toEqual(['n1']);
     expect(markCopiedSpy).toHaveBeenCalledWith('default');
+  });
+
+  it('carries onboardingCompleted into the arriving workspace so a restart goes straight to Home', async () => {
+    noteData.n1 = { id: 'n1', title: 'Before the account' };
+
+    await signIn('new@test.test', 'password');
+
+    // The native settings pool of the arriving cloud workspace must hold the
+    // marker; otherwise getSetting('onboardingCompleted') returns false on
+    // restart and the router sends the user back through onboarding.
+    expect(settingsPools.value['w-new']?.onboardingCompleted).toBe(true);
   });
 });
