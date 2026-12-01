@@ -211,6 +211,11 @@ const yjsExtensions = createBaseExtensions({ yjs: true });
 // The rendered class matches NoteEditor's config; styles are in its global block.
 const snapshotExtensions = [
   ...extensions,
+  // Base extensions disable StarterKit's heading; a note's heading JSON would
+  // otherwise be rejected by generateHTML ("Unknown node type: heading").
+  // Plain heading renders levels correctly and ignores CollapseHeading's extra
+  // attrs, so one registration covers both editor variants.
+  heading,
   CommentExtension.configure({ HTMLAttributes: { class: 'comment-highlight' } }),
 ];
 

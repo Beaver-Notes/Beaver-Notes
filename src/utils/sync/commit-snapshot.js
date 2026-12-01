@@ -18,8 +18,8 @@ async function getGenerateHTML() {
       import('@/lib/tiptap'),
     ]);
   }
-  const [{ generateHTML }, { extensions }] = await _tiptapPromise;
-  return (json) => generateHTML(json, extensions);
+  const [{ generateHTML }, { snapshotExtensions }] = await _tiptapPromise;
+  return (json) => generateHTML(json, snapshotExtensions);
 }
 
 /** Capture a note's content/title as HTML from the active Yjs doc; null if unloaded or empty. */
