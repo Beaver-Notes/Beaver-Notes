@@ -101,6 +101,48 @@ describe('sanitizeClone media snapshots', () => {
     expect(clone.querySelector('svg')).toBeTruthy();
   });
 
+  it('does not throw when rail ink is a DIV, not a canvas', () => {
+    // The real pdf-block renders .pdf-rail-surface as a DIV wrapping ink
+    // canvases; passing that DIV to drawImage() throws a native TypeError.
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function () {
+      return {
+        drawImage(source) {
+          if (!(source instanceof HTMLCanvasElement) && !(source instanceof HTMLImageElement)) {
+            throw new TypeError('drawImage@[native code]');
+          }
+        },
+      };
+    };
+    try {
+      const block = document.createElement('div');
+      block.className = 'pdf-block';
+      block.setAttribute('data-pdf-block', '');
+      const page = document.createElement('canvas');
+      page.className = 'pdf-rail-page';
+      page.width = 155;
+      page.height = 200;
+      const ink = document.createElement('div');
+      ink.className = 'pdf-rail-surface';
+      const inner = document.createElement('canvas');
+      inner.className = 'ink-canvas';
+      inner.width = 318;
+      inner.height = 200;
+      ink.append(inner);
+      block.append(page, ink);
+
+      const wrapper = document.createElement('div');
+      wrapper.className = 'node-view-wrapper';
+      wrapper.append(block);
+      const clone = document.createElement('div');
+      clone.append(wrapper);
+      expect(() => sanitizeClone(clone)).not.toThrow();
+      expect(clone.querySelectorAll('img').length).toBe(1);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+    }
+  });
+
   it('exports pdf-block pages with rail ink composited', () => {
     const block = document.createElement('div');
     block.className = 'pdf-block';

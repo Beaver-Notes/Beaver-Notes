@@ -673,14 +673,26 @@ export function sanitizeClone(clone) {
       : el.querySelector('[data-pdf-block]');
     if (pdfBlock) {
       const pages = Array.from(pdfBlock.querySelectorAll('.pdf-rail-page'));
-      const ink = pdfBlock.querySelector('.pdf-rail-surface');
+      // The rail surface is a DIV wrapping one or more ink canvases in the
+      // live editor. drawImage() only accepts a canvas/image, so pick the
+      // first real ink canvas; a missing/zero-sized one just skips the ink.
+      const surface = pdfBlock.querySelector('.pdf-rail-surface');
+      const ink =
+        surface && surface.tagName === 'CANVAS'
+          ? surface
+          : surface && surface.querySelector('canvas');
       if (pages.length) {
         const wrapper = document.createElement('div');
         wrapper.className = 'pdf-block';
         wrapper.style.cssText = 'width:100%;padding:0.5rem 0;';
+        const usableInk =
+          ink && ink.width > 0 && ink.height > 0 && pages[0].width > 0
+            ? ink
+            : null;
         const gap =
-          pages.length > 1 && ink
-            ? (ink.width - pages.length * pages[0].width) / (pages.length - 1)
+          pages.length > 1 && usableInk
+            ? (usableInk.width - pages.length * pages[0].width) /
+              (pages.length - 1)
             : 0;
         pages.forEach((page, i) => {
           const snap = document.createElement('canvas');
@@ -690,13 +702,18 @@ export function sanitizeClone(clone) {
           const ctx = snap.getContext && snap.getContext('2d');
           if (ctx) {
             ctx.drawImage(page, 0, 0);
-            if (ink) {
+            if (
+              usableInk &&
+              Number.isFinite(gap) &&
+              gap >= 0 &&
+              i * (page.width + gap) + page.width <= usableInk.width
+            ) {
               ctx.drawImage(
-                ink,
+                usableInk,
                 i * (page.width + gap),
                 0,
                 page.width,
-                ink.height,
+                usableInk.height,
                 0,
                 0,
                 page.width,
