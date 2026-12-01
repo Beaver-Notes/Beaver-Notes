@@ -104,6 +104,31 @@ export function useNoteMenu(props) {
   const isMobile = backend.isMobileRuntime();
   const actionsDialog = useDialog();
 
+  // Export handlers are async but were fired as bare click callbacks, so the
+  // control had no busy state and repeat clicks started overlapping exports.
+  const busyExports = ref(new Set());
+  const actionBusy = computed(() =>
+    Object.fromEntries(
+      ['bea', 'html', 'markdown', 'pdf'].map((name) => [
+        name,
+        busyExports.value.has(name),
+      ])
+    )
+  );
+  async function withExportFeedback(name, fn) {
+    if (busyExports.value.has(name)) return;
+    const next = new Set(busyExports.value);
+    next.add(name);
+    busyExports.value = next;
+    try {
+      await fn();
+    } finally {
+      const done = new Set(busyExports.value);
+      done.delete(name);
+      busyExports.value = done;
+    }
+  }
+
   async function handlePdfExport() {
     if (isMobile) {
       const noteName = (props.note?.title || 'Untitled').replace(/[/\\?%*:|"<>]/g, '-');
@@ -487,38 +512,42 @@ export function useNoteMenu(props) {
       name: 'bea',
       title: translations.value.share?.exportNoteDialogTitle || 'BEA',
       icon: 'riFileTextFill',
-      handler: isMobile
+      busy: actionBusy.value.bea,
+      handler: () => withExportFeedback('bea', isMobile
         ? () =>
             tryShareOrExport(shareBEA, () =>
               exportBEA(props.id, props.note?.title || '', props.editor)
             )
-        : () => exportBEA(props.id, props.note?.title || '', props.editor),
+        : () => exportBEA(props.id, props.note?.title || '', props.editor)),
     },
     {
       name: 'html',
       title: 'HTML',
       icon: 'riPagesLine',
-      handler: isMobile
+      busy: actionBusy.value.html,
+      handler: () => withExportFeedback('html', isMobile
         ? () =>
             tryShareOrExport(shareHTML, () =>
               exportHTML(props.id, props.note?.title || '', props.editor)
             )
-        : () => exportHTML(props.id, props.note?.title || '', props.editor),
+        : () => exportHTML(props.id, props.note?.title || '', props.editor)),
     },
     {
       name: 'markdown',
       title: 'Markdown',
       icon: 'riMarkdownLine',
-      handler: isMobile
+      busy: actionBusy.value.markdown,
+      handler: () => withExportFeedback('markdown', isMobile
         ? () =>
             tryShareOrExport(shareMD, () => exportMD(props.id, props.note?.title || '', props.editor))
-        : () => exportMD(props.id, props.note?.title || '', props.editor),
+        : () => exportMD(props.id, props.note?.title || '', props.editor)),
     },
     {
       name: 'pdf',
       title: 'PDF',
       icon: 'riFile2Line',
-      handler: () => handlePdfExport(),
+      busy: actionBusy.value.pdf,
+      handler: () => withExportFeedback('pdf', handlePdfExport),
     },
   ]);
 

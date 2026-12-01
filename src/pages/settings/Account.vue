@@ -781,7 +781,12 @@
             'Download a copy of your account information.'
           "
         >
-          <ui-button variant="secondary" @click="exportAccountData">
+          <ui-button
+            variant="secondary"
+            :loading="accountExportBusy"
+            :disabled="accountExportBusy"
+            @click="exportAccountData"
+          >
             <v-remixicon name="riDownloadLine" class="mr-1" />
             {{ translations.account?.export || 'Export' }}
           </ui-button>

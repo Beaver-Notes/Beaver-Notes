@@ -430,7 +430,10 @@ export function useSettingsAccount({ dialog, translations }) {
     });
   }
 
+  const accountExportBusy = ref(false);
   async function exportAccountData() {
+    if (accountExportBusy.value) return;
+    accountExportBusy.value = true;
     clearError();
     try {
       const data = await getAccountExport({ baseUrl: activeBaseUrl() });
@@ -443,6 +446,8 @@ export function useSettingsAccount({ dialog, translations }) {
       URL.revokeObjectURL(url);
     } catch (err) {
       accountStore.setError(err?.message || 'Failed to export account data');
+    } finally {
+      accountExportBusy.value = false;
     }
   }
 
@@ -490,5 +495,6 @@ export function useSettingsAccount({ dialog, translations }) {
     loadSessions,
     revokeSession,
     exportAccountData,
+    accountExportBusy,
   };
 }

@@ -339,13 +339,20 @@
           <button
             v-for="s in shareActions"
             :key="s.name"
-            class="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-xl border bg-white p-2 transition-colors hover:bg-neutral-50 active:bg-neutral-100 focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none dark:bg-neutral-900 dark:hover:bg-neutral-700 dark:active:bg-neutral-600"
+            :disabled="s.busy"
+            class="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-xl border bg-white p-2 transition-colors hover:bg-neutral-50 active:bg-neutral-100 focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none disabled:opacity-50 dark:bg-neutral-900 dark:hover:bg-neutral-700 dark:active:bg-neutral-600"
             @click="
               $emit('update:modelValue', false);
               s.handler();
             "
           >
+            <ui-spinner
+              v-if="s.busy"
+              size="24"
+              class="text-neutral-700 dark:text-neutral-300"
+            />
             <v-remixicon
+              v-else
               :name="s.icon"
               class="text-2xl text-neutral-700 dark:text-neutral-300"
             />

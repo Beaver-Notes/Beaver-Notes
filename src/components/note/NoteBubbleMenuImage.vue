@@ -48,9 +48,11 @@
       v-keep-focus
       class="hoverable h-8 w-8 rounded-lg transition-colors flex items-center justify-center"
       :title="translations.editor.downloadImage || 'Download image'"
+      :disabled="downloadBusy"
       @click="downloadImage"
     >
-      <v-remixicon name="riDownload2Line" class="size-5" />
+      <ui-spinner v-if="downloadBusy" size="18" />
+      <v-remixicon v-else name="riDownload2Line" class="size-5" />
     </button>
     <button
       v-if="ocrAvailable"
@@ -168,6 +170,7 @@ export default {
     const currentLayout = ref('block');
     const ocrAvailable = ref(false);
     const ocrBusy = ref(false);
+    const downloadBusy = ref(false);
     const deleteTitle =
       translations.value?.card?.delete ||
       translations.value?.menu?.delete ||
@@ -189,30 +192,36 @@ export default {
     }
 
     async function downloadImage() {
+      if (downloadBusy.value) return;
       const src = normalizeSrc(props.editor.getAttributes('image').src);
 
       if (!src) return;
 
-      const { canceled, filePath } = await saveDialog({
-        defaultPath: getFileName(src),
-      });
+      downloadBusy.value = true;
+      try {
+        const { canceled, filePath } = await saveDialog({
+          defaultPath: getFileName(src),
+        });
 
-      if (canceled || !filePath) return;
+        if (canceled || !filePath) return;
 
-      if (isLocalAsset(src)) {
-        const base64 = await readData(encodeURI(src));
+        if (isLocalAsset(src)) {
+          const base64 = await readData(encodeURI(src));
 
-        if (!base64) return;
+          if (!base64) return;
 
-        await writeFile(filePath, base64ToUint8Array(base64));
+          await writeFile(filePath, base64ToUint8Array(base64));
 
-        return;
+          return;
+        }
+
+        const response = await fetch(src);
+        const payload = new Uint8Array(await response.arrayBuffer());
+
+        await writeFile(filePath, payload);
+      } finally {
+        downloadBusy.value = false;
       }
-
-      const response = await fetch(src);
-      const payload = new Uint8Array(await response.arrayBuffer());
-
-      await writeFile(filePath, payload);
     }
 
     function setLayout(mode) {
@@ -308,6 +317,7 @@ export default {
     return {
       currentLayout,
       deleteTitle,
+      downloadBusy,
       downloadImage,
       ocrAvailable,
       ocrBusy,
