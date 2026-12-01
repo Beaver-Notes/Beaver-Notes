@@ -18,7 +18,10 @@ import './assets/css/style.css';
 
 // Namespace the shared webview settings mirror to this instance's data dir, so a
 // second instance (or the real app) never reads/writes the same cached settings.
-setSettingsMirrorNamespace(await getAppDirectory().catch(() => ''));
+// An empty namespace is valid. Apply the real data dir in the background so a
+// hung IPC can never block app mount and first paint.
+setSettingsMirrorNamespace('');
+getAppDirectory().then((dir) => setSettingsMirrorNamespace(dir || '')).catch(() => {});
 
 performance.mark('app:init');
 

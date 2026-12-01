@@ -1,5 +1,5 @@
 import { createRouter, createWebHashHistory } from 'vue-router';
-import { getSetting } from '@/lib/settings';
+import { getSetting, getSettingSync } from '@/lib/settings';
 import Settings from './pages/Settings.vue';
 import Onboarding from './pages/Onboarding.vue';
 import SettingsIndex from './pages/settings/Index.vue';
@@ -161,10 +161,20 @@ const router = createRouter({
 });
 
 router.beforeEach(async (to) => {
-  // Await the storage read: the localStorage mirror is only written once
-  // getSetting has run, so a synchronous read after a reload sees the false
-  // default and bounces a completed user back to onboarding.
-  const onboardingCompleted = await getSetting('onboardingCompleted');
+  // A hung native IPC call must never block the first route. Bound the read,
+  // then fall back to the synchronous mirror which is correct for returning users.
+  let onboardingCompleted;
+  try {
+    onboardingCompleted = await Promise.race([
+      getSetting('onboardingCompleted'),
+      new Promise((resolve) => setTimeout(() => resolve(undefined), 1500)),
+    ]);
+  } catch {
+    onboardingCompleted = undefined;
+  }
+  if (onboardingCompleted === undefined) {
+    onboardingCompleted = getSettingSync('onboardingCompleted');
+  }
   if (!onboardingCompleted && to.name !== 'Onboarding') {
     return { name: 'Onboarding' };
   }

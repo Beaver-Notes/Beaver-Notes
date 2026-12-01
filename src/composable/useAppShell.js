@@ -919,6 +919,31 @@ export function useAppShell(onboardingCompleted = true) {
       document.body.style.zoom = state.zoomLevel;
     }
 
+    unlistenFns.push(
+      backend.listen('menu-new-note', () => emitter.emit('new-note')),
+      backend.listen('menu-zoom-in', () =>
+        void updateZoomBy(0.1).catch((err) =>
+          logger.warn('[app] zoom failed:', err?.message || err),
+        ),
+      ),
+      backend.listen('menu-zoom-out', () =>
+        void updateZoomBy(-0.1).catch((err) =>
+          logger.warn('[app] zoom failed:', err?.message || err),
+        ),
+      ),
+      backend.listen('update-banner', (_, bannerData) => {
+        updateBanner.content = bannerData.content;
+        updateBanner.primaryText = bannerData.primaryText;
+        updateBanner.secondaryText = bannerData.secondaryText;
+        updateBanner.version = bannerData.version;
+        updateBanner.show = true;
+      }),
+      backend.listen('spellcheck-changed', () => {}),
+      backend.listen('deep-link://received', (_, payload) => {
+        handleDeepLink(payload);
+      }),
+    );
+
     if (!onboardingCompleted) {
       retrieved.value = true;
       return;
@@ -948,30 +973,7 @@ export function useAppShell(onboardingCompleted = true) {
       });
     }
 
-    unlistenFns.push(
-      backend.listen('menu-new-note', () => emitter.emit('new-note')),
-      backend.listen('menu-zoom-in', () =>
-        void updateZoomBy(0.1).catch((err) =>
-          logger.warn('[app] zoom failed:', err?.message || err),
-        ),
-      ),
-      backend.listen('menu-zoom-out', () =>
-        void updateZoomBy(-0.1).catch((err) =>
-          logger.warn('[app] zoom failed:', err?.message || err),
-        ),
-      ),
-      backend.listen('update-banner', (_, bannerData) => {
-        updateBanner.content = bannerData.content;
-        updateBanner.primaryText = bannerData.primaryText;
-        updateBanner.secondaryText = bannerData.secondaryText;
-        updateBanner.version = bannerData.version;
-        updateBanner.show = true;
-      }),
-      backend.listen('spellcheck-changed', () => {}),
-      backend.listen('deep-link://received', (_, payload) => {
-        handleDeepLink(payload);
-      }),
-    );
+
 
     // ponytail: native ready plus safe-area must never block first paint on iOS, run in background with timeouts
     const nativeReady = Promise.allSettled([
