@@ -55,9 +55,11 @@
           </button>
           <button
             class="bg-input p-1 px-3 rounded-lg outline-none"
+            :disabled="downloadBusy"
             @click="downloadFile"
           >
-            <v-remixicon name="riDownloadLine" class="w-6 h-6" />
+            <ui-spinner v-if="downloadBusy" size="20" />
+            <v-remixicon v-else name="riDownloadLine" class="w-6 h-6" />
           </button>
           <button
             class="bg-input p-1 px-3 rounded-lg outline-none"
@@ -116,6 +118,7 @@ export default {
     const devMode = import.meta.env.DEV;
     const fileName = ref(props.node.attrs.fileName || '');
     const missing = ref(false);
+    const downloadBusy = ref(false);
     const fileSize = ref('');
     const iconUrl = ref('');
     const fileKind = ref(kindFor(fileName.value));
@@ -256,8 +259,9 @@ export default {
     );
 
     async function downloadFile(event) {
-      if (missing.value) return;
+      if (missing.value || downloadBusy.value) return;
       event.stopPropagation();
+      downloadBusy.value = true;
       try {
         const src = encodeURI(normalizeSrc(props.node.attrs.src));
         const { canceled, filePath } = await saveDialog({
@@ -271,6 +275,8 @@ export default {
         await writeFile(filePath, base64ToUint8Array(base64));
       } catch (error) {
         console.error('[FileEmbed] Failed to download file:', error);
+      } finally {
+        downloadBusy.value = false;
       }
     }
 
@@ -281,6 +287,7 @@ export default {
       iconUrl,
       fallbackIcon,
       missing,
+      downloadBusy,
       translations,
       openDocument,
       downloadFile,

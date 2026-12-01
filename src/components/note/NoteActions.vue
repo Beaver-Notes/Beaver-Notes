@@ -97,9 +97,11 @@
             :key="s.name"
             tag="button"
             class="gap-2 text-left"
+            :disabled="s.busy"
             @click="s.handler"
           >
-            <v-remixicon :name="s.icon" />
+            <ui-spinner v-if="s.busy" size="16" class="shrink-0" />
+            <v-remixicon v-else :name="s.icon" />
             <span
               class="block text-sm font-medium dark:text-[color:var(--selected-dark-text)]"
             >
