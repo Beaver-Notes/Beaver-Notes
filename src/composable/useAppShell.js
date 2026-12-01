@@ -149,6 +149,7 @@ export function refreshPlanQuietly() {
   const store = useAccountStore();
   if (!store.isAuthenticated || !store.activeAccountId) return;
   lastPlanRefresh = now;
+  const previousPlan = store.plan;
   return (async () => {
     try {
       const [{ getAccount }, { getPlans }] = await Promise.all([
@@ -182,6 +183,14 @@ export function refreshPlanQuietly() {
         patch.activeOrgId = store.activeOrgId;
       }
       await store.persistActiveAccount(patch);
+      // A free account that upgrades mid-session has a new workspace awaiting
+      // it (server ensurePaidProvisioning), with no key envelope on this device
+      // yet. Nothing pushes that to a running app, so re-fetch workspaces when
+      // the tier changes to run key recovery and re-arm the realtime rooms.
+      if (store.plan !== previousPlan) {
+        const { useCloudWorkspaces } = await import('@/composable/useCloudWorkspaces');
+        await useCloudWorkspaces().fetchWorkspaces();
+      }
     } catch {
       /* non-critical: the next focus retries. */
     }
