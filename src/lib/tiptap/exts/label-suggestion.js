@@ -43,6 +43,14 @@ const LabelSuggestion = Suggestion({
   },
   suggestion: {
     char: '#',
+    // Only open when # starts a block. Mid-line hashes are plain text, and
+    // a leading `# ` must stay free for the heading input rule to match.
+    startOfLine: true,
+    // A space ends the query so `# ` can become a heading instead of a menu.
+    allowSpaces: false,
+    // A leading # has no text before it in the block, so the default
+    // `allowedPrefixes: [' ']` rejects it.
+    allowedPrefixes: null,
     items: ({ query }) => {
       const labelStore = useLabelStore();
 
