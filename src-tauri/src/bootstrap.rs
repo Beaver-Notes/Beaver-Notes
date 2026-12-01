@@ -116,6 +116,15 @@ pub(crate) fn queue_or_emit_file_open(app: &AppHandle, state: &AppState, path: S
     // Outside iOS this is None, so the original path flows through untouched.
     let path = stage_security_scoped_file(app, state, &path).unwrap_or(path);
     grant_trusted_path(state, Path::new(&path));
+    // Cold launch: the webview exists but no JS listener is mounted yet, so
+    // emit_to succeeds and the event is dropped. Queue until app_ready flushes
+    // it, the same way deep links are handled.
+    if !state.files.frontend_ready.load(std::sync::atomic::Ordering::SeqCst) {
+        if let Ok(mut pending) = state.files.pending_open_files.lock() {
+            pending.push(path);
+        }
+        return;
+    }
     if app
         .emit_to(MAIN_WINDOW_LABEL, "file-opened", path.clone())
         .is_err()
