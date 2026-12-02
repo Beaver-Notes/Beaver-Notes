@@ -433,7 +433,7 @@ pub(crate) async fn sync_device_id(
     // An isolated instance (separate data dir) needs its own device identity. The
     // seed comes from the shared webview localStorage, so adopting it would give
     // two instances the same id and make each skip the other's commits.
-    let seed = if std::env::var_os("BEAVER_NOTES_DATA_DIR").filter(|v| !v.is_empty()).is_some() {
+    let seed = if crate::shared::data_dir_override().is_some() {
         None
     } else {
         seed

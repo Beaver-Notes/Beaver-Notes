@@ -138,6 +138,9 @@ pub(crate) fn app_data_dir() -> Result<PathBuf, AppError> {
     }
     #[cfg(not(target_os = "android"))]
     {
+        if let Some(dir) = crate::shared::data_dir_override() {
+            return Ok(dir.clone());
+        }
         dirs::data_local_dir()
             .map(|d| d.join("com.beavernotes.beaver-notes"))
             .ok_or_else(|| AppError::Other("Cannot determine data directory".into()))

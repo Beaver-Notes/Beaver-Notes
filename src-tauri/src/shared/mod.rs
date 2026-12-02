@@ -3,7 +3,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Mutex, OnceLock, RwLock},
     time::{Duration, SystemTime},
 };
 
@@ -380,22 +380,55 @@ impl AppState {
     }
 }
 
+/// Resolved data directory override, shared by every on-disk artifact so a
+/// redirected install never splits notes from encryption keys.
+static DATA_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Parse `--user-data-dir <path>` and `--user-data-dir=<path>`. Relative
+/// paths resolve against `base` (the exe directory for a Scoop install).
+pub(crate) fn parse_data_dir_flag(args: &[String], base: &Path) -> Option<PathBuf> {
+    for (i, arg) in args.iter().enumerate() {
+        if let Some(value) = arg.strip_prefix("--user-data-dir=") {
+            if !value.is_empty() {
+                let p = PathBuf::from(value);
+                return Some(if p.is_relative() { base.join(p) } else { p });
+            }
+        } else if arg == "--user-data-dir" {
+            if let Some(value) = args.get(i + 1).filter(|v| !v.is_empty()) {
+                let p = PathBuf::from(value);
+                return Some(if p.is_relative() { base.join(p) } else { p });
+            }
+        }
+    }
+    None
+}
+
+/// Initialize once, before any crypto or blob access. Flag wins; the env var
+/// stays as a fallback for existing test/dev rigs.
+pub(crate) fn init_data_dir_override(args: &[String], exe_dir: &Path) {
+    let resolved = parse_data_dir_flag(args, exe_dir).or_else(|| {
+        std::env::var("BEAVER_NOTES_DATA_DIR").ok().filter(|v| !v.is_empty()).map(|v| {
+            let p = PathBuf::from(v);
+            if p.is_relative() {
+                std::env::current_dir().map(|cwd| cwd.join(&p)).unwrap_or(p)
+            } else {
+                p
+            }
+        })
+    });
+    if let Some(p) = resolved {
+        let _ = fs::create_dir_all(&p);
+        let _ = DATA_DIR_OVERRIDE.set(p);
+    }
+}
+
+pub(crate) fn data_dir_override() -> Option<&'static PathBuf> {
+    DATA_DIR_OVERRIDE.get()
+}
+
 pub(crate) fn app_storage_dir(app: &AppHandle, state: &AppState) -> Result<PathBuf, AppError> {
-    if let Ok(override_dir) = std::env::var("BEAVER_NOTES_DATA_DIR") {
-        // A relative override is resolved against the process cwd (src-tauri/
-        // under `tauri dev`), but the path guards only accept absolute paths —
-        // cloud workspace registration and switching silently failed.
-        let mut p = PathBuf::from(override_dir);
-        if p.is_relative() {
-            p = std::env::current_dir()
-                .map_err(|e| AppError::Other(e.to_string()))?
-                .join(p);
-        }
-        if !p.exists() {
-            fs::create_dir_all(&p)
-                .map_err(|e| AppError::Other(format!("Failed to create data dir: {e}")))?;
-        }
-        return Ok(p);
+    if let Some(dir) = data_dir_override() {
+        return Ok(dir.clone());
     }
     if let Some(ref portable_dir) = state.files.portable_storage_dir {
         return Ok(portable_dir.clone());
@@ -548,6 +581,39 @@ fn is_path_allowed_strict(allowed_roots: &[PathBuf], input: &Path) -> bool {
         let root_real = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
         is_path_inside(&root_real, &rebuilt)
     })
+}
+
+#[cfg(test)]
+mod data_dir_override_tests {
+    use super::*;
+
+    #[test]
+    fn parses_separate_and_equals_flag_forms() {
+        let base = PathBuf::from("/opt/beaver");
+        assert_eq!(
+            parse_data_dir_flag(&["prog".into(), "--user-data-dir".into(), "./data".into()], &base),
+            Some(base.join("data"))
+        );
+        assert_eq!(
+            parse_data_dir_flag(&["prog".into(), "--user-data-dir=./data".into()], &base),
+            Some(base.join("data"))
+        );
+        assert_eq!(parse_data_dir_flag(&["prog".into()], &base), None);
+        assert_eq!(parse_data_dir_flag(&["prog".into(), "--other".into()], &base), None);
+    }
+
+    #[test]
+    fn ignores_empty_flag_values() {
+        let base = PathBuf::from("/opt/beaver");
+        assert_eq!(
+            parse_data_dir_flag(&["prog".into(), "--user-data-dir=".into()], &base),
+            None
+        );
+        assert_eq!(
+            parse_data_dir_flag(&["prog".into(), "--user-data-dir".into()], &base),
+            None
+        );
+    }
 }
 
 #[cfg(test)]

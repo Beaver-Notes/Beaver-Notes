@@ -48,12 +48,17 @@ pub fn run() {
     let cache_dir = std::env::temp_dir().join("beaver-notes-asset-cache");
     let external_open_dir = std::env::temp_dir().join("beaver-notes-open");
 
-    let portable_storage_dir = std::env::current_exe()
+    let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|d| d.to_path_buf()))
-        .filter(|dir| dir.join(".portable").exists())
-        .map(|dir| {
-            let data = dir.join("data");
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    crate::shared::init_data_dir_override(&std::env::args().collect::<Vec<_>>(), &exe_dir);
+
+    let portable_storage_dir = exe_dir
+        .join(".portable")
+        .exists()
+        .then(|| {
+            let data = exe_dir.join("data");
             let _ = std::fs::create_dir_all(&data);
             data
         });
