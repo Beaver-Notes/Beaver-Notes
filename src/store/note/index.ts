@@ -18,7 +18,6 @@ import {
 import {
   buildSearchIndex,
   removeSearchEntry,
-  searchNotesIndex,
   upsertSearchEntry,
   getSearchIndexJSON,
   loadSearchIndex,
@@ -274,44 +273,14 @@ export function getFolderContents(state: NoteState) {
   };
 }
 
-/** Sync in-memory fallback search on precomputed searchText. Use searchNotesSql for primary UI. */
-export function searchNotes(state: NoteState) {
-  return (query: string) => {
-    const searchTerm = query.toLowerCase();
-    return Object.values(state.data).filter((note) => {
-      const labels = Array.isArray(note.labels) ? note.labels.join(' ') : '';
-      return (
-        note.title.toLowerCase().includes(searchTerm) ||
-        (note.searchText || '').toLowerCase().includes(searchTerm) ||
-        labels.toLowerCase().includes(searchTerm)
-      );
-    });
-  };
-}
-
-
 export interface NoteStoreThis {
   data: Record<string, NoteData>;
-  searchNotes?(query: string): NoteData[];
   patchLocal(id: string, data?: Record<string, any>): NoteData | null;
   persist(id: string): Promise<NoteData | null>;
   persistMeta(id: string): Promise<NoteData | null>;
   delete(id: string): Promise<string>;
   addMany?(notes: NoteData[]): Promise<void>;
 }
-
-export async function searchNotesSql(this: NoteStoreThis, query: string): Promise<NoteData[]> {
-  if (!query?.trim()) return [];
-  try {
-    const ids = searchNotesIndex(query);
-    return ids.map((id: string) => this.data[id]).filter(Boolean);
-  } catch {
-    // Index not yet available (first launch): fall back.
-    return this.searchNotes!(query);
-  }
-}
-
-
 
 export async function retrieve(this: NoteStoreThis): Promise<Record<string, NoteData>> {
   try {

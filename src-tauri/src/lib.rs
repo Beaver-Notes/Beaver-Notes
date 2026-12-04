@@ -307,7 +307,6 @@ pub fn run() {
             sync::scheduler::sync_cloud_note,
             commands::index::index_save,
             commands::index::index_load,
-            commands::search::search_extract_index_data,
             commands::share::fetch_page_html,
             commands::share::get_pending_shares,
             commands::share::clear_pending_shares,
