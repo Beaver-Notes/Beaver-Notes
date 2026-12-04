@@ -24,6 +24,7 @@ use tauri_plugin_dialog::FilePath;
 use tauri_plugin_updater::Update;
 
 use crate::db::DbPool;
+use crate::retrieval::RetrievalState;
 use crate::secure_blob::SecureBlobCache;
 
 mod cache;
@@ -354,6 +355,7 @@ pub(crate) struct AppState {
     pub(crate) crypto: CryptoState,
     pub(crate) cache: CacheState,
     pub(crate) files: FileState,
+    pub(crate) retrieval: Mutex<RetrievalState>,
     pub(crate) updater: Arc<Mutex<UpdaterState>>,
     pub(crate) settings_cache: RwLock<HashMap<String, Option<String>>>,
 }
@@ -371,6 +373,7 @@ impl AppState {
             crypto: CryptoState::new(),
             cache: CacheState::new(),
             files: FileState::new(cache_dir, external_open_dir, portable_storage_dir),
+            retrieval: Mutex::new(RetrievalState::default()),
             updater: Arc::new(Mutex::new(UpdaterState {
                 auto_update_enabled: true,
                 ..Default::default()

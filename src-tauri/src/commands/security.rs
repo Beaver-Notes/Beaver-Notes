@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::retrieval::retrieval_clear;
 use crate::shared::{RawJson, *};
 use rand::RngCore;
 use rayon::prelude::*;
@@ -357,6 +358,10 @@ pub(crate) async fn encryption_unlock(
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn encryption_lock(state: State<AppState>) -> Result<(), AppError> {
+    // A locked vault must never serve search results: drop the in-memory
+    // index, docs and signatures before the vault is sealed. The persistent
+    // KV snapshot is untouched; JS rebuilds the index from it after unlock.
+    retrieval_clear(state.inner());
     let mut s = state.crypto.session.write()?;
     s.reset();
     Ok(())
