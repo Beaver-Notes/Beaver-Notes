@@ -238,9 +238,10 @@ export default {
       const ranked = runNoteQuery(sortedNotes.value, state.query, {
         limit: sortedNotes.value.length,
       }).map((r) => r.note);
-      // Empty query has no score signal; keep the user's selected sort.
+      // Empty and label-only queries have no score signal; keep the sort.
+      const q = state.query.trim();
       const ordered =
-        state.query.trim() === ''
+        q === '' || /^#\S*$/.test(q)
           ? memoizedSort({
               data: ranked,
               order: state.sortOrder,

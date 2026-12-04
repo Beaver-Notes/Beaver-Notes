@@ -338,13 +338,7 @@ const items = computed(() => {
     );
   }
 
-  const notes = noteStore.notes.map((n) => ({
-    ...n,
-    type: 'note',
-    content: noteSearchText(n),
-    _folderName: folderNameById(n.folderId),
-    _snippet: noteSnippet(n.content),
-  }));
+  const notes = noteStore.notes.map((n) => ({ ...n, type: 'note' }));
 
   const folders = (folderStore.folders || []).map((f) => ({
     ...f,
@@ -384,7 +378,15 @@ const items = computed(() => {
       (i.title || '').toLowerCase().includes(queryTerm.value) &&
       !ranked.some((r) => r.id === i.id),
   );
-  return [...ranked, ...folderHits].slice(0, 30);
+  return [...ranked, ...folderHits].slice(0, 30).map((item) => {
+    if (item.type !== 'note') return item;
+    return {
+      ...item,
+      content: noteSearchText(item),
+      _folderName: folderNameById(item.folderId),
+      _snippet: noteSnippet(item.content),
+    };
+  });
 });
 
 const folderOptions = computed(() => [
