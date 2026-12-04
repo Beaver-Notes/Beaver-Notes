@@ -334,6 +334,13 @@ export async function retrieve(this: NoteStoreThis): Promise<Record<string, Note
         // Incremental patch: update only changed notes
         for (const note of Object.values(this.data)) {
           if (!note?.id) continue;
+          if (note.isLocked || isEncryptedContent(note.content)) {
+            // A persisted snapshot can still hold a note that was locked later.
+            removeSearchEntry(note.id);
+            lastIndexState.delete(note.id);
+            indexChanged = true;
+            continue;
+          }
           if (!signatures[note.id] || note.updatedAt > signatures[note.id]) {
             // Only touch the indexes when the note carries its content (or a
             // full extracted searchText) in memory. Notes whose content lives

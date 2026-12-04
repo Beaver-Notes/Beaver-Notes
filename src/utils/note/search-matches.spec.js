@@ -59,6 +59,17 @@ describe('runNoteQuery', () => {
     expect(runNoteQuery(labeled, '#wor').map((r) => r.note.id)).toEqual(['ok']);
   });
 
+  it('falls back to infix matching when all index hits are filtered out by #label', () => {
+    const mixed = [
+      note('unlabeled-hit', { title: 'Cat care', searchText: 'cat food', labels: ['personal'], updatedAt: 50 }),
+      note('work-infix', { title: 'Planning', searchText: 'concatenate schedule', labels: ['work'], updatedAt: 10 }),
+      note('locked-work', { searchText: 'cat', labels: ['work'], isLocked: true, updatedAt: 90 }),
+    ];
+    buildSearchIndex(Object.fromEntries(mixed.map((n) => [n.id, n])));
+    expect(searchNotesRanked('cat').map(({ id }) => id)).toEqual(['unlabeled-hit']);
+    expect(runNoteQuery(mixed, '#work cat').map((r) => r.note.id)).toEqual(['work-infix']);
+  });
+
   it('finds infix matches when the index has no hits', () => {
     const russian = note('ru', { title: 'Заметка', searchText: 'полость', updatedAt: 10 });
     buildSearchIndex({ ru: russian });

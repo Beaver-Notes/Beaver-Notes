@@ -17,8 +17,8 @@ function matchesText(note, text) {
 
 /**
  * Single query entry point: ranked note results with optional label/folder filters.
- * MiniSearch scores are primary; ties break on updatedAt. The substring pass only
- * runs when the index has no hits (it cannot match infixes like "ость" in "полость").
+ * MiniSearch scores are primary; ties break on updatedAt. The substring pass runs
+ * when no index hit survives filtering (it matches infixes like "ость" in "полость").
  */
 export function runNoteQuery(notes, query, options = {}) {
   const { label, folderId, limit } = options;
@@ -34,11 +34,18 @@ export function runNoteQuery(notes, query, options = {}) {
   if (label) labelTerms.push(String(label).trim().toLocaleLowerCase());
 
   const matchesLabels = (note) => labelTerms.every((term) => hasLabel(note, term));
+  const inFolder = (note) => folderId == null || note.folderId === folderId;
   const results = [];
+  const seen = new Set();
+  const add = (note, score) => {
+    if (seen.has(note.id)) return;
+    seen.add(note.id);
+    results.push({ note, score });
+  };
 
   if (textQuery === '') {
     for (const note of notes) {
-      if (isSearchableNote(note) && matchesLabels(note)) results.push({ note, score: 0 });
+      if (isSearchableNote(note) && matchesLabels(note) && inFolder(note)) add(note, 0);
     }
   } else {
     let hits = [];
@@ -47,25 +54,28 @@ export function runNoteQuery(notes, query, options = {}) {
     } catch {
       // Index unavailable — the infix pass below still covers the query.
     }
-    if (hits.length > 0) {
-      const byId = new Map(notes.map((note) => [note.id, note]));
-      for (const { id, score } of hits) {
-        const note = byId.get(id);
-        if (note && isSearchableNote(note) && matchesLabels(note)) {
-          results.push({ note, score });
-        }
+    const byId = new Map(notes.map((note) => [note.id, note]));
+    for (const { id, score } of hits) {
+      const note = byId.get(id);
+      if (note && isSearchableNote(note) && matchesLabels(note) && inFolder(note)) {
+        add(note, score);
       }
-    } else {
+    }
+    // Index hits can all be filtered out by label/lock/folder; still try infix matches.
+    if (results.length === 0) {
       for (const note of notes) {
-        if (isSearchableNote(note) && matchesLabels(note) && matchesText(note, textQuery)) {
-          results.push({ note, score: 0 });
+        if (
+          isSearchableNote(note) &&
+          matchesLabels(note) &&
+          inFolder(note) &&
+          matchesText(note, textQuery)
+        ) {
+          add(note, 0);
         }
       }
     }
   }
 
-  const filtered =
-    folderId == null ? results : results.filter(({ note }) => note.folderId === folderId);
-  filtered.sort((a, b) => b.score - a.score || (b.note.updatedAt || 0) - (a.note.updatedAt || 0));
-  return filtered.slice(0, limit ?? 50);
+  results.sort((a, b) => b.score - a.score || (b.note.updatedAt || 0) - (a.note.updatedAt || 0));
+  return results.slice(0, limit ?? 50);
 }
