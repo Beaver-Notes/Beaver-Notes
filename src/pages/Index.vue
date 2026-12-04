@@ -234,13 +234,21 @@ export default {
       })
     );
 
-    const notes = computed(() =>
-      filterNotes(
-        runNoteQuery(sortedNotes.value, state.query, {
-          limit: sortedNotes.value.length,
-        }).map((r) => r.note)
-      )
-    );
+    const notes = computed(() => {
+      const ranked = runNoteQuery(sortedNotes.value, state.query, {
+        limit: sortedNotes.value.length,
+      }).map((r) => r.note);
+      // Empty query has no score signal; keep the user's selected sort.
+      const ordered =
+        state.query.trim() === ''
+          ? memoizedSort({
+              data: ranked,
+              order: state.sortOrder,
+              key: state.sortBy,
+            })
+          : ranked;
+      return filterNotes(ordered);
+    });
 
     const folders = computed(() => {
       const isArchiveView = route.query.archived === 'true';
