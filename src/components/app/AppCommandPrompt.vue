@@ -246,7 +246,7 @@ import { useTranslations } from '@/composable/useTranslations';
 import { useNoteStore } from '@/store/note';
 import { useFolderStore } from '@/store/folder';
 import { noteSearchText } from '@/utils/note/note-search-text.js';
-import { matchNoteIdsByQuery } from '@/utils/note/search-matches.js';
+import { runNoteQuery } from '@/utils/note/note-query.js';
 import commands from '@/utils/ui/commands.js';
 import { useUiState } from '@/composable/useUiState';
 import { useSidebar } from '@/composable/useSidebar';
@@ -353,7 +353,6 @@ const items = computed(() => {
     _noteCount: noteStore.notes.filter((n) => n.folderId === f.id).length,
   }));
 
-  const matchedNoteIds = matchNoteIdsByQuery(notes, state.query);
   let allItems = [...notes, ...folders];
 
   if (state.folderScope) {
@@ -369,26 +368,23 @@ const items = computed(() => {
   }
 
   if (state.titleOnly) {
-    return allItems.filter((i) => {
+    allItems = allItems.filter((i) => {
       const title = (i.title || i.name || '').toLowerCase();
       return title.includes(queryTerm.value);
     });
   }
 
-  if (matchedNoteIds === null) {
-    return allItems.filter((i) => {
-      const title = (i.title || i.name || '').toLowerCase();
-      const content = (i.content || '').toLowerCase();
-      return (
-        title.includes(queryTerm.value) || content.includes(queryTerm.value)
-      );
-    });
-  }
-  return allItems.filter((i) => {
-    if (i.type === 'note') return matchedNoteIds.has(i.id);
-    const title = (i.title || i.name || '').toLowerCase();
-    return title.includes(queryTerm.value);
-  });
+  const ranked = runNoteQuery(allItems, state.query, { limit: 30 }).map(
+    (r) => r.note,
+  );
+  // Folders are not in the note index; keep title matches beside ranked notes.
+  const folderHits = allItems.filter(
+    (i) =>
+      i.type === 'folder' &&
+      (i.title || '').toLowerCase().includes(queryTerm.value) &&
+      !ranked.some((r) => r.id === i.id),
+  );
+  return [...ranked, ...folderHits].slice(0, 30);
 });
 
 const folderOptions = computed(() => [

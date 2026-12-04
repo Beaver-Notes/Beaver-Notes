@@ -177,7 +177,7 @@ import { useDialog } from '@/lib/dialog';
 import { useUiState } from '@/composable/useUiState';
 import { sortArray } from '@/utils/helpers/index.js';
 import { memoizedSort } from '@/utils/helpers/memoized-sort.js';
-import { matchNoteIdsByQuery } from '@/utils/note/search-matches.js';
+import { runNoteQuery } from '@/utils/note/note-query.js';
 import { resolveMoveModalParams } from '@/utils/ui/move-modal-params.js';
 import { useNoteMove } from '@/composable/useNoteMove';
 import HomeNoteMasonry from '@/components/home/HomeNoteMasonry.vue';
@@ -234,7 +234,13 @@ export default {
       })
     );
 
-    const notes = computed(() => filterNotes(sortedNotes.value));
+    const notes = computed(() =>
+      filterNotes(
+        runNoteQuery(sortedNotes.value, state.query, {
+          limit: sortedNotes.value.length,
+        }).map((r) => r.note)
+      )
+    );
 
     const folders = computed(() => {
       const isArchiveView = route.query.archived === 'true';
@@ -284,64 +290,11 @@ export default {
 
     function filterNotes(notes) {
       const filteredNotes = { all: [], archived: [], bookmarked: [] };
-      const queryLower = state.query.trim().toLocaleLowerCase();
-      const isLabelQuery = queryLower.startsWith('#');
-      const labelQuery = isLabelQuery ? queryLower.slice(1) : queryLower;
-      const matchedIds =
-        queryLower !== ''
-          ? matchNoteIdsByQuery(notes, state.query)
-          : null;
 
-      for (let i = 0; i < notes.length; i++) {
-        const note = notes[i];
-        const { title, isArchived, isBookmarked, labels } = note;
+      for (const note of notes) {
+        const { isArchived, isBookmarked, labels } = note;
 
-        const labelFilter = state.activeLabel
-          ? labels.includes(state.activeLabel)
-          : true;
-
-        if (!labelFilter) continue;
-
-        if (queryLower !== '') {
-          let matchesQuery = false;
-
-          if (matchedIds === null) {
-            // Index unavailable: linear fallback.
-            if (isLabelQuery) {
-              for (let j = 0; j < labels.length; j++) {
-                if (labels[j].toLocaleLowerCase().includes(labelQuery)) {
-                  matchesQuery = true;
-                  break;
-                }
-              }
-            } else {
-              const normalizedTitle =
-                title && title.trim() !== ''
-                  ? title
-                  : translations.value.card?.untitledNote || '';
-
-              if (normalizedTitle.toLocaleLowerCase().includes(queryLower)) {
-                matchesQuery = true;
-              } else {
-                const searchText = note.searchText || '';
-                if (searchText.toLowerCase().includes(queryLower)) {
-                  matchesQuery = true;
-                } else {
-                  for (let j = 0; j < labels.length; j++) {
-                    if (labels[j].toLocaleLowerCase().includes(queryLower)) {
-                      matchesQuery = true;
-                      break;
-                    }
-                  }
-                }
-              }
-            }
-          } else if (matchedIds.has(note.id)) {
-            matchesQuery = true;
-          }
-
-          if (!matchesQuery) continue;
-        }
+        if (state.activeLabel && !labels?.includes(state.activeLabel)) continue;
 
         if (isArchived) {
           filteredNotes.archived.push(note);

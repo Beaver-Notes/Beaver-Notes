@@ -238,8 +238,7 @@ import HomeSearch from '@/components/home/HomeSearch.vue';
 import FolderTree from '@/components/home/FolderTree.vue';
 import Actions from '@/components/home/Actions.vue';
 import { useNotesBrowser } from '@/composable/useNotesBrowser';
-import { noteSearchText } from '@/utils/note/note-search-text.js';
-import { matchNoteIdsByQuery } from '@/utils/note/search-matches.js';
+import { runNoteQuery } from '@/utils/note/note-query.js';
 import { resolveMoveModalParams } from '@/utils/ui/move-modal-params.js';
 import { useNoteMove } from '@/composable/useNoteMove';
 import { useSelectionBar } from '@/composable/useSelectionBar';
@@ -285,7 +284,14 @@ export default {
       }),
     );
 
-    const notes = computed(() => filterNotes(sortedNotes.value));
+    const notes = computed(() =>
+      filterNotes(
+        runNoteQuery(sortedNotes.value, state.query, {
+          folderId: currentFolderId.value,
+          limit: sortedNotes.value.length,
+        }).map((r) => r.note),
+      ),
+    );
 
     const folders = computed(() => {
       const isArchiveView = route.query.archived === 'true';
@@ -313,62 +319,18 @@ export default {
         archived: [],
         bookmarked: [],
       };
-      const queryLower = state.query.toLocaleLowerCase();
-      const isLabelQuery = queryLower.startsWith('#');
-      const labelQuery = isLabelQuery ? queryLower.slice(1) : queryLower;
-      const matchedIds =
-        queryLower.trim() !== ''
-          ? matchNoteIdsByQuery(notes, state.query)
-          : null;
 
       notes.forEach((note) => {
-        let { title, isArchived, isBookmarked, labels, folderId } = note;
+        const { isArchived, isBookmarked, labels } = note;
 
-        if (folderId !== currentFolderId.value) {
-          return;
-        }
+        if (state.activeLabel && !labels?.includes(state.activeLabel)) return;
 
-        const normalizedTitle =
-          title && title.trim() !== ''
-            ? title
-            : translations.value.card?.untitledNote || '';
+        if (isArchived) return filteredNotes.archived.push(note);
 
-        labels = [...labels].sort((a, b) => a.localeCompare(b));
-
-        const labelFilter = state.activeLabel
-          ? labels.includes(state.activeLabel)
-          : true;
-
-        let isMatch = false;
-        if (queryLower.trim() !== '') {
-          if (matchedIds === null) {
-            // Index unavailable: linear fallback.
-            isMatch = isLabelQuery
-              ? labels.some((label) =>
-                  label.toLocaleLowerCase().includes(labelQuery),
-                )
-              : labels.some((label) =>
-                  label.toLocaleLowerCase().includes(queryLower),
-                ) ||
-                normalizedTitle.toLocaleLowerCase().includes(queryLower) ||
-                noteSearchText(note).toLowerCase().includes(queryLower);
-          } else {
-            isMatch = matchedIds.has(note.id);
-          }
+        if (isBookmarked) {
+          filteredNotes.bookmarked.push(note);
         } else {
-          isMatch = true;
-        }
-
-        if (isMatch && labelFilter) {
-          // Push the original note reference: copying it re-created every
-          // object per keystroke/sort, churning props into a full masonry relayout.
-          if (isArchived) return filteredNotes.archived.push(note);
-
-          if (isBookmarked) {
-            filteredNotes.bookmarked.push(note);
-          } else {
-            filteredNotes.all.push(note);
-          }
+          filteredNotes.all.push(note);
         }
       });
 
