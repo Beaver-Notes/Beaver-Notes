@@ -7,6 +7,7 @@
 )]
 mod bootstrap;
 mod commands;
+mod retrieval;
 #[cfg(feature = "webdriver-debug")]
 mod e2e_bridge;
 mod db;
