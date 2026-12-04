@@ -8,6 +8,7 @@ const SEARCH_OPTIONS = {
   searchOptions: {
     prefix: true,
     fuzzy: 0.2,
+    boost: { title: 8, labelsText: 4, searchText: 1 },
   },
 };
 
@@ -22,7 +23,7 @@ function noteToDocument(note) {
   };
 }
 
-function isSearchableNote(note) {
+export function isSearchableNote(note) {
   return !!note?.id && !note.isLocked && !isEncryptedContent(note.content);
 }
 
@@ -59,6 +60,17 @@ export function searchNotesIndex(query) {
   if (!query?.trim()) return [];
   const t = speed('search_notes_index');
   const result = searchIndex.search(query).map((result) => result.id).filter(Boolean);
+  t?.end();
+  return result;
+}
+
+export function searchNotesRanked(query) {
+  if (!query?.trim()) return [];
+  const t = speed('search_notes_ranked');
+  const result = searchIndex
+    .search(query)
+    .map(({ id, score }) => ({ id, score }))
+    .filter((hit) => hit.id);
   t?.end();
   return result;
 }

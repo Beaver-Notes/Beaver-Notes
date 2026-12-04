@@ -839,7 +839,13 @@ function searchStateOf(note: NoteData): string {
 }
 
 export function syncSearchIndex(note: NoteData): void {
-  if (!note?.id || note.isLocked || isEncryptedContent(note.content)) return;
+  if (!note?.id) return;
+  if (note.isLocked || isEncryptedContent(note.content)) {
+    // A note that became locked stays findable unless its index entry is dropped.
+    removeSearchEntry(note.id);
+    lastIndexState.delete(note.id);
+    return;
+  }
   lastIndexState.set(note.id, searchStateOf(note));
   upsertSearchEntry(note);
 }
