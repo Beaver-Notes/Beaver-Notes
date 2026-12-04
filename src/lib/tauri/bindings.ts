@@ -313,6 +313,10 @@ export const commands = {
 	linksJson: string,
 	signaturesJson: string,
 } | null, AppError>(__TAURI_INVOKE("index_load")),
+	searchQuery: (params: SearchQueryParams) => typedError<SearchResult[], AppError>(__TAURI_INVOKE("search_query", { params })),
+	retrievalUpsert: (doc: SearchDoc) => typedError<null, AppError>(__TAURI_INVOKE("retrieval_upsert", { doc })),
+	retrievalRemove: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("retrieval_remove", { id })),
+	retrievalRebuild: (docs: SearchDoc[]) => typedError<null, AppError>(__TAURI_INVOKE("retrieval_rebuild", { docs })),
 	workspaceList: () => typedError<WorkspaceInfo_Serialize[], AppError>(__TAURI_INVOKE("workspace_list")),
 	workspaceGetActive: () => typedError<WorkspaceInfo_Serialize, AppError>(__TAURI_INVOKE("workspace_get_active")),
 	/**  Create a new workspace and switch to it. */
@@ -523,6 +527,39 @@ export type SaveDialogOptions = {
 export type SaveDialogResult = {
 	canceled: boolean,
 	filePath: string | null,
+};
+
+/**
+ *  A note indexed for full-text search. `locked` marks notes whose content is
+ *  currently encrypted-at-rest and must be excluded from results.
+ */
+export type SearchDoc = {
+	id: string,
+	title: string,
+	body: string,
+	labels: string[],
+	folderId: string | null,
+	updatedAt: number,
+	locked: boolean,
+};
+
+/**  Parameters for a full-text search query. */
+export type SearchQueryParams = {
+	query: string,
+	label: string | null,
+	folderId: string | null,
+	limit: number,
+};
+
+/**  A single search result. */
+export type SearchResult = {
+	id: string,
+	title: string,
+	labels: string[],
+	folderId: string | null,
+	snippet: string,
+	score: number | null,
+	updatedAt: number,
 };
 
 /**  One entry of [`sync_register_shared_keys`]. */

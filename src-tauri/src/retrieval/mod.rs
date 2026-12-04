@@ -8,6 +8,7 @@ use crate::shared::AppState;
 
 pub(crate) use fts::FtsIndex;
 pub(crate) use model::{SearchDoc, SearchQueryParams, SearchResult};
+pub(crate) use snapshot::{load_snapshot, save_snapshot};
 
 /// In-memory search state: the live FTS index plus the doc and signature
 /// snapshots used to rebuild it. Cleared on lock so a locked vault can never
