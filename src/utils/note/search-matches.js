@@ -24,6 +24,7 @@ export function matchNoteIdsByQuery(notes, query, indexSearch = searchNotesIndex
     const labelQuery = queryLower.slice(1);
     const ids = new Set();
     for (const note of notes) {
+      if (!note?.id || note.isLocked) continue;
       if (Array.isArray(note.labels) && note.labels.some((l) =>
         String(l).toLocaleLowerCase().includes(labelQuery)
       )) {

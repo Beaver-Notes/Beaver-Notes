@@ -5,6 +5,7 @@ import {
   searchNotesRanked,
 } from '@/utils/note/search.js';
 import { runNoteQuery } from './note-query.js';
+import { matchNoteIdsByQuery } from './search-matches.js';
 
 function note(id, overrides = {}) {
   return {
@@ -72,6 +73,14 @@ describe('runNoteQuery', () => {
   it('applies folderId after matching', () => {
     buildSearchIndex(Object.fromEntries(notes.map((n) => [n.id, n])));
     expect(runNoteQuery(notes, 'cat', { folderId: 'f1' }).map((r) => r.note.id)).toEqual(['3']);
+  });
+
+  it('excludes locked notes from legacy # label matches', () => {
+    const labeled = [
+      note('ok', { labels: ['work'] }),
+      note('locked', { labels: ['work'], isLocked: true }),
+    ];
+    expect([...matchNoteIdsByQuery(labeled, '#work')]).toEqual(['ok']);
   });
 
   it('never returns locked or encrypted notes', () => {
