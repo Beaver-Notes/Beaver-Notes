@@ -35,10 +35,22 @@ impl FtsIndex {
         Ok(Self { conn })
     }
 
-    /// Replace a doc's index entries (delete any existing row under `note_id`,
-    /// then insert into both FTS tables).
+    /// Replace a doc's index entries. Locked notes are never indexed: any
+    /// previous row is removed and nothing is inserted.
     pub(crate) fn upsert(&mut self, doc: &SearchDoc) -> rusqlite::Result<()> {
         let tx = self.conn.transaction()?;
+        if doc.locked {
+            tx.execute(
+                "DELETE FROM docs_fts WHERE rowid IN (SELECT rowid FROM doc_ids WHERE note_id = ?1)",
+                params![doc.id],
+            )?;
+            tx.execute(
+                "DELETE FROM docs_tri WHERE rowid IN (SELECT rowid FROM doc_ids WHERE note_id = ?1)",
+                params![doc.id],
+            )?;
+            tx.execute("DELETE FROM doc_ids WHERE note_id = ?1", params![doc.id])?;
+            return tx.commit();
+        }
         // Remove any previous row for this note id first.
         tx.execute(
             "DELETE FROM docs_fts WHERE rowid IN (SELECT rowid FROM doc_ids WHERE note_id = ?1)",
@@ -297,12 +309,6 @@ impl FtsIndex {
         Ok(results)
     }
 
-    fn note_id_for_rowid(&self, rowid: i64) -> rusqlite::Result<String> {
-        self.conn
-            .query_row("SELECT note_id FROM doc_ids WHERE rowid = ?1", params![rowid], |r| {
-                r.get(0)
-            })
-    }
 }
 
 /// Escape FTS5 special chars in a token by wrapping in quotes (caller does
@@ -325,13 +331,10 @@ fn make_snippet(body: &str, query: &str) -> String {
     cap_snippet((&body[start..end]).to_string())
 }
 
-/// Enforce the 500-char snippet cap inside `query`.
+/// Enforce the 500-char snippet cap inside `query` (chars, not bytes; no
+/// panic on multi-byte characters at the boundary).
 fn cap_snippet(s: String) -> String {
-    if s.len() <= 500 {
-        s
-    } else {
-        s[..500].to_string()
-    }
+    s.chars().take(500).collect()
 }
 
 impl Default for FtsIndex {
@@ -506,5 +509,45 @@ mod tests {
             )
             .unwrap();
         assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn upsert_locked_over_indexed_removes_from_index() {
+        let mut idx = FtsIndex::new().unwrap();
+        let no_locked = HashSet::new();
+        idx.upsert(&doc("d", "Secret note", "classified body text", false)).unwrap();
+        let found = idx
+            .query(
+                &SearchQueryParams {
+                    query: "classified".into(),
+                    label: None,
+                    folder_id: None,
+                    limit: 10,
+                },
+                &no_locked,
+            )
+            .unwrap();
+        assert_eq!(
+            found.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["d"]
+        );
+        // Re-upsert the same note id as locked: previous row removed, nothing inserted.
+        idx.upsert(&doc("d", "Secret note", "classified body text", true)).unwrap();
+        // Not findable even with the locked filter disabled -> actually removed from the index.
+        let gone = idx
+            .query(
+                &SearchQueryParams {
+                    query: "classified".into(),
+                    label: None,
+                    folder_id: None,
+                    limit: 10,
+                },
+                &no_locked,
+            )
+            .unwrap();
+        assert!(
+            gone.is_empty(),
+            "a locked upsert must remove the doc from the index, not just filter it at query time"
+        );
     }
 }
