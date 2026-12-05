@@ -312,6 +312,7 @@ pub fn run() {
             commands::retrieval::retrieval_upsert,
             commands::retrieval::retrieval_remove,
             commands::retrieval::retrieval_rebuild,
+            commands::retrieval::mcp_dispatch,
             commands::share::fetch_page_html,
             commands::share::get_pending_shares,
             commands::share::clear_pending_shares,

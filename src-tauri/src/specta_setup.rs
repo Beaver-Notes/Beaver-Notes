@@ -220,6 +220,7 @@ pub fn generate_bindings() {
                 specta::_fn_datatype!(crate::commands::retrieval::retrieval_rebuild)(
                     &mut types,
                 ),
+                specta::_fn_datatype!(crate::commands::retrieval::mcp_dispatch)(&mut types),
                 specta::_fn_datatype!(crate::commands::workspace::workspace_list)(&mut types),
                 specta::_fn_datatype!(crate::commands::workspace::workspace_get_active)(&mut types),
                 specta::_fn_datatype!(crate::commands::workspace::workspace_create)(&mut types),

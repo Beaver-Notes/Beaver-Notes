@@ -317,6 +317,7 @@ export const commands = {
 	retrievalUpsert: (doc: SearchDoc) => typedError<null, AppError>(__TAURI_INVOKE("retrieval_upsert", { doc })),
 	retrievalRemove: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("retrieval_remove", { id })),
 	retrievalRebuild: (docs: SearchDoc[]) => typedError<null, AppError>(__TAURI_INVOKE("retrieval_rebuild", { docs })),
+	mcpDispatch: (method: string, params: RawJson) => typedError<JsonRpcResponse_Serialize, AppError>(__TAURI_INVOKE("mcp_dispatch", { method, params })),
 	workspaceList: () => typedError<WorkspaceInfo_Serialize[], AppError>(__TAURI_INVOKE("workspace_list")),
 	workspaceGetActive: () => typedError<WorkspaceInfo_Serialize, AppError>(__TAURI_INVOKE("workspace_get_active")),
 	/**  Create a new workspace and switch to it. */
@@ -442,6 +443,31 @@ export type IndexSnapshot = {
 };
 
 export type InstallationSource = "standalone" | "scoop" | "brew" | "linux" | "appStore";
+
+/**  JSON-RPC 2.0 error envelope. */
+export type JsonRpcError = {
+	code: number,
+	message: string,
+};
+
+/**  JSON-RPC 2.0 response envelope. Exactly one of `result`/`error` is set. */
+export type JsonRpcResponse = JsonRpcResponse_Serialize | JsonRpcResponse_Deserialize;
+
+/**  JSON-RPC 2.0 response envelope. Exactly one of `result`/`error` is set. */
+export type JsonRpcResponse_Deserialize = {
+	jsonrpc: string,
+	id: RawJson,
+	result: RawJson | null,
+	error: JsonRpcError | null,
+};
+
+/**  JSON-RPC 2.0 response envelope. Exactly one of `result`/`error` is set. */
+export type JsonRpcResponse_Serialize = {
+	jsonrpc: string,
+	id: RawJson,
+	result?: RawJson | null,
+	error?: JsonRpcError | null,
+};
 
 export type LegacyMigrationResult = {
 	legacyDir: string | null,
