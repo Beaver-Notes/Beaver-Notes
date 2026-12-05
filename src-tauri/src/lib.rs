@@ -7,6 +7,7 @@
 )]
 mod bootstrap;
 mod commands;
+mod retrieval;
 #[cfg(feature = "webdriver-debug")]
 mod e2e_bridge;
 mod db;
@@ -307,7 +308,11 @@ pub fn run() {
             sync::scheduler::sync_cloud_note,
             commands::index::index_save,
             commands::index::index_load,
-            commands::search::search_extract_index_data,
+            commands::retrieval::search_query,
+            commands::retrieval::retrieval_upsert,
+            commands::retrieval::retrieval_remove,
+            commands::retrieval::retrieval_rebuild,
+            commands::retrieval::mcp_dispatch,
             commands::share::fetch_page_html,
             commands::share::get_pending_shares,
             commands::share::clear_pending_shares,

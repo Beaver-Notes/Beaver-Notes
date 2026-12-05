@@ -61,6 +61,13 @@ export const commands = {
 	backupImport: (dir: string, vaultKey: string | null) => typedError<null, AppError>(__TAURI_INVOKE("backup_import", { dir, vaultKey })),
 	openFileExternal: (src: string) => typedError<string, AppError>(__TAURI_INVOKE("open_file_external", { src })),
 	fsCopy: (path: string, dest: string) => typedError<null, AppError>(__TAURI_INVOKE("fs_copy", { path, dest })),
+	/**
+	 *  Import a .bea note natively: parse the JSON on the Rust side and stream
+	 *  each base64 asset straight to disk. The renderer never sees the base64
+	 *  payloads, so a large note no longer buffers/OOMs the webview and the old
+	 *  64 MB per-asset cap no longer applies.
+	 */
+	importBea: (path: string) => typedError<RawJson, AppError>(__TAURI_INVOKE("import_bea", { path })),
 	fsOutputJson: (path: string, data: RawJson) => typedError<null, AppError>(__TAURI_INVOKE("fs_output_json", { path, data })),
 	fsReadJson: (path: string) => typedError<RawJson, AppError>(__TAURI_INVOKE("fs_read_json", { path })),
 	fsEnsureDir: (path: string) => typedError<null, AppError>(__TAURI_INVOKE("fs_ensure_dir", { path })),
@@ -306,11 +313,11 @@ export const commands = {
 	linksJson: string,
 	signaturesJson: string,
 } | null, AppError>(__TAURI_INVOKE("index_load")),
-	/**
-	 *  Extract search-index data from all notes in the data store, off-main-thread
-	 *  via `spawn_blocking`; entries are MiniSearch-ready on the JS side.
-	 */
-	searchExtractIndexData: () => typedError<SearchEntry[], AppError>(__TAURI_INVOKE("search_extract_index_data")),
+	searchQuery: (params: SearchQueryParams) => typedError<SearchResult[], AppError>(__TAURI_INVOKE("search_query", { params })),
+	retrievalUpsert: (doc: SearchDoc) => typedError<null, AppError>(__TAURI_INVOKE("retrieval_upsert", { doc })),
+	retrievalRemove: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("retrieval_remove", { id })),
+	retrievalRebuild: (docs: SearchDoc[]) => typedError<null, AppError>(__TAURI_INVOKE("retrieval_rebuild", { docs })),
+	mcpDispatch: (method: string, params: RawJson) => typedError<JsonRpcResponse_Serialize, AppError>(__TAURI_INVOKE("mcp_dispatch", { method, params })),
 	workspaceList: () => typedError<WorkspaceInfo_Serialize[], AppError>(__TAURI_INVOKE("workspace_list")),
 	workspaceGetActive: () => typedError<WorkspaceInfo_Serialize, AppError>(__TAURI_INVOKE("workspace_get_active")),
 	/**  Create a new workspace and switch to it. */
@@ -437,6 +444,31 @@ export type IndexSnapshot = {
 
 export type InstallationSource = "standalone" | "scoop" | "brew" | "linux" | "appStore";
 
+/**  JSON-RPC 2.0 error envelope. */
+export type JsonRpcError = {
+	code: number,
+	message: string,
+};
+
+/**  JSON-RPC 2.0 response envelope. Exactly one of `result`/`error` is set. */
+export type JsonRpcResponse = JsonRpcResponse_Serialize | JsonRpcResponse_Deserialize;
+
+/**  JSON-RPC 2.0 response envelope. Exactly one of `result`/`error` is set. */
+export type JsonRpcResponse_Deserialize = {
+	jsonrpc: string,
+	id: RawJson,
+	result: RawJson | null,
+	error: JsonRpcError | null,
+};
+
+/**  JSON-RPC 2.0 response envelope. Exactly one of `result`/`error` is set. */
+export type JsonRpcResponse_Serialize = {
+	jsonrpc: string,
+	id: RawJson,
+	result?: RawJson | null,
+	error?: JsonRpcError | null,
+};
+
 export type LegacyMigrationResult = {
 	legacyDir: string | null,
 	appDir: string | null,
@@ -523,11 +555,37 @@ export type SaveDialogResult = {
 	filePath: string | null,
 };
 
-export type SearchEntry = {
+/**
+ *  A note indexed for full-text search. `locked` marks notes whose content is
+ *  currently encrypted-at-rest and must be excluded from results.
+ */
+export type SearchDoc = {
 	id: string,
 	title: string,
-	searchText: string,
-	labelsText: string,
+	body: string,
+	labels: string[],
+	folderId: string | null,
+	updatedAt: number,
+	locked: boolean,
+};
+
+/**  Parameters for a full-text search query. */
+export type SearchQueryParams = {
+	query: string,
+	label: string | null,
+	folderId: string | null,
+	limit: number,
+};
+
+/**  A single search result. */
+export type SearchResult = {
+	id: string,
+	title: string,
+	labels: string[],
+	folderId: string | null,
+	snippet: string,
+	score: number | null,
+	updatedAt: number,
 };
 
 /**  One entry of [`sync_register_shared_keys`]. */

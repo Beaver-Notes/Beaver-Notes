@@ -2,9 +2,7 @@
 
 export async function buildImportedSearchIndex(notesOverride) {
   const { useNoteStore } = await import('@/store/note');
-  const { buildSearchIndex, getSearchIndexJSON } = await import(
-    '@/utils/note/search.js'
-  );
+  const { noteToSearchDoc } = await import('@/utils/note/search.js');
   const {
     rebuildLinkIndexFromAll,
     getLinkIndexJSON,
@@ -18,18 +16,19 @@ export async function buildImportedSearchIndex(notesOverride) {
     Object.fromEntries(
       Object.entries(useNoteStore().data).filter(([id, n]) => n?.id === id)
     );
-  buildSearchIndex(notes);
+  const docs = [];
+  for (const n of Object.values(notes)) {
+    if (!n?.id || n.isLocked) continue;
+    docs.push(noteToSearchDoc(n));
+  }
+  await commands.retrievalRebuild(docs);
   rebuildLinkIndexFromAll(notes);
 
   const signatures = {};
   for (const n of Object.values(notes)) {
     if (n?.id) signatures[n.id] = n.updatedAt;
   }
-  await commands.indexSave(
-    getSearchIndexJSON(),
-    getLinkIndexJSON(),
-    JSON.stringify(signatures)
-  );
+  await commands.indexSave('', getLinkIndexJSON(), JSON.stringify(signatures));
 }
 
 export async function secureImportedAssets() {

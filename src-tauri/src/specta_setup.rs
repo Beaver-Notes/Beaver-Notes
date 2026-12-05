@@ -210,9 +210,17 @@ pub fn generate_bindings() {
                 specta::_fn_datatype!(crate::sync::scheduler::sync_cloud_note)(&mut types),
                 specta::_fn_datatype!(crate::commands::index::index_save)(&mut types),
                 specta::_fn_datatype!(crate::commands::index::index_load)(&mut types),
-                specta::_fn_datatype!(crate::commands::search::search_extract_index_data)(
+                specta::_fn_datatype!(crate::commands::retrieval::search_query)(&mut types),
+                specta::_fn_datatype!(crate::commands::retrieval::retrieval_upsert)(
                     &mut types,
                 ),
+                specta::_fn_datatype!(crate::commands::retrieval::retrieval_remove)(
+                    &mut types,
+                ),
+                specta::_fn_datatype!(crate::commands::retrieval::retrieval_rebuild)(
+                    &mut types,
+                ),
+                specta::_fn_datatype!(crate::commands::retrieval::mcp_dispatch)(&mut types),
                 specta::_fn_datatype!(crate::commands::workspace::workspace_list)(&mut types),
                 specta::_fn_datatype!(crate::commands::workspace::workspace_get_active)(&mut types),
                 specta::_fn_datatype!(crate::commands::workspace::workspace_create)(&mut types),

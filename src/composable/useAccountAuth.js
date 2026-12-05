@@ -157,12 +157,8 @@ async function teardownLocalAccountState() {
   }
 
   // Drop the previous account's search index so search can't surface it.
-  try {
-    const { clearSearchIndex } = await import('@/utils/note/search.js');
-    clearSearchIndex();
-  } catch (err) {
-    console.warn('[auth] search index teardown failed:', err);
-  }
+  // The Rust in-memory index is cleared on lock/sign-out; nothing JS-side to
+  // teardown now that MiniSearch is removed.
 }
 
 // The index record names a workspace only for accounts that belong to an org;
