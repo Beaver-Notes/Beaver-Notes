@@ -222,7 +222,7 @@
 </template>
 
 <script>
-import { computed, reactive, ref, watch, onMounted, onUnmounted } from 'vue';
+import { computed, reactive, ref, watch, onMounted, onUnmounted, toRef } from 'vue';
 import emitter from 'tiny-emitter/instance';
 import { useTranslations } from '@/composable/useTranslations';
 import { useRoute, useRouter } from 'vue-router';
@@ -238,7 +238,7 @@ import HomeSearch from '@/components/home/HomeSearch.vue';
 import FolderTree from '@/components/home/FolderTree.vue';
 import Actions from '@/components/home/Actions.vue';
 import { useNotesBrowser } from '@/composable/useNotesBrowser';
-import { runNoteQuery } from '@/utils/note/note-query.js';
+import { useSearchResults } from '@/composable/useSearchResults.js';
 import { resolveMoveModalParams } from '@/utils/ui/move-modal-params.js';
 import { useNoteMove } from '@/composable/useNoteMove';
 import { useSelectionBar } from '@/composable/useSelectionBar';
@@ -276,19 +276,17 @@ export default {
     });
     const currentFolderId = computed(() => route.params.id);
 
-    const sortedNotes = computed(() =>
-      memoizedSort({
-        data: noteStore.notes,
-        order: state.sortOrder,
-        key: state.sortBy,
-      }),
+    const { results: searchResults } = useSearchResults(
+      toRef(state, 'query'),
+      computed(() => ({
+        label: state.activeLabel,
+        folderId: currentFolderId.value,
+        limit: 50,
+      })),
     );
 
     const notes = computed(() => {
-      const ranked = runNoteQuery(sortedNotes.value, state.query, {
-        folderId: currentFolderId.value,
-        limit: sortedNotes.value.length,
-      }).map((r) => r.note);
+      const ranked = searchResults.value.map((r) => r.note);
       // Empty and label-only queries have no score signal; keep the sort.
       const q = state.query.trim();
       const ordered =

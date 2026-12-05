@@ -240,13 +240,14 @@ import {
   nextTick,
   onMounted,
   onUnmounted,
+  toRef,
 } from 'vue';
 import { useRouter } from 'vue-router';
 import { useTranslations } from '@/composable/useTranslations';
 import { useNoteStore } from '@/store/note';
 import { useFolderStore } from '@/store/folder';
 import { noteSearchText } from '@/utils/note/note-search-text.js';
-import { runNoteQuery } from '@/utils/note/note-query.js';
+import { useSearchResults } from '@/composable/useSearchResults.js';
 import commands from '@/utils/ui/commands.js';
 import { useUiState } from '@/composable/useUiState';
 import { useSidebar } from '@/composable/useSidebar';
@@ -302,6 +303,15 @@ const state = shallowReactive({
   folderScope: '',
 });
 
+const { results: searchResults } = useSearchResults(
+  toRef(state, 'query'),
+  computed(() => ({
+    label: undefined,
+    folderId: state.folderScope || undefined,
+    limit: 30,
+  })),
+);
+
 const prefersReducedMotion = () =>
   window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -338,7 +348,18 @@ const items = computed(() => {
     );
   }
 
-  const notes = noteStore.notes.map((n) => ({ ...n, type: 'note' }));
+  let rankedNotes = searchResults.value.map((r) => r.note);
+
+  if (state.foldersOnly) {
+    rankedNotes = [];
+  }
+
+  if (state.titleOnly) {
+    const term = queryTerm.value;
+    rankedNotes = rankedNotes.filter((n) =>
+      (n.title || '').toLowerCase().includes(term),
+    );
+  }
 
   const folders = (folderStore.folders || []).map((f) => ({
     ...f,
@@ -347,38 +368,14 @@ const items = computed(() => {
     _noteCount: noteStore.notes.filter((n) => n.folderId === f.id).length,
   }));
 
-  let allItems = [...notes, ...folders];
-
-  if (state.folderScope) {
-    allItems = allItems.filter((i) => {
-      if (i.type === 'note') return (i.folderId ?? '') === state.folderScope;
-      if (i.type === 'folder') return i.id === state.folderScope;
-      return true;
-    });
-  }
-
-  if (state.foldersOnly) {
-    allItems = allItems.filter((i) => i.type === 'folder');
-  }
-
-  if (state.titleOnly) {
-    allItems = allItems.filter((i) => {
-      const title = (i.title || i.name || '').toLowerCase();
-      return title.includes(queryTerm.value);
-    });
-  }
-
-  const ranked = runNoteQuery(allItems, state.query, { limit: 30 }).map(
-    (r) => r.note,
-  );
   // Folders are not in the note index; keep title matches beside ranked notes.
-  const folderHits = allItems.filter(
-    (i) =>
-      i.type === 'folder' &&
-      (i.title || '').toLowerCase().includes(queryTerm.value) &&
-      !ranked.some((r) => r.id === i.id),
+  const folderHits = folders.filter(
+    (f) =>
+      (!state.folderScope || f.id === state.folderScope) &&
+      (f.title || '').toLowerCase().includes(queryTerm.value) &&
+      !rankedNotes.some((r) => r.id === f.id),
   );
-  return [...ranked, ...folderHits].slice(0, 30).map((item) => {
+  return [...rankedNotes, ...folderHits].slice(0, 30).map((item) => {
     if (item.type !== 'note') return item;
     return {
       ...item,

@@ -550,4 +550,119 @@ mod tests {
             "a locked upsert must remove the doc from the index, not just filter it at query time"
         );
     }
+
+    /// Benchmark: 5k docs, 100 queries via FtsIndex; prints p50/p95 query time
+    /// and index build time. Ignored by default so it does not affect the
+    /// 334-test baseline; run with `cargo test --lib -- --ignored bench_fts`.
+    #[test]
+    #[ignore]
+    fn bench_fts() {
+        use std::time::Instant;
+
+        const WORDS: &[&str] = &[
+            "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta",
+            "iota", "kappa", "lambda", "mu", "nu", "xi", "omicron", "pi", "rho",
+            "sigma", "tau", "upsilon", "phi", "chi", "psi", "omega", "apple",
+            "banana", "cherry", "date", "elderberry", "fig", "grape", "honeydew",
+            "kiwi", "lemon", "mango", "nectarine", "orange", "papaya", "quince",
+            "raspberry", "strawberry", "tangerine", "ugli", "vanilla",
+            "watermelon", "xigua", "yam", "zucchini",
+        ];
+        const LABELS: &[&str] = &[
+            "work", "personal", "todo", "idea", "meeting", "research", "draft",
+            "urgent", "archive", "reference",
+        ];
+
+        let mut seed: u32 = 0xC0FFEE;
+        fn next(seed: &mut u32) -> u32 {
+            *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *seed
+        }
+        fn pick<'a>(arr: &'a [&str], seed: &mut u32) -> &'a str {
+            arr[next(seed) as usize % arr.len()]
+        }
+
+        const NOTE_COUNT: usize = 5000;
+        let mut docs: Vec<SearchDoc> = Vec::with_capacity(NOTE_COUNT);
+        let mut vocab = std::collections::HashSet::new();
+        for i in 0..NOTE_COUNT {
+            let nwords = (next(&mut seed) % 6) + 3;
+            let title: String = (0..nwords).map(|_| pick(WORDS, &mut seed)).collect::<Vec<_>>().join(" ");
+            let nbody = (next(&mut seed) % 40) + 10;
+            let mut body_words = Vec::new();
+            for _ in 0..nbody {
+                let w = pick(WORDS, &mut seed);
+                body_words.push(w);
+                vocab.insert(w.to_string());
+            }
+            let body = body_words.join(" ");
+            let labels: Vec<String> = (0..(next(&mut seed) % 4))
+                .map(|_| pick(LABELS, &mut seed).to_string())
+                .collect();
+            docs.push(SearchDoc {
+                id: format!("note-{}", i),
+                title,
+                body,
+                labels,
+                folder_id: None,
+                updated_at: 1_700_000_000_000i64 + (next(&mut seed) % 1_000_000_000) as i64,
+                locked: false,
+            });
+        }
+        let word_list: Vec<&str> = vocab.iter().map(|s| s.as_str()).collect();
+
+        let mut queries = Vec::with_capacity(100);
+        for _ in 0..25 {
+            queries.push(pick(&word_list, &mut seed).chars().take(3).collect::<String>());
+        }
+        for _ in 0..25 {
+            let w = pick(&word_list, &mut seed);
+            if w.len() >= 4 {
+                queries.push(w.chars().skip(1).take(w.len() - 2).collect::<String>());
+            } else {
+                queries.push(w.to_string());
+            }
+        }
+        for _ in 0..25 {
+            queries.push(format!("#{}", pick(LABELS, &mut seed)));
+        }
+        for _ in 0..25 {
+            queries.push(String::new());
+        }
+
+        let mut idx = FtsIndex::new().unwrap();
+        let build_start = Instant::now();
+        for doc in &docs {
+            idx.upsert(doc).unwrap();
+        }
+        let build_ms = build_start.elapsed().as_secs_f64() * 1000.0;
+
+        let locked = std::collections::HashSet::new();
+        let mut times = Vec::with_capacity(queries.len());
+        for q in &queries {
+            let start = Instant::now();
+            let _ = idx.query(
+                &SearchQueryParams {
+                    query: q.clone(),
+                    label: None,
+                    folder_id: None,
+                    limit: 50,
+                },
+                &locked,
+            );
+            times.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let pct = |sorted: &[f64], p: f64| {
+            let n = sorted.len();
+            let rank = ((p / 100.0) * n as f64).ceil() as usize;
+            sorted[rank.clamp(1, n) - 1]
+        };
+        println!("notes: {}", NOTE_COUNT);
+        println!("queries: {}", queries.len());
+        println!("indexBuildMs: {:.3}", build_ms);
+        println!("queryMs p50: {:.3}", pct(&times, 50.0));
+        println!("queryMs p95: {:.3}", pct(&times, 95.0));
+        println!("queryMs min: {:.3} max: {:.3}", times[0], times[times.len() - 1]);
+    }
 }

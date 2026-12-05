@@ -138,7 +138,6 @@
     "markdown-it": "^15",
     "marked": "^18",
     "mime": "^4.1.0",
-    "minisearch": "^7.2.0",
     "mlkem": "^2.7.0",
     "mousetrap": "^1.6.5",
     "nanoid": "^6",

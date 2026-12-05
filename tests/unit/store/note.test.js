@@ -1,14 +1,29 @@
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 import { setActivePinia, createPinia } from 'pinia';
 
-vi.mock('@/utils/note/search.js', () => ({
-  upsertSearchEntry: vi.fn(),
-  removeSearchEntry: vi.fn(),
-  searchNotesIndex: vi.fn(() => Promise.resolve({ ids: [] })),
-  buildSearchIndex: vi.fn(),
-  getSearchIndexJSON: vi.fn(() => Promise.resolve('{}')),
-  loadSearchIndex: vi.fn(() => Promise.resolve([])),
+vi.mock('@/lib/tauri/bindings', () => ({
+  commands: {
+    retrievalUpsert: vi.fn(async () => ({ status: 'ok', data: null })),
+    retrievalRemove: vi.fn(async () => ({ status: 'ok', data: null })),
+    retrievalRebuild: vi.fn(async () => ({ status: 'ok', data: null })),
+    searchQuery: vi.fn(async () => ({ status: 'ok', data: [] })),
+    indexSave: vi.fn(async () => ({ status: 'ok', data: null })),
+    indexLoad: vi.fn(async () => ({ status: 'ok', data: null })),
+  },
 }));
+
+vi.mock('@/utils/note/search.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    upsertSearchEntry: vi.fn(),
+    removeSearchEntry: vi.fn(),
+    searchNotesIndex: vi.fn(() => Promise.resolve({ ids: [] })),
+    buildSearchIndex: vi.fn(),
+    getSearchIndexJSON: vi.fn(() => Promise.resolve('{}')),
+    loadSearchIndex: vi.fn(() => Promise.resolve([])),
+  };
+});
 
 vi.mock('@/utils/platform/spotlightSync.js', () => ({
   indexNoteForSpotlight: vi.fn(),
@@ -18,7 +33,7 @@ vi.mock('@/utils/platform/spotlightSync.js', () => ({
 
 import { useNoteStore } from '@/store/note';
 import { saveNote } from '@/store/note/index';
-import { upsertSearchEntry } from '@/utils/note/search.js';
+import { commands } from '@/lib/tauri/bindings';
 import { indexNoteForSpotlight } from '@/utils/platform/spotlightSync.js';
 
 describe('note store', () => {
@@ -27,7 +42,7 @@ describe('note store', () => {
   });
 
   beforeEach(() => {
-    vi.mocked(upsertSearchEntry).mockClear();
+    vi.mocked(commands.retrievalUpsert).mockClear();
     vi.mocked(indexNoteForSpotlight).mockClear();
   });
 
@@ -45,7 +60,7 @@ describe('note store', () => {
       isLocked: false,
       content: 'x',
     });
-    expect(upsertSearchEntry).toHaveBeenCalled();
+    expect(commands.retrievalUpsert).toHaveBeenCalled();
     expect(indexNoteForSpotlight).toHaveBeenCalled();
   });
 
@@ -58,6 +73,6 @@ describe('note store', () => {
       isLocked: true,
       content: 'x',
     });
-    expect(upsertSearchEntry).not.toHaveBeenCalled();
+    expect(commands.retrievalUpsert).not.toHaveBeenCalled();
   });
 });

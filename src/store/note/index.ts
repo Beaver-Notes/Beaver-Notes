@@ -15,13 +15,7 @@ import {
   indexNoteForSpotlight,
   reindexAllNotes,
 } from '@/utils/platform/spotlightSync.js';
-import {
-  buildSearchIndex,
-  removeSearchEntry,
-  upsertSearchEntry,
-  getSearchIndexJSON,
-  loadSearchIndex,
-} from '@/utils/note/search.js';
+import { noteToSearchDoc } from '@/utils/note/search.js';
 import {
   rebuildLinkIndexForNote,
   removeNoteFromLinkIndex,
@@ -296,7 +290,6 @@ export async function retrieve(this: NoteStoreThis): Promise<Record<string, Note
       const snapshotResult = await commands.indexLoad();
       if (snapshotResult.status === 'ok' && snapshotResult.data) {
         const snapshot = snapshotResult.data;
-        loadSearchIndex(snapshot.searchJson);
         loadLinkIndex(snapshot.linksJson);
         const signatures = JSON.parse(snapshot.signaturesJson || '{}');
 
@@ -305,7 +298,7 @@ export async function retrieve(this: NoteStoreThis): Promise<Record<string, Note
           if (!note?.id) continue;
           if (note.isLocked || isEncryptedContent(note.content)) {
             // A persisted snapshot can still hold a note that was locked later.
-            removeSearchEntry(note.id);
+            void commands.retrievalRemove(note.id);
             lastIndexState.delete(note.id);
             indexChanged = true;
             continue;
@@ -316,7 +309,7 @@ export async function retrieve(this: NoteStoreThis): Promise<Record<string, Note
             // only in their Yjs doc would otherwise overwrite their complete
             // persisted index entry with empty/truncated text.
             if (note.content || note.searchText) {
-              upsertSearchEntry(note);
+              void commands.retrievalUpsert(noteToSearchDoc(note));
               rebuildLinkIndexForNote(note.id, note.content);
             }
             signatures[note.id] = note.updatedAt;
@@ -327,16 +320,17 @@ export async function retrieve(this: NoteStoreThis): Promise<Record<string, Note
         for (const id of Object.keys(signatures)) {
           if (!this.data[id]) {
             lastIndexState.delete(id);
-            removeSearchEntry(id);
+            void commands.retrievalRemove(id);
             removeNoteFromLinkIndex(id);
             delete signatures[id];
             indexChanged = true;
           }
         }
-        // Persist updated indexes only when something actually changed
+        // Persist updated links + signatures only when something changed.
+        // The search snapshot is owned by Rust (_fts:snapshot) via retrievalRebuild/upsert.
         if (indexChanged) {
           await commands.indexSave(
-            getSearchIndexJSON(),
+            '',
             getLinkIndexJSON(),
             JSON.stringify(signatures)
           );
@@ -356,8 +350,8 @@ export async function retrieve(this: NoteStoreThis): Promise<Record<string, Note
     // Skip Spotlight reindex when nothing changed
     if (coldStart) {
       // No persisted index snapshot (first launch / rebuilt storage): pull
-      // full text out of the per-note Yjs docs in one batch, build the index,
-      // and persist it so subsequent launches load instantly.
+      // full text out of the per-note Yjs docs in one batch, build SearchDocs,
+      // and populate the Rust index so subsequent launches load instantly.
       try {
         const { ensureSearchTextFromSnapshots } = await import(
           '@/lib/yjs/meta-store.js'
@@ -366,15 +360,25 @@ export async function retrieve(this: NoteStoreThis): Promise<Record<string, Note
       } catch (err) {
         console.error('Search-text backfill failed:', err);
       }
-      buildSearchIndex(this.data);
+      const docs = [];
+      for (const note of Object.values(this.data)) {
+        if (!note?.id) continue;
+        if (note.isLocked || isEncryptedContent(note.content)) continue;
+        docs.push(noteToSearchDoc(note));
+      }
       rebuildLinkIndexFromAll(this.data);
+      try {
+        await commands.retrievalRebuild(docs);
+      } catch (err) {
+        console.error('Rebuilding search index failed:', err);
+      }
       try {
         const signatures: Record<string, number> = {};
         for (const note of Object.values(this.data)) {
           if (note?.id) signatures[note.id] = note.updatedAt || Date.now();
         }
         await commands.indexSave(
-          getSearchIndexJSON(),
+          '',
           getLinkIndexJSON(),
           JSON.stringify(signatures)
         );
@@ -470,22 +474,23 @@ export async function addMany(this: NoteStoreThis, notes: NoteData[]): Promise<v
     clearPendingNoteMeta(note.id);
   }
 
-  buildSearchIndex(this.data);
+  // Index the new notes in Rust incrementally; locked/encrypted notes are excluded.
+  for (const note of notes) {
+    if (!note?.id || note.isLocked || isEncryptedContent(note.content)) continue;
+    void commands.retrievalUpsert(noteToSearchDoc(note));
+  }
   rebuildLinkIndexFromAll(this.data);
   reindexAllNotes(this.data).catch((err) =>
     console.warn('[spotlight] reindex failed:', err?.message || err)
   );
 
-  // Persist indexes for next startup
+  // Persist links + signatures for next startup. The search snapshot is owned
+  // by Rust (_fts:snapshot) via retrievalRebuild/upsert.
   const signatures: Record<string, number> = {};
   for (const note of Object.values(this.data)) {
     if (note?.id) signatures[note.id] = note.updatedAt;
   }
-  await commands.indexSave(
-    getSearchIndexJSON(),
-    getLinkIndexJSON(),
-    JSON.stringify(signatures)
-  );
+  await commands.indexSave('', getLinkIndexJSON(), JSON.stringify(signatures));
 }
 
 export async function update(this: NoteStoreThis, id: string, data: Record<string, any> = {}): Promise<NoteData> {
@@ -641,7 +646,7 @@ export async function deleteNote(this: NoteStoreThis, id: string): Promise<strin
     }
 
     lastIndexState.delete(id);
-    removeSearchEntry(id);
+    void commands.retrievalRemove(id);
 
     deleteNoteFromSpotlight(id);
 
@@ -814,16 +819,16 @@ function searchStateOf(note: NoteData): string {
   return `${note.title || ''}\0${note.searchText || ''}\0${(note.labels || []).join('\u0001')}`;
 }
 
-export function syncSearchIndex(note: NoteData): void {
+export async function syncSearchIndex(note: NoteData): Promise<void> {
   if (!note?.id) return;
   if (note.isLocked || isEncryptedContent(note.content)) {
     // A note that became locked stays findable unless its index entry is dropped.
-    removeSearchEntry(note.id);
+    void commands.retrievalRemove(note.id);
     lastIndexState.delete(note.id);
     return;
   }
   lastIndexState.set(note.id, searchStateOf(note));
-  upsertSearchEntry(note);
+  void commands.retrievalUpsert(noteToSearchDoc(note));
 }
 
 /** True when the MiniSearch entry for this note already matches its current title/searchText/labels. */
@@ -848,7 +853,7 @@ function scheduleSharedNotePush(id: string): void {
 }
 
 export async function saveNote(id: string, noteData: NoteData): Promise<void> {
-  syncSearchIndex(noteData);
+  await syncSearchIndex(noteData);
   indexNoteForSpotlight(noteData);
 }
 

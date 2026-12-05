@@ -18,6 +18,7 @@ import {
 } from '@/lib/yjs/chunk-store.js';
 import { shouldChunkDoc } from '@/lib/yjs/chunking.js';
 import { queueSyncWrite } from '@/utils/sync/pending-writes.js';
+import { isEncryptedContent } from '@/utils/crypto/encryption.js';
 import {
   getDeviceId,
   applyUpdatesToDoc,
@@ -30,7 +31,7 @@ import { useNoteSharing } from './useNoteSharing.js';
 import { useWorkspaceStore } from '@/store/workspace';
 import { resolveNoteWorkspaceId, syncSharedNote } from '@/utils/sync/shared-notes.js';
 import { useNoteStore } from '@/store/note';
-import { upsertSearchEntry } from '@/utils/note/search.js';
+import { commands } from '@/lib/tauri/bindings';
 import { speed } from '@/utils/speed.js';
 
 export { registerActiveDoc, applyRemote } from '@/lib/yjs/shared.js';
@@ -401,7 +402,15 @@ export function useNoteYjs() {
           if (note && text !== note.searchText) {
             note.searchText = text;
             note.updatedAt = Date.now();
-            upsertSearchEntry(note);
+            void commands.retrievalUpsert({
+              id: note.id,
+              title: note.title || '',
+              body: note.searchText || '',
+              labels: Array.isArray(note.labels) ? note.labels : [],
+              folderId: note.folderId ?? null,
+              updatedAt: note.updatedAt || 0,
+              locked: !!note.isLocked || isEncryptedContent(note.content),
+            });
             const { syncNoteMeta } = await import('@/lib/yjs/workspace-doc.js');
             syncNoteMeta(note);
           }

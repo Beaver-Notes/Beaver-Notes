@@ -1,10 +1,14 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import {
-  buildSearchIndex,
-  clearSearchIndex,
-  searchNotesRanked,
-} from '@/utils/note/search.js';
+import { setActivePinia, createPinia } from 'pinia';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useNoteStore } from '@/store/note';
 import { runNoteQuery } from './note-query.js';
+import { commands } from '@/lib/tauri/bindings';
+
+vi.mock('@/lib/tauri/bindings', () => ({
+  commands: {
+    searchQuery: vi.fn(() => Promise.resolve({ status: 'ok', data: [] })),
+  },
+}));
 
 function note(id, overrides = {}) {
   return {
@@ -20,81 +24,99 @@ function note(id, overrides = {}) {
   };
 }
 
-const notes = [
-  note('1', { title: 'Shopping list', searchText: 'milk eggs bread', labels: ['personal'], updatedAt: 100 }),
-  note('2', { title: 'Meeting notes', searchText: 'quarterly review', labels: ['work'], folderId: 'f1', updatedAt: 200 }),
-  note('3', { title: 'Concatenate example', searchText: 'the cat sat', labels: [], folderId: 'f1', updatedAt: 300 }),
-  note('4', { title: 'Recipe', searchText: 'cat food', labels: ['food'], folderId: 'f2', updatedAt: 400 }),
-];
+beforeEach(() => {
+  setActivePinia(createPinia());
+  vi.mocked(commands.searchQuery).mockReset();
+});
 
-afterEach(() => clearSearchIndex());
+function seed(notes) {
+  const store = useNoteStore();
+  store.data = Object.fromEntries(notes.map((n) => [n.id, n]));
+}
 
 describe('runNoteQuery', () => {
-  it('returns every note for an empty or whitespace query', () => {
-    expect(runNoteQuery(notes, '').map((r) => r.note.id)).toEqual(['4', '3', '2', '1']);
-    expect(runNoteQuery(notes, '   ').map((r) => r.note.id)).toEqual(['4', '3', '2', '1']);
+  it('returns every searchable note for an empty or whitespace query without calling the command', async () => {
+    seed([
+      note('1', { title: 'A', updatedAt: 100 }),
+      note('2', { title: 'B', isLocked: true, updatedAt: 200 }),
+      note('3', { title: 'C', content: { ae: 6 }, searchText: 'x', updatedAt: 300 }),
+    ]);
+    const result = await runNoteQuery('', {});
+    expect(commands.searchQuery).not.toHaveBeenCalled();
+    expect(result.map((r) => r.note.id)).toEqual(['1']);
+    expect(result.every((r) => r.score === 0)).toBe(true);
   });
 
-  it('keeps MiniSearch score order', () => {
-    const ranked = [
-      note('body', { title: 'Notes', searchText: 'alpha beta', updatedAt: 10 }),
-      note('title', { title: 'Alpha report', searchText: 'gamma', updatedAt: 1 }),
-    ];
-    buildSearchIndex(Object.fromEntries(ranked.map((n) => [n.id, n])));
-    const expected = searchNotesRanked('alpha').map(({ id, score }) => ({ id, score }));
-    expect(expected.length).toBe(2);
-    const actual = runNoteQuery(ranked, 'alpha');
-    expect(actual.map(({ note, score }) => ({ id: note.id, score }))).toEqual(expected);
-    expect(actual[0].score).toBeGreaterThan(actual[1].score);
+  it('passes command results through in score order, mapped back to notes', async () => {
+    seed([
+      note('a', { title: 'Alpha', updatedAt: 10 }),
+      note('b', { title: 'Beta', updatedAt: 20 }),
+    ]);
+    vi.mocked(commands.searchQuery).mockResolvedValue({
+      status: 'ok',
+      data: [
+        { id: 'b', title: 'Beta', labels: [], folderId: null, snippet: '', score: 9, updatedAt: 20 },
+        { id: 'a', title: 'Alpha', labels: [], folderId: null, snippet: '', score: 5, updatedAt: 10 },
+      ],
+    });
+    const result = await runNoteQuery('query', {});
+    expect(commands.searchQuery).toHaveBeenCalledWith({
+      query: 'query',
+      label: undefined,
+      folderId: undefined,
+      limit: 50,
+    });
+    expect(result.map((r) => ({ id: r.note.id, score: r.score }))).toEqual([
+      { id: 'b', score: 9 },
+      { id: 'a', score: 5 },
+    ]);
   });
 
-  it('matches # labels only against note labels, never body text, and skips locked notes', () => {
-    const labeled = [
-      note('ok', { title: 'Some title', searchText: 'nothing relevant', labels: ['Work'], updatedAt: 10 }),
-      note('body', { title: 'Work log', searchText: 'work work work', labels: ['personal'], updatedAt: 20 }),
-      note('locked', { labels: ['work'], isLocked: true, updatedAt: 30 }),
-    ];
-    expect(runNoteQuery(labeled, '#work').map((r) => r.note.id)).toEqual(['ok']);
-    expect(runNoteQuery(labeled, '#wor').map((r) => r.note.id)).toEqual(['ok']);
+  it('excludes locked and encrypted notes', async () => {
+    seed([
+      note('ok', { title: 'Ok', updatedAt: 10 }),
+      note('locked', { title: 'Locked', isLocked: true, updatedAt: 20 }),
+      note('encrypted', { title: 'Encrypted', content: { ae: 6 }, searchText: 'x', updatedAt: 30 }),
+    ]);
+    vi.mocked(commands.searchQuery).mockResolvedValue({
+      status: 'ok',
+      data: [
+        { id: 'ok', title: 'Ok', labels: [], folderId: null, snippet: '', score: 5, updatedAt: 10 },
+        { id: 'locked', title: 'Locked', labels: [], folderId: null, snippet: '', score: 8, updatedAt: 20 },
+        { id: 'encrypted', title: 'Encrypted', labels: [], folderId: null, snippet: '', score: 7, updatedAt: 30 },
+      ],
+    });
+    const result = await runNoteQuery('x', {});
+    expect(result.map((r) => r.note.id)).toEqual(['ok']);
   });
 
-  it('falls back to infix matching when all index hits are filtered out by #label', () => {
-    const mixed = [
-      note('unlabeled-hit', { title: 'Cat care', searchText: 'cat food', labels: ['personal'], updatedAt: 50 }),
-      note('work-infix', { title: 'Planning', searchText: 'concatenate schedule', labels: ['work'], updatedAt: 10 }),
-      note('locked-work', { searchText: 'cat', labels: ['work'], isLocked: true, updatedAt: 90 }),
-    ];
-    buildSearchIndex(Object.fromEntries(mixed.map((n) => [n.id, n])));
-    expect(searchNotesRanked('cat').map(({ id }) => id)).toEqual(['unlabeled-hit']);
-    expect(runNoteQuery(mixed, '#work cat').map((r) => r.note.id)).toEqual(['work-infix']);
+  it('forwards limit to the command', async () => {
+    seed([note('1', { title: 'A', updatedAt: 10 })]);
+    vi.mocked(commands.searchQuery).mockResolvedValue({
+      status: 'ok',
+      data: [{ id: '1', title: 'A', labels: [], folderId: null, snippet: '', score: 1, updatedAt: 10 }],
+    });
+    await runNoteQuery('query', { limit: 7 });
+    expect(commands.searchQuery).toHaveBeenCalledWith({
+      query: 'query',
+      label: undefined,
+      folderId: undefined,
+      limit: 7,
+    });
   });
 
-  it('finds infix matches when the index has no hits', () => {
-    const russian = note('ru', { title: 'Заметка', searchText: 'полость', updatedAt: 10 });
-    buildSearchIndex({ ru: russian });
-    expect(searchNotesRanked('ость')).toEqual([]);
-    expect(runNoteQuery([russian], 'ость').map((r) => [r.note.id, r.score])).toEqual([['ru', 0]]);
-  });
-
-  it('caps results at limit', () => {
-    expect(runNoteQuery(notes, '', { limit: 2 }).map((r) => r.note.id)).toEqual(['4', '3']);
-  });
-
-  it('applies folderId after matching', () => {
-    buildSearchIndex(Object.fromEntries(notes.map((n) => [n.id, n])));
-    expect(runNoteQuery(notes, 'cat', { folderId: 'f1' }).map((r) => r.note.id)).toEqual(['3']);
-  });
-
-  it('never returns locked or encrypted notes', () => {
-    const all = [
-      ...notes,
-      note('locked', { title: 'Shopping secrets', searchText: 'milk', isLocked: true, updatedAt: 500 }),
-      note('encrypted', { title: 'Encrypted milk', content: { ae: 6 }, searchText: 'milk', updatedAt: 600 }),
-    ];
-    for (const query of ['', 'milk']) {
-      const ids = runNoteQuery(all, query).map((r) => r.note.id);
-      expect(ids).not.toContain('locked');
-      expect(ids).not.toContain('encrypted');
-    }
+  it('forwards label and folderId filters', async () => {
+    seed([note('1', { title: 'A', updatedAt: 10 })]);
+    vi.mocked(commands.searchQuery).mockResolvedValue({
+      status: 'ok',
+      data: [],
+    });
+    await runNoteQuery('query', { label: 'work', folderId: 'f1', limit: 20 });
+    expect(commands.searchQuery).toHaveBeenCalledWith({
+      query: 'query',
+      label: 'work',
+      folderId: 'f1',
+      limit: 20,
+    });
   });
 });

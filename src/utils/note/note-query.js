@@ -1,81 +1,44 @@
-import { isSearchableNote, searchNotesRanked } from '@/utils/note/search.js';
+import { useNoteStore } from '@/store/note';
+import { isEncryptedContent } from '@/utils/crypto/encryption.js';
+import { commands } from '@/lib/tauri/bindings';
 
-function hasLabel(note, term) {
-  return (
-    Array.isArray(note.labels) &&
-    note.labels.some((label) => String(label).toLocaleLowerCase().includes(term))
-  );
-}
-
-function matchesText(note, text) {
-  return (
-    String(note.title || '').toLocaleLowerCase().includes(text) ||
-    String(note.searchText || '').toLocaleLowerCase().includes(text) ||
-    hasLabel(note, text)
-  );
+export function isSearchableNote(note) {
+  return !!note?.id && !note.isLocked && !isEncryptedContent(note.content);
 }
 
 /**
  * Single query entry point: ranked note results with optional label/folder filters.
- * MiniSearch scores are primary; ties break on updatedAt. The substring pass runs
- * when no index hit survives filtering (it matches infixes like "ость" in "полость").
+ * Delegates to the Rust FTS5 index via `commands.searchQuery` and maps result ids
+ * back to note objects through the note store. Empty/whitespace queries return all
+ * searchable notes without calling the command.
  */
-export function runNoteQuery(notes, query, options = {}) {
+export async function runNoteQuery(query, options = {}) {
   const { label, folderId, limit } = options;
-  const q = String(query || '').trim().toLocaleLowerCase();
+  const q = String(query || '').trim();
+  const store = useNoteStore();
+  const all = Object.values(store.data).filter(isSearchableNote);
 
-  const labelTerms = [];
-  let textQuery = q;
-  if (q.startsWith('#')) {
-    const parsed = /^#(\S*)\s*/.exec(q);
-    if (parsed?.[1]) labelTerms.push(parsed[1]);
-    textQuery = q.slice(parsed?.[0].length ?? 1);
+  if (q === '') {
+    return all.map((note) => ({ note, score: 0 })).slice(0, limit ?? 50);
   }
-  if (label) labelTerms.push(String(label).trim().toLocaleLowerCase());
 
-  const matchesLabels = (note) => labelTerms.every((term) => hasLabel(note, term));
-  const inFolder = (note) => folderId == null || note.folderId === folderId;
-  const results = [];
+  const result = await commands.searchQuery({
+    query: q,
+    label,
+    folderId,
+    limit: limit ?? 50,
+  });
+  if (result.status !== 'ok') return [];
+
+  const byId = store.data;
+  const out = [];
   const seen = new Set();
-  const add = (note, score) => {
-    if (seen.has(note.id)) return;
-    seen.add(note.id);
-    results.push({ note, score });
-  };
-
-  if (textQuery === '') {
-    for (const note of notes) {
-      if (isSearchableNote(note) && matchesLabels(note) && inFolder(note)) add(note, 0);
-    }
-  } else {
-    let hits = [];
-    try {
-      hits = searchNotesRanked(textQuery) || [];
-    } catch {
-      // Index unavailable — the infix pass below still covers the query.
-    }
-    const byId = new Map(notes.map((note) => [note.id, note]));
-    for (const { id, score } of hits) {
-      const note = byId.get(id);
-      if (note && isSearchableNote(note) && matchesLabels(note) && inFolder(note)) {
-        add(note, score);
-      }
-    }
-    // Index hits can all be filtered out by label/lock/folder; still try infix matches.
-    if (results.length === 0) {
-      for (const note of notes) {
-        if (
-          isSearchableNote(note) &&
-          matchesLabels(note) &&
-          inFolder(note) &&
-          matchesText(note, textQuery)
-        ) {
-          add(note, 0);
-        }
-      }
-    }
+  for (const hit of result.data) {
+    if (seen.has(hit.id)) continue;
+    const note = byId[hit.id];
+    if (!note || !isSearchableNote(note)) continue;
+    seen.add(hit.id);
+    out.push({ note, score: hit.score });
   }
-
-  results.sort((a, b) => b.score - a.score || (b.note.updatedAt || 0) - (a.note.updatedAt || 0));
-  return results.slice(0, limit ?? 50);
+  return out.slice(0, limit ?? 50);
 }
