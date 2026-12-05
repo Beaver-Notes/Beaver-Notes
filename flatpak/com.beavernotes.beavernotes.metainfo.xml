@@ -46,6 +46,18 @@
   <url type="translate">https://docs.beavernotes.com/Dev/translate/</url>
   <url type="vcs-browser">https://github.com/Beaver-Notes/Beaver-Notes</url>
   <releases>
+    <release version="5.0.1" date="2026-12-05">
+      <url type="details">https://github.com/Beaver-Notes/Beaver-Notes/releases/tag/v5.0.1</url>
+      <description>
+        <p>Beaver Notes 5.0.1 is a maintenance release with bug fixes and improvements.</p>
+        <ul>
+          <li>Fixed sync issues with folder-based synchronization.</li>
+          <li>Improved encryption stability and performance.</li>
+          <li>Fixed loading of larger images and media files.</li>
+          <li>Improved application stability and error handling.</li>
+        </ul>
+      </description>
+    </release>
     <release version="5.0.0" date="2026-11-27">
       <url type="details">https://github.com/Beaver-Notes/Beaver-Notes/releases/tag/v5.0.0</url>
       <description>
