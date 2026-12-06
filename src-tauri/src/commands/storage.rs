@@ -693,7 +693,7 @@ pub(crate) async fn storage_reencrypt_legacy_rows(
 pub(crate) const LEGACY_SECRET_SETTINGS_KEYS: &[&str] = &["sharedKey"];
 
 /// One-time: move retired plaintext credentials in `settings.db` onto the
-/// encrypted KV path used by `windowStateMain`/`autoUpdateEnabled` (`BNY1`
+/// encrypted KV path used by `autoUpdateEnabled` (`BNY1`
 /// blob). The value is re-written, never deleted. Idempotent: already-sealed
 /// and empty rows are skipped, so a retry cannot lose or re-encrypt a value.
 pub(crate) fn seal_legacy_settings_secrets(

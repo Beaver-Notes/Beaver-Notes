@@ -143,16 +143,6 @@ pub(crate) struct FailureResult {
     pub(crate) lockout_seconds: f64,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct WindowStateSnapshot {
-    pub(crate) x: i32,
-    pub(crate) y: i32,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) maximized: bool,
-}
-
 #[derive(Clone, Default, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LegacyMigrationStatus {

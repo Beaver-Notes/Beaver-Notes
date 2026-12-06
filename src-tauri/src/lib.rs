@@ -15,6 +15,9 @@ mod log_bridge;
 pub mod specta_setup;
 
 #[cfg(desktop)]
+use tauri_plugin_window_state::StateFlags;
+
+#[cfg(desktop)]
 mod menu;
 mod secure_blob;
 mod shared;
@@ -107,6 +110,22 @@ pub fn run() {
 
     #[cfg(desktop)]
     {
+        // Window geometry (issue #480): persists size/position/maximized state in
+        // `.window-state.json` under the app config dir, restores it when the
+        // window is created, and saves it on every move/resize plus once more on
+        // `RunEvent::Exit` — a native quit (Cmd+Q, app menu) fires no
+        // `CloseRequested`, so an exit save is the only reliable one. VISIBLE,
+        // DECORATIONS and FULLSCREEN are deliberately not tracked: the app always
+        // opens as a visible decorated window, however it was last closed.
+        let state_flags = StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED;
+        builder = builder.plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(state_flags)
+                // Only the main window is long-lived; PDF preview windows are
+                // opened per document and would only litter the state file.
+                .with_filter(|label| label == crate::shared::MAIN_WINDOW_LABEL)
+                .build(),
+        );
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
                 focus_main_window(app);
                 let state = app.state::<AppState>();

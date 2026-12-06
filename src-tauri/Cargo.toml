@@ -28,6 +28,8 @@ required-features = ["specta-gen"]
 # System file-type icons (Craft-style file block). Desktop only: iOS/Android use the frontend fallback.
 file_icon_provider = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Remembers the main window's size/position (issue #480). Desktop only by construction.
+tauri-plugin-window-state = "2"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

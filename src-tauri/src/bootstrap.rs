@@ -12,15 +12,13 @@ use serde_json::json;
 use tauri::{App, AppHandle, Emitter, Listener, Manager, Wry};
 
 #[cfg(desktop)]
-use tauri::{PhysicalPosition, PhysicalSize, WindowEvent};
+use tauri::WindowEvent;
 
 use crate::{commands, shared::*};
 
 #[cfg(desktop)]
 use crate::menu;
 
-#[cfg(desktop)]
-const WINDOW_STATE_KEY: &str = "windowStateMain";
 #[cfg(desktop)]
 const LEGACY_DATA_FILES: &[&str] = &["config.json", "data.json"];
 
@@ -348,66 +346,6 @@ pub(crate) fn focus_main_window(app: &AppHandle) {
         let _ = window.show();
         let _ = window.set_focus();
     }
-}
-
-#[cfg(desktop)]
-fn load_window_state(app: &AppHandle, state: &AppState) -> Option<WindowStateSnapshot> {
-    let pool = settings_pool(app, state).ok()?;
-    let enc_key = kv_encryption_key(state).ok().flatten();
-    let raw = crate::db::db_get(&pool, WINDOW_STATE_KEY, enc_key).ok()??;
-    serde_json::from_str(&raw).ok()
-}
-
-#[cfg(desktop)]
-fn save_window_state(app: &AppHandle, state: &AppState) -> Result<(), AppError> {
-    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
-        return Ok(());
-    };
-
-    let position = window
-        .outer_position()
-        .map_err(|e| AppError::Other(e.to_string()))?;
-    let size = window
-        .outer_size()
-        .map_err(|e| AppError::Other(e.to_string()))?;
-    let snapshot = WindowStateSnapshot {
-        x: position.x,
-        y: position.y,
-        width: size.width,
-        height: size.height,
-        maximized: window
-            .is_maximized()
-            .map_err(|e| AppError::Other(e.to_string()))?,
-    };
-
-    let pool = settings_pool(app, state)?;
-    let enc_key = kv_encryption_key(state).ok().flatten();
-    let serialized = serde_json::to_string(&json!(snapshot))?;
-    crate::db::db_set(&pool, WINDOW_STATE_KEY, &serialized, enc_key)?;
-    Ok(())
-}
-
-#[cfg(desktop)]
-fn restore_window_state(app: &AppHandle, state: &AppState) -> Result<(), AppError> {
-    let Some(snapshot) = load_window_state(app, state) else {
-        return Ok(());
-    };
-    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
-        return Ok(());
-    };
-
-    if snapshot.width > 0 && snapshot.height > 0 {
-        window
-            .set_size(PhysicalSize::new(snapshot.width, snapshot.height))
-            .map_err(|e| AppError::Other(e.to_string()))?;
-    }
-    window
-        .set_position(PhysicalPosition::new(snapshot.x, snapshot.y))
-        .map_err(|e| AppError::Other(e.to_string()))?;
-    if snapshot.maximized {
-        let _ = window.maximize();
-    }
-    Ok(())
 }
 
 pub(crate) fn legacy_store_dir(app: &AppHandle) -> Option<PathBuf> {
@@ -1186,7 +1124,6 @@ pub(crate) fn setup_app(app: &mut App<Wry>) -> Result<(), AppError> {
             }
         });
         if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-            restore_window_state(app.handle(), state.inner())?;
             let app_handle = app.handle().clone();
             window.on_window_event(move |event| {
                 if let WindowEvent::ThemeChanged(theme) = event {
@@ -1197,17 +1134,6 @@ pub(crate) fn setup_app(app: &mut App<Wry>) -> Result<(), AppError> {
                             "dark": matches!(theme, tauri::Theme::Dark)
                         }),
                     );
-                }
-
-                if matches!(
-                    event,
-                    WindowEvent::Moved(_)
-                        | WindowEvent::Resized(_)
-                        | WindowEvent::CloseRequested { .. }
-                        | WindowEvent::Destroyed
-                ) {
-                    let state = app_handle.state::<AppState>();
-                    let _ = save_window_state(&app_handle, state.inner());
                 }
             });
             let _ = window.eval(
