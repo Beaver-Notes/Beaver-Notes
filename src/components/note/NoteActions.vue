@@ -30,6 +30,7 @@
         </button>
         <button
           v-if="!rail"
+          v-keep-focus
           v-tooltip.group="translations.noteActions?.undo || 'Undo'"
           :aria-label="translations.noteActions?.undo || 'Undo'"
           class="hoverable h-8 px-1 rounded-lg transition-colors flex items-center"
@@ -40,6 +41,7 @@
 
       <button
         v-if="!rail"
+        v-keep-focus
         v-tooltip.group="translations.noteActions?.redo || 'Redo'"
         :aria-label="translations.noteActions?.redo || 'Redo'"
         class="hoverable h-8 px-1 rounded-lg transition-colors flex items-center"
