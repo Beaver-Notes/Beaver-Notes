@@ -165,9 +165,7 @@ export async function setupEncryption(passphrase) {
         logger.warn('[encryption] sync key-params publish failed:', e);
       }
     }
-    // Carries the code minted with the vault (null for an existing one): the
-    // caller must show it, or the notes have no way back once the keyring goes.
-    return { ok: true, recoveryCode: result?.recoveryCode || null };
+    return { ok: true };
   } catch (err) {
     logger.error('[encryption] setup failed:', err);
     return { ok: false, error: errorMessage(err) || 'Unable to unlock this vault.' };

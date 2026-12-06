@@ -129,10 +129,6 @@ export function useOnboardingFlow({ router, clipboard, runImportSource }) {
   const encryptionPassword = ref('');
   const encryptionConfirmPassword = ref('');
   const encryptionPasswordError = ref('');
-  // Code minted with a vault this wizard just created. Shown once, before the
-  // first note is written: it is the only way back in if this device's keyring
-  // is ever unreadable.
-  const vaultRecoveryCode = ref('');
   const encryptionPasswordLoading = ref(false);
 
   const vaultJoinMode = ref(false);
@@ -290,10 +286,6 @@ export function useOnboardingFlow({ router, clipboard, runImportSource }) {
     }
   }
 
-  function dismissVaultRecoveryCode() {
-    vaultRecoveryCode.value = '';
-  }
-
   async function setupEncryptionPassword() {
     encryptionPasswordError.value = '';
     const t = translations.value;
@@ -349,9 +341,6 @@ export function useOnboardingFlow({ router, clipboard, runImportSource }) {
         encryptionPasswordError.value =
           result.error || 'Failed to set up encryption.';
         return;
-      }
-      if (result.recoveryCode) {
-        vaultRecoveryCode.value = result.recoveryCode;
       }
       await publishLocalKeyParamsToFolder();
       await setDeclinedVaultJoin('').catch(() => {});
@@ -1137,8 +1126,6 @@ export function useOnboardingFlow({ router, clipboard, runImportSource }) {
     encryptionPassword,
     encryptionConfirmPassword,
     encryptionPasswordError,
-    vaultRecoveryCode,
-    dismissVaultRecoveryCode,
     encryptionPasswordLoading,
     setupEncryptionPassword,
     vaultJoinMode,

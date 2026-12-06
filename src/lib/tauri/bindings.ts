@@ -138,8 +138,8 @@ export const commands = {
 	assetCryptoClearPassphrase: () => typedError<null, AppError>(__TAURI_INVOKE("asset_crypto_clear_passphrase")),
 	assetCryptoMigrateDir: () => typedError<AssetMigrationResult, AppError>(__TAURI_INVOKE("asset_crypto_migrate_dir")),
 	encryptionGetState: () => typedError<EncryptionStateResult, AppError>(__TAURI_INVOKE("encryption_get_state")),
-	encryptionSubmitPassword: (password: string, createIfMissing: boolean | null) => typedError<EncryptionSubmitResult_Serialize, AppError>(__TAURI_INVOKE("encryption_submit_password", { password, createIfMissing })),
-	encryptionChangePassphrase: (currentPassword: string, newPassword: string) => typedError<EncryptionSubmitResult_Serialize, AppError>(__TAURI_INVOKE("encryption_change_passphrase", { currentPassword, newPassword })),
+	encryptionSubmitPassword: (password: string, createIfMissing: boolean | null) => typedError<EncryptionSubmitResult, AppError>(__TAURI_INVOKE("encryption_submit_password", { password, createIfMissing })),
+	encryptionChangePassphrase: (currentPassword: string, newPassword: string) => typedError<EncryptionSubmitResult, AppError>(__TAURI_INVOKE("encryption_change_passphrase", { currentPassword, newPassword })),
 	encryptionEnable: (password: string) => typedError<null, AppError>(__TAURI_INVOKE("encryption_enable", { password })),
 	encryptionUnlock: (password: string) => typedError<null, AppError>(__TAURI_INVOKE("encryption_unlock", { password })),
 	encryptionLock: () => typedError<null, AppError>(__TAURI_INVOKE("encryption_lock")),
@@ -210,7 +210,7 @@ export const commands = {
 	 *  Join vault by adopting shared key params. Works with inactive session (fresh device).
 	 *  Wrong passphrase returns WrongPassword, touches no vault state.
 	 */
-	encryptionAdoptKeyParams: (passphrase: string, keyParams: string | null) => typedError<EncryptionSubmitResult_Serialize, AppError>(__TAURI_INVOKE("encryption_adopt_key_params", { passphrase, keyParams })),
+	encryptionAdoptKeyParams: (passphrase: string, keyParams: string | null) => typedError<EncryptionSubmitResult, AppError>(__TAURI_INVOKE("encryption_adopt_key_params", { passphrase, keyParams })),
 	/**
 	 *  True when the configured sync source holds key params differing from the
 	 *  local manifest (or no local manifest exists).
@@ -422,30 +422,10 @@ export type EncryptionStateResult = {
 	setupMissing: boolean,
 };
 
-export type EncryptionSubmitResult = EncryptionSubmitResult_Serialize | EncryptionSubmitResult_Deserialize;
-
-export type EncryptionSubmitResult_Deserialize = {
+export type EncryptionSubmitResult = {
 	ok: boolean,
 	error: string | null,
 	state: EncryptionStateResult,
-	/**
-	 *  Recovery code for a vault this call just created (64 hex chars), so the
-	 *  UI can put it in the user's hands before the first note is written.
-	 *  Never returned for an existing vault: it is minted once, at creation.
-	 */
-	recoveryCode: string | null,
-};
-
-export type EncryptionSubmitResult_Serialize = {
-	ok: boolean,
-	error: string | null,
-	state: EncryptionStateResult,
-	/**
-	 *  Recovery code for a vault this call just created (64 hex chars), so the
-	 *  UI can put it in the user's hands before the first note is written.
-	 *  Never returned for an existing vault: it is minted once, at creation.
-	 */
-	recoveryCode?: string | null,
 };
 
 export type FailureResult = {

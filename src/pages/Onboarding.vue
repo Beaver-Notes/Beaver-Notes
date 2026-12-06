@@ -1298,14 +1298,6 @@
       </div>
     </Transition>
 
-    <!-- Vault recovery code, shown once when this wizard mints the vault -->
-    <VaultRecoveryCodeDialog
-      :show="!!vaultRecoveryCode"
-      :code="vaultRecoveryCode"
-      overlay-class="z-[110]"
-      @close="dismissVaultRecoveryCode"
-    />
-
     <!-- Confetti -->
     <div
       v-if="confettiPieces.length"
@@ -1338,16 +1330,11 @@ import { useSettingsAccount } from '@/composable/useSettingsAccount';
 import { useOnboardingFlow } from '@/composable/useOnboardingFlow';
 import { isMacOSRuntime } from '@/lib/tauri/runtime';
 import { CURTAIN_DURATIONS } from '@/utils/onboarding/index.js';
-import VaultRecoveryCodeDialog from '@/components/settings/VaultRecoveryCodeDialog.vue';
 
 const { hold: CURTAIN_HOLD, open: CURTAIN_OPEN } = CURTAIN_DURATIONS;
 
 export default {
   name: 'AppOnboarding',
-
-  components: {
-    VaultRecoveryCodeDialog,
-  },
 
   setup() {
     const router = useRouter();

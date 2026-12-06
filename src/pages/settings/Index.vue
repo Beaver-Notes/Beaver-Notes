@@ -210,7 +210,7 @@
               variant="secondary"
               @click="dismissVaultKeyPersistWarning"
               >{{
-                translations.value.dialog?.close || 'Dismiss'
+                translations.dialog?.close || 'Dismiss'
               }}</ui-button
             >
           </div>

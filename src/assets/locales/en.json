@@ -721,7 +721,7 @@
   "recoverAccount": "Recover account",
   "confirmPassword": "Confirm password",
   "passwordDescription": "Create a password to protect your notes.",
-  "passwordWarning": "A vault recovery code is created next, and shown to you once. Store both: the vault key alone cannot be recovered if forgotten.",
+  "passwordWarning": "If you forget this vault key, you can generate a vault recovery code in Settings → Security while the app is unlocked. Nothing else can reopen your notes.",
   "continue": "Continue",
   "importSummary": "Import summary",
   "importedNotesCount": "Imported {notes} notes across {folders} folders.",
