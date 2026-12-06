@@ -33,6 +33,7 @@ pub fn generate_bindings() {
                 specta::_fn_datatype!(crate::commands::app::change_menu_visibility)(&mut types),
                 specta::_fn_datatype!(crate::commands::app::app_ready)(&mut types),
                 specta::_fn_datatype!(crate::commands::app::helper_relaunch)(&mut types),
+                specta::_fn_datatype!(crate::commands::app::helper_quit)(&mut types),
                 specta::_fn_datatype!(crate::commands::app::helper_get_path)(&mut types),
                 specta::_fn_datatype!(crate::commands::app::helper_is_dark_theme)(&mut types),
                 specta::_fn_datatype!(crate::commands::app::show_edit_context_menu)(&mut types),

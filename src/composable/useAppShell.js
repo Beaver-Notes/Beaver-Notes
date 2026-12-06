@@ -50,7 +50,7 @@ import {
   wasZoomAppliedAtBoot,
 } from '@/utils/ui/zoom';
 import {
-  encryptionIsConfigured,
+  encryptionNeedsGate,
   isKeyLoaded,
 } from '@/utils/crypto/encryption.js';
 import { useSoundActions } from './useSoundActions';
@@ -647,7 +647,9 @@ export function useAppShell(onboardingCompleted = true) {
 
     // The vault key is user-set during onboarding; startup never
     // auto-creates encryption. The yjs layer fails closed if it is missing.
-    if ((await encryptionIsConfigured()) && !isKeyLoaded()) {
+    // A vault whose setup file is missing belongs here too: opening the
+    // workspace would show it empty while the encrypted notes stay on disk.
+    if ((await encryptionNeedsGate()) && !isKeyLoaded()) {
       // Key configured but unrestorable: defer to gate, remainder runs on unlock.
       retrieved.value = true;
       return;

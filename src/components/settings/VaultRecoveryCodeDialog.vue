@@ -1,6 +1,7 @@
 <template>
   <ui-modal
     :model-value="show"
+    :overlay-class="overlayClass"
     content-class="max-w-md"
     @update:model-value="$emit('close')"
   >
@@ -59,6 +60,10 @@ export default {
   props: {
     show: { type: Boolean, default: false },
     code: { type: String, default: '' },
+    // The modal has no z-index of its own, so a host that stacks its own
+    // layers above it (the onboarding wizard) has to raise it here or the
+    // code renders behind the host.
+    overlayClass: { type: String, default: '' },
   },
   emits: ['close'],
   setup() {

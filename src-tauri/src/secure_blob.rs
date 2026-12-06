@@ -74,6 +74,20 @@ impl SecureBlobCache {
         self.write_disk(state, &disk)
     }
 
+    /// True when the durable file already holds this key, without the master key
+    /// that decrypting its value needs. Startup uses it as evidence that a blob
+    /// was stored on this device before (a vault key was set), so a missing
+    /// setup file is noticed instead of read as a first run.
+    pub(crate) fn has_blob_on_disk(&self, state: &AppState, key: &str) -> bool {
+        if allowed_blob_key(key).is_err() {
+            return false;
+        }
+        match self.read_disk(state) {
+            Ok(disk) => disk.blobs.contains_key(key),
+            Err(_) => false,
+        }
+    }
+
     fn storage_dir(state: &AppState) -> Result<PathBuf, AppError> {
         // Per-instance isolation: when the data dir is overridden (e.g. a second
         // instance for testing), keep this instance's secure blobs there too.

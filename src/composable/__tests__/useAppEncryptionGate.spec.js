@@ -10,6 +10,7 @@ vi.mock('@/utils/sync/path', () => ({
 vi.mock('@/utils/crypto/encryption.js', () => ({
   tryRestoreKeyFromSafeStorage: vi.fn(async () => true),
   encryptionIsConfigured: vi.fn(async () => true),
+  encryptionNeedsGate: vi.fn(async () => true),
   isKeyLoaded: vi.fn(() => false),
   reconcileFolderVault: vi.fn(async () => true),
 }));
@@ -20,6 +21,7 @@ import {
 import {
   tryRestoreKeyFromSafeStorage,
   encryptionIsConfigured,
+  encryptionNeedsGate,
   isKeyLoaded,
 } from '@/utils/crypto/encryption.js';
 
@@ -54,6 +56,18 @@ describe('useAppEncryptionGate', () => {
     const gate = useAppEncryptionGate({ finishWorkspaceInit, onUnlockError });
     await gate.restoreEncryptionKeys();
     expect(gate.appEncryptionGate.show).toBe(false);
+    isKeyLoaded.mockReturnValue(false);
+  });
+
+  // Issue #478 follow-up: a vault whose setup file is missing is not a first
+  // run, so the gate has to come up even though nothing is configured.
+  it('shows the gate when only the vault setup file is missing', async () => {
+    isKeyLoaded.mockReturnValue(false);
+    const { finishWorkspaceInit, onUnlockError } = setup();
+    const gate = useAppEncryptionGate({ finishWorkspaceInit, onUnlockError });
+    await gate.refreshEncryptionGate();
+    expect(encryptionNeedsGate).toHaveBeenCalled();
+    expect(gate.appEncryptionGate.show).toBe(true);
   });
 
   it('runs the deferred workspace init on unlock', async () => {

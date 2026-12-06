@@ -12,6 +12,9 @@ vi.mock('@/lib/native/security.js', () => ({
   syncKeyReady: vi.fn(),
   localKeyParamsJson: vi.fn(() => Promise.resolve(null)),
   remoteParamsDiffer: vi.fn(() => Promise.resolve(true)),
+  recordFailure: vi.fn(() => Promise.resolve({ failCount: 1, warn: false, locked: false })),
+  resetFailures: vi.fn(() => Promise.resolve()),
+  revokeRecoveryCode: vi.fn(() => Promise.resolve(true)),
 }));
 
 vi.mock('@/utils/crypto/safeStorageBlob.js', () => ({
@@ -54,6 +57,7 @@ import {
   hasRemoteVaultKeyParams,
   setupEncryption,
   verifyPassphrase,
+  revokeRecoveryCode,
 } from '@/utils/crypto/encryption.js';
 import {
   adoptKeyParams,
@@ -61,9 +65,11 @@ import {
   hasRemoteKeyParams,
   getEncryptionState,
   submitEncryptionPassword,
+  recordFailure,
+  resetFailures,
 } from '@/lib/native/security.js';
 import { persistSecureBlobInBackground } from '@/utils/crypto/safeStorageBlob.js';
-import { getSettingSync } from '@/lib/settings';
+import { getSettingSync, setSetting } from '@/lib/settings';
 import { getSyncPath } from '@/utils/sync/path.js';
 import {
   fetchCloudKeyParams,
@@ -233,16 +239,16 @@ describe('ensureKeyReadyForWrite vault-join guard', () => {
     );
   });
 
-  // A joining device that writes before adopting would mint a random vault
-  // and fork away from the shared one: block the mint until the user joins
-  // the remote vault or explicitly declines it for this folder.
-  it('auto-mints a fresh vault when no remote vault exists', async () => {
+  // A minted vault key is one nobody typed and nobody sees: its only copy is
+  // the keyring blob, so a dead keyring leaves the notes unreachable and the
+  // gate asking for 64 characters that cannot be produced.
+  it('never mints a vault key for a write', async () => {
     getEncryptionState.mockResolvedValue({ enabled: false, unlocked: false });
     hasRemoteKeyParams.mockResolvedValue(false);
     submitEncryptionPassword.mockResolvedValue({ ok: true, state: { enabled: true, unlocked: true } });
 
-    await expect(ensureKeyReadyForWrite()).resolves.toBe(true);
-    expect(submitEncryptionPassword).toHaveBeenCalled();
+    await expect(ensureKeyReadyForWrite()).rejects.toThrow(/vault key/i);
+    expect(submitEncryptionPassword).not.toHaveBeenCalled();
   });
 
   // The cloud seed can pull notes while the wizard still owes the user a vault
@@ -266,15 +272,15 @@ describe('ensureKeyReadyForWrite vault-join guard', () => {
     expect(submitEncryptionPassword).not.toHaveBeenCalled();
   });
 
-  it('mints when the remote vault was declined for this folder', async () => {
+  it('still refuses a mint after the remote vault was declined for this folder', async () => {
     getEncryptionState.mockResolvedValue({ enabled: false, unlocked: false });
     hasRemoteKeyParams.mockResolvedValue(true);
     getSyncPath.mockResolvedValue('/sync');
     getSettingSync.mockReturnValue('/sync');
     submitEncryptionPassword.mockResolvedValue({ ok: true, state: { enabled: true, unlocked: true } });
 
-    await expect(ensureKeyReadyForWrite()).resolves.toBe(true);
-    expect(submitEncryptionPassword).toHaveBeenCalled();
+    await expect(ensureKeyReadyForWrite()).rejects.toThrow(/vault key/i);
+    expect(submitEncryptionPassword).not.toHaveBeenCalled();
   });
 
   it('blocks when declined for a different folder', async () => {
@@ -287,3 +293,177 @@ describe('ensureKeyReadyForWrite vault-join guard', () => {
     expect(submitEncryptionPassword).not.toHaveBeenCalled();
   });
 });
+
+
+// Issue #478: on Flatpak the OS key storage can refuse the write, so the key
+// is never remembered and the next launch asks for it again. The unlock path
+// must report that, and Settings must be able to nudge the user to store a
+// recovery code while they are still unlocked.
+describe('verifyPassphrase key persistence', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    submitEncryptionPassword.mockResolvedValue({
+      ok: true,
+      state: { enabled: true, unlocked: true },
+    });
+  });
+
+  it('reports stored:false and flags the device when the keyring refuses the write', async () => {
+    persistSecureBlobInBackground.mockResolvedValue(false);
+
+    const res = await verifyPassphrase('the-vault-key');
+
+    expect(res.ok).toBe(true);
+    expect(res.stored).toBe(false);
+    expect(setSetting).toHaveBeenCalledWith(
+      'vaultKeyPersistFailedAt',
+      expect.any(Number)
+    );
+  });
+
+  it('does not raise the warning when the keyring accepted the write', async () => {
+    persistSecureBlobInBackground.mockResolvedValue(true);
+
+    const res = await verifyPassphrase('the-vault-key');
+
+    expect(res.stored).toBe(true);
+    expect(setSetting).not.toHaveBeenCalledWith(
+      'vaultKeyPersistFailedAt',
+      expect.any(Number)
+    );
+  });
+
+  it('reads and clears the persist-failure flag for the Settings banner', async () => {
+    const { vaultKeyPersistFailedAt, clearVaultKeyPersistFailed } = await import(
+      '@/utils/crypto/encryption.js'
+    );
+    getSettingSync.mockReturnValue(1234);
+    await expect(vaultKeyPersistFailedAt()).resolves.toBe(1234);
+
+    await clearVaultKeyPersistFailed();
+    expect(setSetting).toHaveBeenCalledWith('vaultKeyPersistFailedAt', 0);
+  });
+});
+
+// Issue #478 follow-up: the gate was an unthrottled oracle for the vault key.
+describe('verifyPassphrase throttling', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    recordFailure.mockResolvedValue({ failCount: 1, warn: false, locked: false });
+    resetFailures.mockResolvedValue(undefined);
+  });
+
+  it('counts a wrong key and clears the count on success', async () => {
+    // The native command rejects for a wrong key: that is the path that counts.
+    submitEncryptionPassword.mockRejectedValueOnce(new Error('Wrong password.'));
+    const bad = await verifyPassphrase('nope');
+    expect(bad.ok).toBe(false);
+    expect(recordFailure).toHaveBeenCalledTimes(1);
+
+    submitEncryptionPassword.mockResolvedValueOnce({
+      ok: true,
+      state: { enabled: true, unlocked: true },
+    });
+    const good = await verifyPassphrase('right');
+    expect(good.ok).toBe(true);
+    expect(resetFailures).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts a wrong key reported as a failed result', async () => {
+    submitEncryptionPassword.mockResolvedValueOnce({ ok: false, error: 'Wrong password.' });
+    const bad = await verifyPassphrase('nope');
+    expect(bad.ok).toBe(false);
+    expect(recordFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it('never reports the native wording as a password', async () => {
+    submitEncryptionPassword.mockRejectedValue(new Error('Wrong password.'));
+    const res = await verifyPassphrase('nope');
+    expect(res.error).toBe('Wrong vault key.');
+    expect(res.error).not.toMatch(/password/i);
+  });
+
+  it('does not count an error that is not a rejected key', async () => {
+    submitEncryptionPassword.mockRejectedValue(new Error('ipc gone'));
+    const res = await verifyPassphrase('nope');
+    expect(res.error).toBe('ipc gone');
+    expect(recordFailure).not.toHaveBeenCalled();
+  });
+
+  it('surfaces the lockout instead of asking again', async () => {
+    submitEncryptionPassword.mockRejectedValue(new Error('Wrong password.'));
+    recordFailure.mockResolvedValue({ failCount: 5, warn: true, locked: true, lockoutSeconds: 30 });
+    const res = await verifyPassphrase('nope');
+    expect(res.ok).toBe(false);
+    expect(res.locked).toBe(true);
+    expect(res.error).toContain('30 second');
+  });
+
+  it('warns before the lockout', async () => {
+    submitEncryptionPassword.mockRejectedValue(new Error('Wrong password.'));
+    recordFailure.mockResolvedValue({ failCount: 3, warn: true, locked: false });
+    const res = await verifyPassphrase('nope');
+    expect(res.error).toBe('Wrong vault key. 3 failed attempts.');
+  });
+
+  it('keeps working when the counter call fails', async () => {
+    submitEncryptionPassword.mockRejectedValue(new Error('Wrong password.'));
+    recordFailure.mockRejectedValue(new Error('ipc down'));
+    const res = await verifyPassphrase('nope');
+    expect(res.ok).toBe(false);
+    expect(res.error).toBe('Wrong vault key.');
+  });
+});
+
+describe('revokeRecoveryCode', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('reports whether a code was actually revoked', async () => {
+    const { revokeRecoveryCode: native } = await import('@/lib/native/security.js');
+    native.mockResolvedValueOnce(true);
+    await expect(revokeRecoveryCode()).resolves.toBe(true);
+    native.mockResolvedValueOnce(false);
+    await expect(revokeRecoveryCode()).resolves.toBe(false);
+  });
+});
+
+// Issue #478 follow-up: the manifest that carries the salt and the wrapped key
+// can be lost while the notes it encrypted stay on disk. Startup has to hear
+// about it, or it opens an empty workspace over them.
+describe('vault setup missing', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('asks for the gate when a vault key is stored but its setup file is gone', async () => {
+    const { getEncryptionState } = await import('@/lib/native/security.js');
+    getEncryptionState.mockResolvedValue({
+      enabled: false,
+      unlocked: false,
+      setupMissing: true,
+    });
+    const {
+      encryptionIsConfigured,
+      encryptionNeedsGate,
+      isVaultSetupMissing,
+    } = await import('@/utils/crypto/encryption.js');
+
+    await expect(encryptionIsConfigured()).resolves.toBe(false);
+    expect(isVaultSetupMissing()).toBe(true);
+    await expect(encryptionNeedsGate()).resolves.toBe(true);
+  });
+
+  it('stays out of the way on a first run', async () => {
+    const { getEncryptionState } = await import('@/lib/native/security.js');
+    getEncryptionState.mockResolvedValue({
+      enabled: false,
+      unlocked: false,
+      setupMissing: false,
+    });
+    const { encryptionNeedsGate, isVaultSetupMissing } = await import(
+      '@/utils/crypto/encryption.js'
+    );
+
+    await expect(encryptionNeedsGate()).resolves.toBe(false);
+    expect(isVaultSetupMissing()).toBe(false);
+  });
+});
+

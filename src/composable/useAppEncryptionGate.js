@@ -3,6 +3,7 @@ import { useRoute } from 'vue-router';
 import {
   tryRestoreKeyFromSafeStorage,
   encryptionIsConfigured,
+  encryptionNeedsGate,
   isKeyLoaded,
   reconcileFolderVault,
 } from '@/utils/crypto/encryption.js';
@@ -83,7 +84,7 @@ export function useAppEncryptionGate({ finishWorkspaceInit, onUnlockError }) {
     const configured =
       configuredOverride !== undefined
         ? configuredOverride
-        : await encryptionIsConfigured();
+        : await encryptionNeedsGate();
     appEncryptionGate.show = configured && !isKeyLoaded();
   };
 

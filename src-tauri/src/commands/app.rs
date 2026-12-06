@@ -540,6 +540,16 @@ pub(crate) fn helper_relaunch(app: AppHandle) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Quit for real. The encryption gate has no way out by design (a locked vault
+/// must not show notes behind it), so it needs this: a window the user cannot
+/// close must never force them to kill the process.
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn helper_quit(app: AppHandle) -> Result<(), AppError> {
+    app.exit(0);
+    Ok(())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn helper_get_path(

@@ -189,6 +189,32 @@
             }}</span
           >
         </div>
+        <!-- This device cannot remember the vault key (OS key storage
+             unavailable, e.g. Flatpak without a secrets portal): every launch
+             asks for it. Nudge the user to store a recovery code now, while
+             the app is unlocked, so they cannot get locked out. -->
+        <div
+          v-if="vaultKeyPersistFailed"
+          class="rounded-lg bg-amber-100 dark:bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300"
+          role="alert"
+        >
+          <p>
+            {{
+              translations.settings.vaultKeyPersistWarning ||
+              'This device is not saving your vault key (OS key storage is unavailable), so you unlock it by hand at every launch. Use “Vault recovery code” below to store a code you can enter anywhere.'
+            }}
+          </p>
+          <div class="mt-2 flex justify-end">
+            <ui-button
+              class="text-xs"
+              variant="secondary"
+              @click="dismissVaultKeyPersistWarning"
+              >{{
+                translations.value.dialog?.close || 'Dismiss'
+              }}</ui-button
+            >
+          </div>
+        </div>
         <p
           v-if="encryptionError"
           id="encryption-error"
@@ -237,6 +263,15 @@
             >{{
               translations.settings.showRecoveryCode ||
               'Vault recovery code'
+            }}</ui-button
+          >
+          <ui-button
+            class="text-sm"
+            :disabled="encryptionBusy || !keyLoaded"
+            @click="revokeRecoveryCode"
+            >{{
+              translations.settings.revokeRecoveryCode ||
+              'Revoke recovery code'
             }}</ui-button
           >
         </div>
@@ -758,6 +793,9 @@ import {
   changePassphrase,
   verifyPassphrase,
   generateRecoveryCode,
+  revokeRecoveryCode as revokeRecoveryCodeNative,
+  vaultKeyPersistFailedAt,
+  clearVaultKeyPersistFailed,
 } from '@/utils/crypto/encryption.js';
 import SettingsGroup from '@/components/settings/SettingsGroup.vue';
 import SettingsRow from '@/components/settings/SettingsRow.vue';
@@ -887,6 +925,16 @@ export default {
     onMounted(scrollToSyncSection);
     watch(() => route.query.section, scrollToSyncSection);
 
+    onMounted(async () => {
+      // Only meaningful when the previous unlock failed to persist the key.
+      vaultKeyPersistFailed.value = (await vaultKeyPersistFailedAt()) > 0;
+    });
+
+    async function dismissVaultKeyPersistWarning() {
+      vaultKeyPersistFailed.value = false;
+      await clearVaultKeyPersistFailed();
+    }
+
     onMounted(() => {
       if (accountStore.isAuthenticated && !accountStore.subscription) {
         getAccount({ baseUrl: accountStore.serverUrl })
@@ -1011,6 +1059,7 @@ export default {
     const recoveryCode = ref('');
     const encryptionProgress = ref({ phase: '', processed: 0, total: 0 });
     const encryptionError = ref('');
+    const vaultKeyPersistFailed = ref(false);
     const encryptionProgressPercent = computed(() => {
       const total = encryptionProgress.value.total || 0;
       if (!total) return 0;
@@ -1040,6 +1089,30 @@ export default {
           );
       }
     });
+    async function revokeRecoveryCode() {
+      const t = translations.value;
+      dialog.confirm({
+        title: t.settings.revokeRecoveryCode || 'Revoke recovery code',
+        body:
+          t.settings.revokeRecoveryCodeBody ||
+          'The recovery code for this vault will stop working immediately. Your vault key is unaffected, and you can generate a new code afterwards.',
+        okText: t.settings.revoke || 'Revoke',
+        cancelText: t.settings.cancel || 'Cancel',
+        onConfirm: async () => {
+          const revoked = await revokeRecoveryCodeNative();
+          dialog.alert({
+            title: t.settings.alertTitle || 'Alert',
+            body: revoked
+              ? t.settings.revokeRecoveryCodeDone ||
+                'The vault recovery code has been revoked.'
+              : t.settings.revokeRecoveryCodeNone ||
+                'There was no recovery code to revoke.',
+            okText: t.dialog?.close || 'Close',
+          });
+        },
+      });
+    }
+
     async function changeEncryptionPassphrase() {
       if (encryptionBusy.value) return;
       encryptionError.value = '';
@@ -1170,6 +1243,10 @@ export default {
               return;
             }
             recoveryCode.value = code;
+            // A stored code is the way back in, so the persist-failure
+            // warning has served its purpose.
+            vaultKeyPersistFailed.value = false;
+            clearVaultKeyPersistFailed();
           } catch (e) {
             dialog.alert({
               title: t.settings.alertTitle || 'Alert',
@@ -1243,10 +1320,13 @@ export default {
       encryptionBusy,
       encryptionProgress,
       encryptionError,
+      vaultKeyPersistFailed,
+      dismissVaultKeyPersistWarning,
       encryptionProgressPercent,
       encryptionProgressLabel,
       changeEncryptionPassphrase,
       showRecoveryCode,
+      revokeRecoveryCode,
       recoveryCode,
       toggleSpotlight,
     };

@@ -44,6 +44,9 @@ pub(crate) struct EncryptionStateResult {
     pub(crate) unlocked: bool,
     pub(crate) app_enabled: bool,
     pub(crate) app_unlocked: bool,
+    /// True when a vault key was set on this device but its setup file is gone:
+    /// the notes it encrypted are still on disk and cannot be opened.
+    pub(crate) setup_missing: bool,
 }
 
 #[derive(Serialize, specta::Type)]
@@ -52,6 +55,11 @@ pub(crate) struct EncryptionSubmitResult {
     pub(crate) ok: bool,
     pub(crate) error: Option<String>,
     pub(crate) state: EncryptionStateResult,
+    /// Recovery code for a vault this call just created (64 hex chars), so the
+    /// UI can put it in the user's hands before the first note is written.
+    /// Never returned for an existing vault: it is minted once, at creation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) recovery_code: Option<String>,
 }
 
 fn is_ignored_asset_entry(name: &str) -> bool {
@@ -171,13 +179,31 @@ pub(crate) fn encryption_get_state(
 ) -> Result<EncryptionStateResult, AppError> {
     let enabled = app_encryption_manifest_path(&app, state.inner())?.exists();
     let unlocked = current_app_key(state.inner())?.is_some();
+    // A vault key was stored on this device but the manifest is gone: the
+    // notes it encrypted are still on disk, unreadable. Report it so the app
+    // stops at the gate instead of opening an empty workspace over them.
+    let setup_missing = vault_setup_missing_core(
+        enabled,
+        state
+            .cache
+            .secure_blobs
+            .has_blob_on_disk(state.inner(), VAULT_KEY_BLOB),
+    );
 
     Ok(EncryptionStateResult {
         enabled,
         unlocked,
         app_enabled: enabled,
         app_unlocked: unlocked,
+        setup_missing,
     })
+}
+
+/// A vault key was stored here (its blob is on disk) yet the manifest that
+/// carries the salt and the wrapped key is gone: the vault exists but its setup
+/// is missing, so starting as if nothing was ever encrypted would hide the notes.
+fn vault_setup_missing_core(manifest_exists: bool, vault_key_stored: bool) -> bool {
+    !manifest_exists && vault_key_stored
 }
 
 #[tauri::command]
@@ -194,6 +220,10 @@ pub(crate) async fn encryption_submit_password(
     assert_not_locked(state.inner())?;
 
     let manifest_path = app_encryption_manifest_path(&app, state.inner())?;
+    // Set only on the branch that creates the vault: a recovery code minted at
+    // creation is the one artifact that can reopen notes whose passphrase was
+    // never seen by the user (a minted, keyring-only vault).
+    let mut new_recovery_code: Option<String> = None;
     if manifest_path.exists() {
         let manifest = load_encryption_manifest(&manifest_path)?
             .ok_or_else(|| AppError::Other("Encryption manifest is missing.".into()))?;
@@ -218,21 +248,27 @@ pub(crate) async fn encryption_submit_password(
         s.active = true;
     } else if create_if_missing {
         let password_for_task = password.clone();
-        let (manifest, key, kek) = tokio::task::spawn_blocking(move || {
+        let (mut manifest, key, kek) = tokio::task::spawn_blocking(move || {
             create_encryption_manifest(APP_ENCRYPTION_SCOPE, APP_PASSWORD_CHECK, &password_for_task)
         })
         .await
         .map_err(to_error)??;
+        // Mint the recovery wrap before the manifest is written, so a vault can
+        // never exist without a way back in: a code returned to the UI here is
+        // the difference between a locked vault and a lost one.
+        let recovery_code = generate_recovery_code(&mut manifest, &key)?;
         write_encryption_manifest(&manifest_path, &manifest)?;
         populate_key_ring(state.inner(), &manifest, &kek)?;
         let mut s = state.crypto.session.write()?;
         s.app_data_key = Some(key);
         s.active = true;
+        new_recovery_code = Some(recovery_code);
     } else {
         return Ok(EncryptionSubmitResult {
             ok: false,
             error: Some("Encryption is not enabled.".to_string()),
             state: encryption_get_state(app, state)?,
+            recovery_code: None,
         });
     }
 
@@ -245,6 +281,7 @@ pub(crate) async fn encryption_submit_password(
         ok: true,
         error: None,
         state: encryption_get_state(app, state)?,
+        recovery_code: new_recovery_code,
     })
 }
 
@@ -289,6 +326,7 @@ pub(crate) async fn encryption_change_passphrase(
         ok: true,
         error: None,
         state: encryption_get_state(app, state)?,
+        recovery_code: None,
     })
 }
 
@@ -915,6 +953,27 @@ pub(crate) fn encryption_generate_recovery_code(
     Ok(RecoveryCodeResult { code })
 }
 
+/// Drop the stored recovery wrap, so the code minted for this vault (and any
+/// earlier one) can no longer unlock it. The vault key still works; a fresh
+/// code can be generated afterwards. Requires an unlocked app.
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn encryption_revoke_recovery_code(
+    app: AppHandle,
+    state: State<AppState>,
+) -> Result<bool, AppError> {
+    let manifest_path = app_encryption_manifest_path(&app, state.inner())?;
+    let mut manifest = load_encryption_manifest(&manifest_path)?
+        .ok_or_else(|| AppError::Other("Encryption is not enabled.".into()))?;
+    current_app_key(state.inner())?.ok_or_else(|| AppError::Other("App is locked.".into()))?;
+
+    let revoked = revoke_recovery_code(&mut manifest);
+    if revoked {
+        write_encryption_manifest(&manifest_path, &manifest)?;
+    }
+    Ok(revoked)
+}
+
 /// Recover the app encryption key with a previously-generated recovery code;
 /// on success the app is unlocked as with the passphrase.
 #[tauri::command]
@@ -945,6 +1004,7 @@ pub(crate) fn encryption_recover_with_code(
         ok: true,
         error: None,
         state: encryption_get_state(app, state)?,
+        recovery_code: None,
     })
 }
 
@@ -1053,6 +1113,7 @@ pub(crate) async fn encryption_adopt_key_params(
         ok: true,
         error: None,
         state: encryption_get_state(app, state)?,
+        recovery_code: None,
     })
 }
 
@@ -1502,6 +1563,17 @@ mod tests {
         assert_eq!(value["meta"]["sequence"], 0);
         assert_eq!(value["iv"], "aabb");
         assert_eq!(value["enc"], "QQ==");
+    }
+
+    /// Issue #478 follow-up: with the manifest deleted the app opened as a fresh
+    /// vault over the encrypted notes still on disk. The gate needs the state to
+    /// say the setup file is gone, not that nothing was ever encrypted.
+    #[test]
+    fn vault_setup_is_missing_only_without_a_manifest_and_with_a_stored_key() {
+        assert!(vault_setup_missing_core(false, true));
+        assert!(!vault_setup_missing_core(true, true));
+        assert!(!vault_setup_missing_core(false, false));
+        assert!(!vault_setup_missing_core(true, false));
     }
 
 }

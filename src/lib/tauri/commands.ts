@@ -88,6 +88,7 @@ const commandAliases = {
   'encryption:remoteParamsDiffer': 'encryption_remote_params_differ',
   'encryption:rotateKey': 'encryption_rotate_key',
   'encryption:generateRecoveryCode': 'encryption_generate_recovery_code',
+  'encryption:revokeRecoveryCode': 'encryption_revoke_recovery_code',
   'encryption:recoverWithCode': 'encryption_recover_with_code',
 
   'assetCrypto:decryptAssetStream': 'encryption_decrypt_asset_stream',
@@ -328,6 +329,7 @@ function normalizePayload(channel: Channel, payload: Payload): Record<string, un
       return {};
     case 'encryption:rotateKey':
     case 'encryption:generateRecoveryCode':
+    case 'encryption:revokeRecoveryCode':
       return {};
     case 'encryption:recoverWithCode':
       return withKeyVariants('code', payload?.code);

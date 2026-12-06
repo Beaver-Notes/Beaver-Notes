@@ -11,6 +11,9 @@ import {
   remoteParamsDiffer,
   generateRecoveryCode as generateRecoveryCodeNative,
   recoverWithCode,
+  revokeRecoveryCode as revokeRecoveryCodeNative,
+  recordFailure,
+  resetFailures,
 } from '@/lib/native/security.js';
 import {
   loadSecureBlob,
@@ -23,25 +26,32 @@ import { logger } from '@/utils/logger';
 const state = {
   enabled: false,
   loaded: false,
+  // A vault key was set on this device, but the manifest that carries the salt
+  // and the wrapped key is gone: the notes are still on disk and unreadable.
+  setupMissing: false,
 };
 let _restoreInFlight = null;
 const BLOB_KEY = 'encryptionPassphraseBlob';
-
-function generateRandomPassphrase() {
-  const buf = new Uint8Array(32);
-  crypto.getRandomValues(buf);
-  return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
-}
 
 async function refreshState() {
   const next = await getEncryptionState();
   state.enabled = !!next?.enabled;
   state.loaded = !!next?.unlocked;
+  state.setupMissing = !!next?.setupMissing;
   return next;
 }
 
 export function isEncryptionEnabled() {
   return state.enabled;
+}
+
+/**
+ * True when this device holds a vault whose setup file is missing: the app must
+ * stay at the gate and say so, because opening normally shows an empty
+ * workspace while the encrypted notes sit on disk behind it.
+ */
+export function isVaultSetupMissing() {
+  return state.setupMissing;
 }
 
 export function isKeyLoaded() {
@@ -59,21 +69,12 @@ export async function ensureKeyReadyForWrite() {
         'This sync folder has an encrypted vault. Join it (or decline) before editing notes.'
       );
     }
-    // Auto-minting mints a passphrase nobody chose: the onboarding vault step
-    // then takes the unlock path and rejects the typed key with
-    // "Wrong password.", with no way out of the wizard. A cloud seed can pull
-    // notes before that step runs, so refuse the write and let onboarding ask
-    // for the key first.
-    if (!getSettingSync('onboardingCompleted')) {
-      throw new Error('Set a vault key before writing notes.');
-    }
-    const result = await setupEncryption(generateRandomPassphrase());
-    if (!result.ok) {
-      throw new Error(
-        'Encryption setup failed: ' + (result.error || 'Unknown error')
-      );
-    }
-    return true;
+    // Never mint a vault key here. A minted key is one nobody typed and never
+    // sees: its only copy is the keyring blob, so when the keyring is gone the
+    // notes it encrypted are unreachable and the gate asks for 64 characters
+    // that cannot be produced. Refuse the write and let onboarding / the gate
+    // ask for the key instead.
+    throw new Error('Set a vault key before writing notes.');
   }
   if (next?.unlocked) return true;
 
@@ -100,8 +101,10 @@ export async function reconcileFolderVault() {
 }
 
 export async function setupEncryption(passphrase) {
+  // The key is always the user's: minting one here would create a vault whose
+  // key only the keyring knows, and losing the keyring would lose the notes.
   if (!passphrase?.trim()) {
-    passphrase = generateRandomPassphrase();
+    return { ok: false, error: 'Enter a vault key.' };
   }
 
   try {
@@ -162,11 +165,48 @@ export async function setupEncryption(passphrase) {
         logger.warn('[encryption] sync key-params publish failed:', e);
       }
     }
-    return { ok: true };
+    // Carries the code minted with the vault (null for an existing one): the
+    // caller must show it, or the notes have no way back once the keyring goes.
+    return { ok: true, recoveryCode: result?.recoveryCode || null };
   } catch (err) {
     logger.error('[encryption] setup failed:', err);
     return { ok: false, error: errorMessage(err) || 'Unable to unlock this vault.' };
   }
+}
+
+/**
+ * Turn a failed unlock into the gate's result: the vault-key wording, the native
+ * failure counter (the counter `assert_not_locked` reads) and the lockout message
+ * once the attempts run out. The native command rejects for a wrong key rather
+ * than returning `ok: false`, so both paths land here.
+ */
+async function wrongKeyResult(message) {
+  const text = message || '';
+  // The native side names this failure "Wrong password."; in this app the only
+  // password that opens notes is the vault key, so never show a word the user
+  // was told not to need.
+  if (!/password/i.test(text)) {
+    // Not a rejected key (IPC gone, a native error): nothing to count.
+    return { ok: false, error: text || 'Wrong vault key.' };
+  }
+  // Every wrong key is counted natively; the same counter is what makes
+  // `assert_not_locked` refuse later attempts, so the gate cannot be used as a
+  // fast guessing oracle.
+  const throttle = await recordFailure().catch(() => null);
+  if (throttle?.locked) {
+    const seconds = Math.max(1, Math.ceil(throttle.lockoutSeconds || 0));
+    return {
+      ok: false,
+      error: `Too many incorrect attempts. Try again in ${seconds} second(s).`,
+      locked: true,
+      lockoutSeconds: throttle.lockoutSeconds,
+    };
+  }
+  return {
+    ok: false,
+    error: throttle?.warn ? `Wrong vault key. ${throttle.failCount} failed attempts.` : 'Wrong vault key.',
+    locked: false,
+  };
 }
 
 export async function verifyPassphrase(passphrase) {
@@ -177,11 +217,23 @@ export async function verifyPassphrase(passphrase) {
   try {
     const result = await submitEncryptionPassword(passphrase, false);
     if (!result?.ok) {
-      return { ok: false, error: errorMessage(result?.error) || 'Wrong vault key.' };
+      return await wrongKeyResult(errorMessage(result?.error));
     }
-    persistSecureBlobInBackground(BLOB_KEY, passphrase, 'encryption');
+    // A correct key clears the count, so a user who mistyped a few times is
+    // never locked out for it afterwards.
+    await resetFailures().catch(() => {});
+    const stored = await persistSecureBlobInBackground(BLOB_KEY, passphrase, 'encryption');
     state.enabled = !!result?.state?.enabled;
     state.loaded = !!result?.state?.unlocked;
+    if (stored === false) {
+      // The keyring refused the write (Flatpak with no secrets portal, a dead
+      // keyring): this device will ask for the key at every launch. Record it
+      // so Settings can nudge the user to store a recovery code while unlocked.
+      try {
+        const { setSetting } = await import('@/lib/settings');
+        await setSetting(VAULT_KEY_PERSIST_FAILED_KEY, Date.now());
+      } catch {}
+    }
     // Same sequence as setupEncryption: fetch server params, adopt with the
     // passphrase, never auto-publish (see setupEncryption).
     const { fetchCloudKeyParams } = await import('@/utils/sync/vault-key-params.js');
@@ -189,11 +241,15 @@ export async function verifyPassphrase(passphrase) {
     await reconcileSyncKeyParams(passphrase).catch((e) =>
       logger.warn('[encryption] sync key-params reconcile failed:', e)
     );
-    return { ok: true };
+    // false means the keyring refused the write: the gate warns the user
+    // before this session ends, because the next launch will ask again.
+    return { ok: true, stored: stored !== false };
   } catch (err) {
     const msg = err?.message || String(err);
     logger.error('[encryption] verify failed:', msg);
-    return { ok: false, error: msg };
+    // A rejected unlock lands here: count it and answer with the vault-key
+    // wording, never the native one.
+    return await wrongKeyResult(msg);
   }
 }
 
@@ -308,6 +364,27 @@ export async function publishLocalKeyParamsToFolder() {
 
 const DECLINED_JOIN_KEY = 'vaultJoinDeclinedPath';
 
+/// Set when the keyring refused to persist the vault key. Truthy means this
+/// device cannot remember the key, so the user should store a recovery code
+/// (Settings → Security) while they can still unlock — the gap that locked
+/// Flatpak users out of their notes in issue #478.
+const VAULT_KEY_PERSIST_FAILED_KEY = 'vaultKeyPersistFailedAt';
+
+export async function vaultKeyPersistFailedAt() {
+  try {
+    return getSettingSync(VAULT_KEY_PERSIST_FAILED_KEY) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function clearVaultKeyPersistFailed() {
+  try {
+    const { setSetting } = await import('@/lib/settings');
+    await setSetting(VAULT_KEY_PERSIST_FAILED_KEY, 0);
+  } catch {}
+}
+
 export function getDeclinedVaultJoinPath() {
   try {
     return getSettingSync(DECLINED_JOIN_KEY) || '';
@@ -383,6 +460,16 @@ export async function encryptionIsConfigured() {
   return !!next?.enabled;
 }
 
+/**
+ * True when the gate has something to ask: a configured vault whose key is not
+ * loaded here, or a vault whose setup file is missing. Startup callers defer
+ * the workspace until the gate has been answered.
+ */
+export async function encryptionNeedsGate() {
+  const next = await refreshState();
+  return !!next?.enabled || !!next?.setupMissing;
+}
+
 export async function encryptContent(contentObj) {
   const plaintext = new TextEncoder().encode(JSON.stringify(contentObj));
   const envelope = await encryptNotePayload(Array.from(plaintext));
@@ -431,6 +518,20 @@ export { encryptContent as encryptPayload, decryptContent as decryptPayload };
 export async function generateRecoveryCode() {
   const result = await generateRecoveryCodeNative();
   return result?.code || null;
+}
+
+/**
+ * Delete the stored recovery wrap. Every code minted for this vault stops
+ * working immediately; the vault key is unaffected and a new code can be
+ * generated. Returns true when a code was actually revoked.
+ */
+export async function revokeRecoveryCode() {
+  try {
+    return !!(await revokeRecoveryCodeNative());
+  } catch (e) {
+    logger.warn('[encryption] revoke recovery code failed:', e);
+    return false;
+  }
 }
 
 export async function recoverWithRecoveryCode(code) {

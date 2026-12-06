@@ -33,6 +33,12 @@ export const commands = {
 	changeMenuVisibility: (visible: boolean) => typedError<null, AppError>(__TAURI_INVOKE("change_menu_visibility", { visible })),
 	appReady: () => typedError<null, AppError>(__TAURI_INVOKE("app_ready")),
 	helperRelaunch: () => typedError<null, AppError>(__TAURI_INVOKE("helper_relaunch")),
+	/**
+	 *  Quit for real. The encryption gate has no way out by design (a locked vault
+	 *  must not show notes behind it), so it needs this: a window the user cannot
+	 *  close must never force them to kill the process.
+	 */
+	helperQuit: () => typedError<null, AppError>(__TAURI_INVOKE("helper_quit")),
 	helperGetPath: (name: string) => typedError<string, AppError>(__TAURI_INVOKE("helper_get_path", { name })),
 	helperIsDarkTheme: () => typedError<boolean, AppError>(__TAURI_INVOKE("helper_is_dark_theme")),
 	showEditContextMenu: (x: number | null, y: number | null) => typedError<null, AppError>(__TAURI_INVOKE("show_edit_context_menu", { x, y })),
@@ -132,8 +138,8 @@ export const commands = {
 	assetCryptoClearPassphrase: () => typedError<null, AppError>(__TAURI_INVOKE("asset_crypto_clear_passphrase")),
 	assetCryptoMigrateDir: () => typedError<AssetMigrationResult, AppError>(__TAURI_INVOKE("asset_crypto_migrate_dir")),
 	encryptionGetState: () => typedError<EncryptionStateResult, AppError>(__TAURI_INVOKE("encryption_get_state")),
-	encryptionSubmitPassword: (password: string, createIfMissing: boolean | null) => typedError<EncryptionSubmitResult, AppError>(__TAURI_INVOKE("encryption_submit_password", { password, createIfMissing })),
-	encryptionChangePassphrase: (currentPassword: string, newPassword: string) => typedError<EncryptionSubmitResult, AppError>(__TAURI_INVOKE("encryption_change_passphrase", { currentPassword, newPassword })),
+	encryptionSubmitPassword: (password: string, createIfMissing: boolean | null) => typedError<EncryptionSubmitResult_Serialize, AppError>(__TAURI_INVOKE("encryption_submit_password", { password, createIfMissing })),
+	encryptionChangePassphrase: (currentPassword: string, newPassword: string) => typedError<EncryptionSubmitResult_Serialize, AppError>(__TAURI_INVOKE("encryption_change_passphrase", { currentPassword, newPassword })),
 	encryptionEnable: (password: string) => typedError<null, AppError>(__TAURI_INVOKE("encryption_enable", { password })),
 	encryptionUnlock: (password: string) => typedError<null, AppError>(__TAURI_INVOKE("encryption_unlock", { password })),
 	encryptionLock: () => typedError<null, AppError>(__TAURI_INVOKE("encryption_lock")),
@@ -204,7 +210,7 @@ export const commands = {
 	 *  Join vault by adopting shared key params. Works with inactive session (fresh device).
 	 *  Wrong passphrase returns WrongPassword, touches no vault state.
 	 */
-	encryptionAdoptKeyParams: (passphrase: string, keyParams: string | null) => typedError<EncryptionSubmitResult, AppError>(__TAURI_INVOKE("encryption_adopt_key_params", { passphrase, keyParams })),
+	encryptionAdoptKeyParams: (passphrase: string, keyParams: string | null) => typedError<EncryptionSubmitResult_Serialize, AppError>(__TAURI_INVOKE("encryption_adopt_key_params", { passphrase, keyParams })),
 	/**
 	 *  True when the configured sync source holds key params differing from the
 	 *  local manifest (or no local manifest exists).
@@ -411,12 +417,35 @@ export type EncryptionStateResult = {
 	unlocked: boolean,
 	appEnabled: boolean,
 	appUnlocked: boolean,
+	/**  True when a vault key was set on this device but its setup file is gone:
+	 * the notes it encrypted are still on disk and cannot be opened. */
+	setupMissing: boolean,
 };
 
-export type EncryptionSubmitResult = {
+export type EncryptionSubmitResult = EncryptionSubmitResult_Serialize | EncryptionSubmitResult_Deserialize;
+
+export type EncryptionSubmitResult_Deserialize = {
 	ok: boolean,
 	error: string | null,
 	state: EncryptionStateResult,
+	/**
+	 *  Recovery code for a vault this call just created (64 hex chars), so the
+	 *  UI can put it in the user's hands before the first note is written.
+	 *  Never returned for an existing vault: it is minted once, at creation.
+	 */
+	recoveryCode: string | null,
+};
+
+export type EncryptionSubmitResult_Serialize = {
+	ok: boolean,
+	error: string | null,
+	state: EncryptionStateResult,
+	/**
+	 *  Recovery code for a vault this call just created (64 hex chars), so the
+	 *  UI can put it in the user's hands before the first note is written.
+	 *  Never returned for an existing vault: it is minted once, at creation.
+	 */
+	recoveryCode?: string | null,
 };
 
 export type FailureResult = {

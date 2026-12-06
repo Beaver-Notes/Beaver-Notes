@@ -46,8 +46,13 @@ pub(crate) const SETTINGS_STORE: &str = "settings.json";
 pub(crate) const DATA_STORE: &str = "data.json";
 pub(crate) const AUTH_STORE: &str = "auth.json";
 pub(crate) const SAFE_STORAGE_SERVICE: &str = "com.beavernotes.beaver-notes";
+/// The vault key as the app stores it. This one blob is the only durable proof
+/// that a vault key was set on this device: the manifest can be lost while the
+/// notes it encrypted stay on disk, and the app must say so instead of starting
+/// over an empty workspace.
+pub(crate) const VAULT_KEY_BLOB: &str = "encryptionPassphraseBlob";
 pub(crate) const ALLOWED_BLOB_KEYS: &[&str] = &[
-    "encryptionPassphraseBlob",
+    VAULT_KEY_BLOB,
     "beaverAccountSession",
     "beaverAccountProfile",
     "beaverAccountDeviceId",

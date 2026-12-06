@@ -785,6 +785,13 @@ pub(crate) fn generate_recovery_code(
     Ok(hex::encode(recovery))
 }
 
+/// Drop the recovery wrap, invalidating every code minted so far. Regenerating
+/// afterwards mints a fresh one; without this a leaked code stayed valid
+/// forever, because the wrap survives passphrase changes.
+pub(crate) fn revoke_recovery_code(manifest: &mut EncryptionManifest) -> bool {
+    manifest.recovery_kek.take().is_some()
+}
+
 /// Recover the items key from a previously-generated recovery code (64 hex
 /// chars) matching `generate_recovery_code` for the same manifest.
 pub(crate) fn recover_key_from_code(
@@ -1347,6 +1354,34 @@ mod tests {
             Some(&params_b),
             &manifest_a
         ));
+    }
+
+    #[test]
+    fn revoke_recovery_code_invalidates_the_code_and_allows_a_new_one() {
+        let (mut manifest, data_key, _) =
+            create_encryption_manifest(APP_ENCRYPTION_SCOPE, APP_PASSWORD_CHECK, "pw")
+                .expect("manifest");
+        let code = generate_recovery_code(&mut manifest, &data_key).expect("recovery");
+        assert!(recover_key_from_code(&manifest, &code).is_ok());
+
+        assert!(revoke_recovery_code(&mut manifest), "wrap was present");
+        assert!(manifest.recovery_kek.is_none());
+        assert!(
+            recover_key_from_code(&manifest, &code).is_err(),
+            "a revoked code must never unlock again"
+        );
+        assert!(
+            !revoke_recovery_code(&mut manifest),
+            "revoking twice is a no-op, not an error"
+        );
+
+        let fresh = generate_recovery_code(&mut manifest, &data_key).expect("new code");
+        assert_ne!(fresh, code);
+        assert_eq!(
+            recover_key_from_code(&manifest, &fresh).expect("fresh code"),
+            data_key
+        );
+        assert!(recover_key_from_code(&manifest, &code).is_err());
     }
 
     #[test]
