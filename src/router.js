@@ -9,7 +9,6 @@ import SettingsAbout from './pages/settings/About.vue';
 import SettingsLabels from './pages/settings/Labels.vue';
 import SettingsAccount from './pages/settings/Account.vue';
 import SettingsTeamAdmin from './pages/settings/TeamAdmin.vue';
-import { PAID_FEATURES_ENABLED } from '@/utils/paid-features';
 import VerifyEmail from './pages/VerifyEmail.vue';
 import ResetPassword from './pages/ResetPassword.vue';
 import Home from './pages/Index.vue';
@@ -67,20 +66,20 @@ const routes = [
         name: 'Settings-Appearance',
         component: SettingsAppearance,
       },
-      ...(PAID_FEATURES_ENABLED
-        ? [
-            {
-              path: 'account',
-              name: 'Settings-Account',
-              component: SettingsAccount,
-            },
-            {
-              path: 'workspace',
-              name: 'Settings-Workspace',
-              component: SettingsTeamAdmin,
-            },
-          ]
-        : []),
+      // Registered always: the pages handle a signed-out/free account, and the
+      // release flag only gates teasers (same class as C-38/C-40). A built app
+      // with the flag on had no account settings at all, so the vault-key
+      // change and device list were unreachable (C-42).
+      {
+        path: 'account',
+        name: 'Settings-Account',
+        component: SettingsAccount,
+      },
+      {
+        path: 'workspace',
+        name: 'Settings-Workspace',
+        component: SettingsTeamAdmin,
+      },
       {
         path: 'shortcuts',
         name: 'Settings-Shortcuts',

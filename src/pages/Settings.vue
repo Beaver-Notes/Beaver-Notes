@@ -128,7 +128,6 @@ import { useRoute, useRouter } from 'vue-router';
 import { useTranslations } from '@/composable/useTranslations';
 import { useAccountStore } from '@/store/account';
 import { PLAN_NAMES } from '@/lib/api/types';
-import { PAID_FEATURES_ENABLED } from '@/utils/paid-features';
 
 const { translations } = useTranslations();
 const accountStore = useAccountStore();
@@ -171,17 +170,18 @@ const settings = computed(() => {
         'accessibility',
       ],
     },
-    ...(PAID_FEATURES_ENABLED
-      ? {
-          'Settings-Account': {
-            name: t.settings.account || 'Account',
-            icon: 'riUserLine',
-            path: '/settings/account',
-            keywords: [t.settings.account?.toLowerCase() || 'account'],
-          },
-        }
-      : {}),
-    ...(PAID_FEATURES_ENABLED && hasTeamPlan.value
+    // Always listed: the page renders its own signed-out/free state, and the
+    // release flag only gates teasers (same class as C-38/C-40). A built app
+    // that gated the entry had the account page registered but unreachable,
+    // so `#/settings/account` rendered a dash title and vault key / device
+    // management were hanging off nothing (C-42).
+    'Settings-Account': {
+      name: t.settings.account || 'Account',
+      icon: 'riUserLine',
+      path: '/settings/account',
+      keywords: [t.settings.account?.toLowerCase() || 'account'],
+    },
+    ...(hasTeamPlan.value
       ? {
           'Settings-Workspace': {
             name: t.settings.workspace || 'Workspace',
