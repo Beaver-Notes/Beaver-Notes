@@ -172,8 +172,19 @@ const settingDefs = {
 // stays the source of truth.
 let mirrorNamespace = '';
 
+// Last authoritative value mirrored for each key. The namespace only becomes
+// known once the `app:directory` IPC answers — after mount — so every read and
+// write before that lands in the placeholder namespace. Those values are
+// re-mirrored the moment the real namespace arrives, or the mirror would stay
+// empty for the rest of the session and each restart would fall back to the
+// defaults.
+const mirroredValues = new Map();
+
 export function setSettingsMirrorNamespace(namespace) {
-  mirrorNamespace = namespace ? `${namespace}::` : '';
+  const next = namespace ? `${namespace}::` : '';
+  if (next === mirrorNamespace) return;
+  mirrorNamespace = next;
+  for (const [key, value] of mirroredValues) writeMirror(key, value);
 }
 
 function getSettingDef(key) {
@@ -194,7 +205,7 @@ export function settingsMirrorKey(legacyKey) {
   return mirrorKey(legacyKey);
 }
 
-function mirrorToLocalStorage(key, value) {
+function writeMirror(key, value) {
   const { legacyKey } = getSettingDef(key);
   if (value == null) {
     localStorage.removeItem(mirrorKey(legacyKey));
@@ -207,6 +218,11 @@ function mirrorToLocalStorage(key, value) {
   }
 
   localStorage.setItem(mirrorKey(legacyKey), String(value));
+}
+
+function mirrorToLocalStorage(key, value) {
+  mirroredValues.set(key, value);
+  writeMirror(key, value);
 }
 
 export function getSettingSync(key) {
@@ -245,11 +261,26 @@ export async function setSetting(key, value) {
   return value;
 }
 
+// Read straight from the settings store and never from the mirror. Hydration is
+// the one reader that has to be authoritative: the mirror can hold a stale
+// pre-namespace value (or the default written before the namespace resolved),
+// and hydrating that back would persist the wrong preference over the real one.
+async function readSettingFromStore(key) {
+  const { defaultValue } = getSettingDef(key);
+  const value = await settingsStorage.get(key, null);
+  return value == null ? defaultValue : value;
+}
+
 export async function hydrateSettingsStore(keys = Object.keys(settingDefs)) {
   const entries = await Promise.all(
     keys.map(async (key) => {
       try {
-        return [key, await getSetting(key)];
+        // Read the store, never the mirror: a mirrored value is only a cache
+        // written before the namespace resolved (or by a pre-namespace build),
+        // so trusting it hydrates the defaults right back over the real value.
+        const value = await readSettingFromStore(key);
+        mirrorToLocalStorage(key, value);
+        return [key, value];
       } catch (err) {
         console.warn(`[settings] Failed to hydrate "${key}":`, err);
         return [key, getSettingDef(key).defaultValue];
@@ -261,6 +292,7 @@ export async function hydrateSettingsStore(keys = Object.keys(settingDefs)) {
 
 export function invalidateSettingMirrors(keys) {
   for (const key of keys) {
-    mirrorToLocalStorage(key, null);
+    mirroredValues.delete(key);
+    writeMirror(key, null);
   }
 }

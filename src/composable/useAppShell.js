@@ -125,6 +125,17 @@ function applyDocumentSettings() {
   document.documentElement.classList.add(getSettingSync('colorScheme'));
 }
 
+// Boot-time sync reads happen before the settings namespace resolves, so they
+// only see defaults. Hydration is authoritative: re-apply it to state that
+// already captured the early values.
+function applyHydratedSettings(appStore, theme, hydrated) {
+  for (const key of Object.keys(appStore.setting)) {
+    if (key in hydrated) appStore.setting[key] = hydrated[key];
+  }
+  applyDocumentSettings();
+  theme.loadTheme();
+}
+
 // App.vue mounts one shell; it owns the live workspace init (the encryption
 // gate's callback and the listener disposer). An account switch re-runs that
 // same closure rather than building a second shell.
@@ -596,21 +607,29 @@ export function useAppShell(onboardingCompleted = true) {
     performance.mark('init:start');
     uiState.workspaceReady = false;
 
+    // Paint before any credential read. On Linux the first keyring access
+    // goes over D-Bus and a blocked bus never answers, leaving #471 blank.
+    retrieved.value = true;
+
     // Credentials became per-account slots; a pre-existing single-account install
     // is adopted into the account index before anything reads a credential, and
     // the store then hydrates from that index.
     try {
       const { migrateSingleAccountToIndex } = await import('@/lib/accounts-migrate');
-      await migrateSingleAccountToIndex();
-      await useAccountStore().hydrateAccounts();
+      // Bounded, so a stalled keystore cannot hold workspace init open.
+      await Promise.race([
+        (async () => {
+          await migrateSingleAccountToIndex();
+          await useAccountStore().hydrateAccounts();
+        })(),
+        new Promise((resolve) => setTimeout(resolve, 5000)),
+      ]);
     } catch (err) {
       console.warn('[app] account migration failed:', err);
     }
 
-    // Set immediately: UI renders while onboarding checked (no white screen).
-    retrieved.value = true;
-
-    await hydrateSettingsStore();
+    const hydratedSettings = await hydrateSettingsStore();
+    applyHydratedSettings(appStore, theme, hydratedSettings);
     void setSetting(
       'spellcheckEnabled',
       getSettingSync('spellcheckEnabled'),

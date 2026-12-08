@@ -29,4 +29,48 @@ describe('issue 471 startup hardening', () => {
     expect(earlyReturn).toBeGreaterThan(-1);
     expect(listener).toBeLessThan(earlyReturn);
   });
+
+  it('re-applies the settings hydration so boot-time reads are not lost', () => {
+    // Boot-time reads happen while the settings mirror namespace is still the
+    // placeholder, so the shell captures defaults; the hydrated values have to
+    // be applied back or the user's choice is dropped on every restart.
+    const shell = source('src/composable/useAppShell.js');
+    expect(shell).toContain(
+      'const hydratedSettings = await hydrateSettingsStore();',
+    );
+    expect(shell).toContain(
+      'applyHydratedSettings(appStore, theme, hydratedSettings);',
+    );
+  });
+
+  it('paints before the keystore reads, and bounds the account adoption', () => {
+    // On Linux the first credential read goes over D-Bus (Secret Service), and
+    // a blocked bus never answers: doing that before `retrieved` leaves the
+    // window up and empty, which is issue 471 in the Flatpak.
+    const shell = source('src/composable/useAppShell.js');
+    const paint = shell.indexOf('retrieved.value = true;');
+    const adoption = shell.indexOf('migrateSingleAccountToIndex()');
+    expect(paint).toBeGreaterThan(-1);
+    expect(adoption).toBeGreaterThan(-1);
+    expect(paint).toBeLessThan(adoption);
+
+    const migrate = shell.indexOf('migrateSingleAccountToIndex()');
+    const race = shell.lastIndexOf('Promise.race(', shell.indexOf('hydrateAccounts()'));
+    const ceiling = shell.indexOf('setTimeout(resolve, 5000)');
+    expect(race).toBeGreaterThan(-1);
+    expect(race).toBeLessThan(migrate);
+    expect(ceiling).toBeGreaterThan(race);
+  });
+
+  it('replaces the blank window with a diagnostic when boot never mounts', () => {
+    // The window must never stay blank with no way out: if nothing mounted
+    // (a stalled native IPC), the guard alone fills #app.
+    const index = source('index.html');
+    expect(index).toContain('<script src="/boot-guard.js" defer></script>');
+
+    const guard = source('public/boot-guard.js');
+    expect(guard).toContain('root.childElementCount > 0');
+    expect(guard).toContain('setTimeout(showBootDiagnostic');
+    expect(guard).toContain('window.location.reload()');
+  });
 });
