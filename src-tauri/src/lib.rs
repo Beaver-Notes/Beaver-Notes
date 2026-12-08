@@ -45,9 +45,46 @@ pub(crate) fn emit_deep_link(app: &tauri::AppHandle, url: &str) {
     }
 }
 
+/// WebKitGTK's web process spins inside fontconfig and never loads a page when
+/// `/etc/fonts/fonts.conf` merges the runtime's fonts with the host's
+/// `/run/host/fonts` and then re-reads the config through `<rescan>`; the window
+/// stays blank with only the native menu drawn (#471). Hand WebKit a plain
+/// directory list instead: no `conf.d`, no `<rescan>`.
+const LINUX_FONTS_CONF: &str = r#"<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <dir>/usr/share/fonts</dir>
+  <dir>/run/host/fonts</dir>
+  <cachedir>/tmp/fccache-beaver-notes</cachedir>
+</fontconfig>
+"#;
+
+/// Writes [`LINUX_FONTS_CONF`] next to the app data and points fontconfig at it.
+/// Must run before GTK initialises, i.e. before `tauri::Builder`, since the
+/// variable is read once when the web process starts.
+#[cfg(target_os = "linux")]
+fn prepare_linux_fontconfig() {
+    let Ok(dir) = crate::shared::app_data_dir() else {
+        return;
+    };
+    let path = dir.join("fonts.conf");
+    if std::fs::read_to_string(&path).unwrap_or_default() != LINUX_FONTS_CONF {
+        if let Err(err) = std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(&path, LINUX_FONTS_CONF))
+        {
+            crate::rs_log!("[startup] fonts.conf not written: {err}");
+            return;
+        }
+    }
+    std::env::set_var("FONTCONFIG_FILE", &path);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     install_rustls_provider();
+
+    #[cfg(target_os = "linux")]
+    prepare_linux_fontconfig();
 
     let cache_dir = std::env::temp_dir().join("beaver-notes-asset-cache");
     let external_open_dir = std::env::temp_dir().join("beaver-notes-open");
@@ -434,4 +471,22 @@ pub fn run() {
 
 fn install_rustls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+
+#[cfg(test)]
+mod linux_fontconfig_tests {
+    use super::LINUX_FONTS_CONF;
+
+    /// What keeps WebKit's web process out of the fontconfig loop is what the
+    /// file leaves out: `conf.d` pulls in the flatpak snippets and `<rescan>`
+    /// makes fontconfig re-read them (#471).
+    #[test]
+    fn fonts_conf_stays_a_plain_directory_list() {
+        assert!(!LINUX_FONTS_CONF.contains("<rescan>"));
+        assert!(!LINUX_FONTS_CONF.contains("conf.d"));
+        assert!(LINUX_FONTS_CONF.contains("<dir>/usr/share/fonts</dir>"));
+        assert!(LINUX_FONTS_CONF.contains("<dir>/run/host/fonts</dir>"));
+        assert!(LINUX_FONTS_CONF.contains("<cachedir>"));
+    }
 }
