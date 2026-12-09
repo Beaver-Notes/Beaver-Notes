@@ -120,3 +120,34 @@ describe('runNoteQuery', () => {
     });
   });
 });
+
+
+describe('runNoteQuery filter normalization', () => {
+  it('forwards an empty label and folder as no filter', async () => {
+    seed([note('1', { title: 'A', updatedAt: 10 })]);
+    vi.mocked(commands.searchQuery).mockResolvedValue({ status: 'ok', data: [] });
+
+    await runNoteQuery('query', { label: '', folderId: '', limit: 20 });
+
+    expect(commands.searchQuery).toHaveBeenCalledWith({
+      query: 'query',
+      label: undefined,
+      folderId: undefined,
+      limit: 20,
+    });
+  });
+
+  it('keeps a real label filter', async () => {
+    seed([note('1', { title: 'A', updatedAt: 10 })]);
+    vi.mocked(commands.searchQuery).mockResolvedValue({ status: 'ok', data: [] });
+
+    await runNoteQuery('query', { label: 'work', limit: 20 });
+
+    expect(commands.searchQuery).toHaveBeenCalledWith({
+      query: 'query',
+      label: 'work',
+      folderId: undefined,
+      limit: 20,
+    });
+  });
+});

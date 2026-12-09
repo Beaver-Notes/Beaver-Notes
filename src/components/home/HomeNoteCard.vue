@@ -22,6 +22,7 @@
         <div class="flex items-start gap-2">
           <div
             data-testid="note-card-title"
+            dir="auto"
             class="text-md font-semibold text-lg block line-clamp leading-tight note-card__title flex-1"
           >
             <ui-highlight-text

@@ -1,4 +1,5 @@
 import { ref, watch } from 'vue';
+import { useNoteStore } from '@/store/note';
 import { runNoteQuery } from '@/utils/note/note-query.js';
 
 /**
@@ -8,8 +9,10 @@ import { runNoteQuery } from '@/utils/note/note-query.js';
  */
 export function useSearchResults(queryRef, optionsRef) {
   const results = ref([]);
+  const noteStore = useNoteStore();
   let requestId = 0;
   let timer = null;
+  let corpusSize = -1;
 
   const run = async () => {
     requestId++;
@@ -21,13 +24,26 @@ export function useSearchResults(queryRef, optionsRef) {
     }
   };
 
+  const schedule = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(run, 120);
+  };
+
+  watch([queryRef, optionsRef], schedule, {
+    // The list is fed from these results: resolve on mount, not on first input.
+    deep: true,
+    immediate: true,
+  });
+
+  // The corpus often loads after mount, and an empty query reads it from the store.
   watch(
-    [queryRef, optionsRef],
-    () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(run, 120);
+    () => Object.keys(noteStore.data).length,
+    (size) => {
+      if (size === corpusSize) return;
+      corpusSize = size;
+      schedule();
     },
-    { deep: true },
+    { immediate: true },
   );
 
   return { results };

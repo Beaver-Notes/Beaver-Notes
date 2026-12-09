@@ -22,10 +22,13 @@ export async function runNoteQuery(query, options = {}) {
     return all.map((note) => ({ note, score: 0 })).slice(0, limit ?? 50);
   }
 
+  // "" from the label picker or folder route means "no filter"; Rust reads
+  // `Some("")` as a real label, and a missing Option field as None.
+  const activeLabel = typeof label === 'string' ? label.trim() : '';
   const result = await commands.searchQuery({
     query: q,
-    label,
-    folderId,
+    label: activeLabel || undefined,
+    folderId: folderId || undefined,
     limit: limit ?? 50,
   });
   if (result.status !== 'ok') return [];
