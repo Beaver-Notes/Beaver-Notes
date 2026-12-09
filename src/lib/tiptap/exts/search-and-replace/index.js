@@ -16,6 +16,8 @@
  * - replace() targets the CURRENT result (upstream always replaced the first).
  * - Decorations are capped (RESULT_DECORATION_CAP) to bound DecorationSet
  *   cost; `results` keeps every match so navigation and replaceAll stay exact.
+ * - Regex is a real mode (`setUseRegex`); a term or flag change restarts
+ *   navigation at the first match.
  */
 import { Extension } from '@tiptap/core';
 import { DecorationSet, Decoration } from '@tiptap/pm/view';
@@ -135,6 +137,8 @@ const SearchAndReplace = Extension.create({
       replaceTerm: '',
       results: [],
       caseSensitive: false,
+      // null = follow `disableRegex`; the find bar's toggle overrides it.
+      useRegex: null,
       resultIndex: 0,
     };
   },
@@ -143,7 +147,10 @@ const SearchAndReplace = Extension.create({
       setSearchTerm:
         (searchTerm) =>
         ({ editor, tr, dispatch }) => {
-          editor.storage.searchAndReplace.searchTerm = searchTerm;
+          const storage = editor.storage.searchAndReplace;
+          storage.searchTerm = searchTerm;
+          // A new term restarts navigation: the old index may be past the end.
+          storage.resultIndex = 0;
           if (dispatch) dispatch(tr.setMeta(BASE_KEY, { rescan: true }));
           return true;
         },
@@ -156,7 +163,18 @@ const SearchAndReplace = Extension.create({
       setCaseSensitive:
         (caseSensitive) =>
         ({ editor, tr, dispatch }) => {
-          editor.storage.searchAndReplace.caseSensitive = caseSensitive;
+          const storage = editor.storage.searchAndReplace;
+          storage.caseSensitive = caseSensitive;
+          storage.resultIndex = 0;
+          if (dispatch) dispatch(tr.setMeta(BASE_KEY, { rescan: true }));
+          return true;
+        },
+      setUseRegex:
+        (useRegex) =>
+        ({ editor, tr, dispatch }) => {
+          const storage = editor.storage.searchAndReplace;
+          storage.useRegex = Boolean(useRegex);
+          storage.resultIndex = 0;
           if (dispatch) dispatch(tr.setMeta(BASE_KEY, { rescan: true }));
           return true;
         },
@@ -211,6 +229,11 @@ const SearchAndReplace = Extension.create({
   addProseMirrorPlugins() {
     const editor = this.editor;
     const { searchResultClass, disableRegex } = this.options;
+    // The find bar's toggle wins over the option; the option is the default.
+    const regexEnabled = () => {
+      const flag = editor.storage.searchAndReplace.useRegex;
+      return flag == null ? !disableRegex : Boolean(flag);
+    };
     let idleRescanTimer = 0;
 
     const clearIdleRescan = () => {
@@ -224,7 +247,7 @@ const SearchAndReplace = Extension.create({
       const storage = editor.storage.searchAndReplace;
       const { decorations, results } = processSearches(
         doc,
-        getRegex(storage.searchTerm, disableRegex, storage.caseSensitive),
+        getRegex(storage.searchTerm, !regexEnabled(), storage.caseSensitive),
         searchResultClass,
       );
       storage.results = results;
@@ -240,11 +263,14 @@ const SearchAndReplace = Extension.create({
         apply(tr, prev) {
           const storage = editor.storage.searchAndReplace;
           const term = storage.searchTerm;
+          const regex = regexEnabled();
           const termChanged =
             term !== basePlugin.lastTerm ||
-            storage.caseSensitive !== basePlugin.lastCase;
+            storage.caseSensitive !== basePlugin.lastCase ||
+            regex !== basePlugin.lastRegex;
           basePlugin.lastTerm = term;
           basePlugin.lastCase = storage.caseSensitive;
+          basePlugin.lastRegex = regex;
           const rescanRequested = Boolean(tr.getMeta(BASE_KEY)?.rescan);
 
           if (!term) {

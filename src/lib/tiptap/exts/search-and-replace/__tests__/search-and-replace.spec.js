@@ -151,6 +151,37 @@ describe('search-and-replace fork (large-doc safe)', () => {
     expect(editor.state.doc.textContent).toBe('fish dog fish dog fish');
   });
 
+  it('setUseRegex makes the term a real pattern', () => {
+    const editor = makeEditor('<p>cat cot cut</p>');
+    // Literal mode: "c.t" is just text and matches nothing.
+    editor.commands.setSearchTerm('c.t');
+    flush(editor);
+    expect(editor.storage.searchAndReplace.results).toHaveLength(0);
+
+    editor.commands.setUseRegex(true);
+    flush(editor);
+    expect(editor.storage.searchAndReplace.results).toHaveLength(3);
+
+    editor.commands.setUseRegex(false);
+    flush(editor);
+    expect(editor.storage.searchAndReplace.results).toHaveLength(0);
+  });
+
+  it('a new term or flag restarts navigation at the first match', () => {
+    const editor = makeEditor('<p>cat cat cat</p>');
+    editor.commands.setSearchTerm('cat');
+    flush(editor);
+    editor.commands.nextSearchResult();
+    expect(editor.storage.searchAndReplace.resultIndex).toBe(1);
+
+    editor.commands.setSearchTerm('ca');
+    expect(editor.storage.searchAndReplace.resultIndex).toBe(0);
+
+    editor.commands.nextSearchResult();
+    editor.commands.setCaseSensitive(true);
+    expect(editor.storage.searchAndReplace.resultIndex).toBe(0);
+  });
+
   it('clearing the term drops all decorations and results', () => {
     const editor = makeEditor('<p>cat cat</p>');
     editor.commands.setSearchTerm('cat');
