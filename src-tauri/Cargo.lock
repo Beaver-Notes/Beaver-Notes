@@ -651,6 +651,7 @@ dependencies = [
  "futures-util",
  "gtk",
  "hex",
+ "hkdf",
  "hmac",
  "http",
  "image",
@@ -717,6 +718,7 @@ dependencies = [
  "windows 0.61.3",
  "y-octo",
  "yrs",
+ "zbus 5.14.0",
  "zeroize",
 ]
 

@@ -514,10 +514,11 @@ export type LocalStats = {
 
 /**
  *  Which secure backend currently protects the master key: OS keychain on
- *  macOS/Windows/iOS, Secret Service / kernel keyring on Linux, Android
- *  Keystore on Android. `EncryptedFile` is the Linux device-password fallback.
+ *  macOS/Windows/iOS, Secret Service / kernel keyring / portal secret on Linux,
+ *  Android Keystore on Android. `EncryptedFile` is the Linux device-password
+ *  fallback.
  */
-export type MasterKeyBackendKind = "keychain" | "secretService" | "kernelKeyring" | "encryptedFile" | "androidKeystore" | "none";
+export type MasterKeyBackendKind = "keychain" | "secretService" | "portalSecret" | "kernelKeyring" | "encryptedFile" | "androidKeystore" | "none";
 
 export type MessageDialogOptions = {
 	title: string | null,

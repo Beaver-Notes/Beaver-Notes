@@ -35,13 +35,17 @@ const DEVICE_KEY_FILE: &str = "device.key";
 const MASTER_KEY_WRAPPED_FILE: &str = "master.key.wrapped";
 
 /// Which secure backend currently protects the master key: OS keychain on
-/// macOS/Windows/iOS, Secret Service / kernel keyring on Linux, Android
-/// Keystore on Android. `EncryptedFile` is the Linux device-password fallback.
+/// macOS/Windows/iOS, Secret Service / kernel keyring / portal secret on Linux,
+/// Android Keystore on Android. `EncryptedFile` is the Linux device-password
+/// fallback.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum MasterKeyBackendKind {
     Keychain,
     SecretService,
+    /// `org.freedesktop.portal.Secret`: the per-app secret a Flatpak has
+    /// where the Secret Service socket is not on the bus.
+    PortalSecret,
     KernelKeyring,
     EncryptedFile,
     AndroidKeystore,
@@ -287,6 +291,7 @@ fn is_durable_kind(kind: MasterKeyBackendKind) -> bool {
         kind,
         MasterKeyBackendKind::Keychain
             | MasterKeyBackendKind::SecretService
+            | MasterKeyBackendKind::PortalSecret
             | MasterKeyBackendKind::EncryptedFile
             | MasterKeyBackendKind::AndroidKeystore
     )
@@ -499,6 +504,7 @@ fn platform_backends() -> Vec<Box<dyn MasterKeyBackend>> {
                 account: SAFE_STORAGE_MASTER_ACCOUNT,
                 store: KeyringStore::Keyutils,
             }),
+            Box::new(PortalSecretBackend),
             Box::new(EncryptedFileBackend),
         ]
     }
@@ -560,7 +566,13 @@ impl MasterKeyBackend for KeyringBackend {
     }
 
     fn get(&self) -> Result<Option<Vec<u8>>, AppError> {
-        let entry = self.entry()?;
+        let entry = match self.entry() {
+            Ok(entry) => entry,
+            // Building the entry fails without a reachable Secret Service
+            // (Flatpak sandbox): let the keyutils/portal/file backends take over.
+            Err(_) if cfg!(target_os = "linux") => return Ok(None),
+            Err(e) => return Err(e),
+        };
         match entry.get_password() {
             Ok(stored) => {
                 let key = BASE64.decode(stored.as_bytes())?;
@@ -641,6 +653,157 @@ impl MasterKeyBackend for EncryptedFileBackend {
 
     fn is_alive(&self) -> bool {
         ensure_device_kek().is_ok()
+    }
+}
+
+/// Portal-managed master key: wrapped with a KEK from the sandbox's per-app
+/// secret, apart from `master.key.enc` (device password).
+#[cfg(target_os = "linux")]
+const PORTAL_SECRET_FILE: &str = "master.key.portal";
+
+/// KEK from the portal secret, so the portal is asked once per launch.
+#[cfg(target_os = "linux")]
+static PORTAL_KEK: Mutex<Option<[u8; 32]>> = Mutex::new(None);
+
+#[cfg(target_os = "linux")]
+fn portal_secret_path() -> Result<PathBuf, AppError> {
+    Ok(app_data_dir()?.join(PORTAL_SECRET_FILE))
+}
+
+/// `FLATPAK_ID` is the app id the portal files the secret under. Outside a
+/// sandbox there is no per-app secret to ask for.
+#[cfg(target_os = "linux")]
+fn portal_app_id() -> Option<String> {
+    std::env::var("FLATPAK_ID")
+        .ok()
+        .filter(|id| !id.is_empty())
+}
+
+/// Expand the opaque secret into a 32-byte KEK: it is high-entropy per-install
+/// material, so HKDF only has to size and domain-separate it.
+#[cfg(target_os = "linux")]
+fn portal_kek_from_secret(secret: &[u8]) -> Result<[u8; 32], AppError> {
+    let mut kek = [0_u8; 32];
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(b"com.beavernotes.beaver-notes portal secret"), secret)
+        .expand(b"master key kek v1", &mut kek)
+        .map_err(|_| AppError::Crypto("Portal secret KDF failed".into()))?;
+    Ok(kek)
+}
+
+/// Ask the portal for the secret and read it off the pipe. The portal closes
+/// the write end when done (empty if it refused); a deadline catches a hang.
+#[cfg(target_os = "linux")]
+fn read_portal_secret() -> Result<Vec<u8>, AppError> {
+    use std::{
+        collections::HashMap,
+        io::Read,
+        os::fd::OwnedFd,
+        sync::mpsc,
+        time::Duration,
+    };
+    use zbus::zvariant::{OwnedFd as PortalFd, Value};
+
+    let (mut reader, writer) = std::os::unix::net::UnixStream::pair()?;
+    let conn = zbus::blocking::Connection::session()
+        .map_err(|e| AppError::Other(format!("portal bus: {e}")))?;
+    let options: HashMap<&str, Value<'_>> = HashMap::new();
+    // `h` takes ownership of the fd: the portal writes the secret into it.
+    let fd = PortalFd::from(OwnedFd::from(writer));
+    conn.call_method(
+        Some("org.freedesktop.portal.Desktop"),
+        "/org/freedesktop/portal/desktop",
+        Some("org.freedesktop.portal.Secret"),
+        "RetrieveSecret",
+        &(fd, options),
+    )
+    .map_err(|e| AppError::Other(format!("portal secret: {e}")))?;
+
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut secret = Vec::new();
+        let read = reader.read_to_end(&mut secret).map(|_| secret);
+        let _ = tx.send(read);
+    });
+    match rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(Ok(secret)) if !secret.is_empty() => Ok(secret),
+        Ok(Ok(_)) => Err(AppError::Other(
+            "The desktop portal returned an empty secret.".into(),
+        )),
+        Ok(Err(e)) => Err(AppError::Io(e.to_string())),
+        Err(_) => Err(AppError::Other(
+            "The desktop portal did not answer for the app secret.".into(),
+        )),
+    }
+}
+
+/// Cached KEK, so every blob read and probe does not re-ask the portal.
+#[cfg(target_os = "linux")]
+fn portal_kek() -> Result<[u8; 32], AppError> {
+    {
+        let guard = PORTAL_KEK
+            .lock()
+            .map_err(|_| AppError::Other("Portal KEK lock poisoned".into()))?;
+        if let Some(kek) = *guard {
+            return Ok(kek);
+        }
+    }
+    let secret = read_portal_secret()?;
+    let kek = portal_kek_from_secret(&secret)?;
+    let mut guard = PORTAL_KEK
+        .lock()
+        .map_err(|_| AppError::Other("Portal KEK lock poisoned".into()))?;
+    *guard = Some(kek);
+    Ok(kek)
+}
+
+/// Flatpak's OS-backed store: only the wrapped key is written, and the secret
+/// never leaves the sandbox.
+#[cfg(target_os = "linux")]
+struct PortalSecretBackend;
+
+#[cfg(target_os = "linux")]
+impl MasterKeyBackend for PortalSecretBackend {
+    fn kind(&self) -> MasterKeyBackendKind {
+        MasterKeyBackendKind::PortalSecret
+    }
+
+    fn get(&self) -> Result<Option<Vec<u8>>, AppError> {
+        let enc_path = portal_secret_path()?;
+        if !enc_path.exists() {
+            return Ok(None);
+        }
+        // A changed secret (reinstall) can't open the blob: report empty so the
+        // encrypted file re-anchors, never mint over it.
+        let kek = portal_kek()?;
+        let raw = fs::read_to_string(&enc_path)?;
+        let env: WrappedKeyEnvelope = serde_json::from_str(&raw)?;
+        match decrypt_bytes_with_key(&kek, &env) {
+            Ok(key) => Ok(Some(key)),
+            Err(_) => {
+                crate::rs_log!(
+                    "[master_key] WARNING: portal secret no longer opens {}",
+                    PORTAL_SECRET_FILE
+                );
+                Ok(None)
+            }
+        }
+    }
+
+    fn set(&self, key: &[u8]) -> Result<(), AppError> {
+        let kek = portal_kek()?;
+        let key_arr: [u8; 32] = key
+            .try_into()
+            .map_err(|_| AppError::Crypto("Invalid master key length".into()))?;
+        let env = encrypt_bytes_with_key(&kek, &key_arr)?;
+        atomic_write(
+            &portal_secret_path()?,
+            serde_json::to_string(&env)?.as_bytes(),
+        )
+    }
+
+    fn is_alive(&self) -> bool {
+        // Outside a Flatpak there is no per-app secret to ask the portal for.
+        portal_app_id().is_some() && portal_kek().is_ok()
     }
 }
 
@@ -863,6 +1026,28 @@ mod tests {
         assert_eq!(v, serde_json::json!("secretService"));
         let v = serde_json::to_value(MasterKeyBackendKind::AndroidKeystore).unwrap();
         assert_eq!(v, serde_json::json!("androidKeystore"));
+        let v = serde_json::to_value(MasterKeyBackendKind::PortalSecret).unwrap();
+        assert_eq!(v, serde_json::json!("portalSecret"));
+    }
+
+    /// Portal path: one secret always unwraps the same key; another does not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn portal_secret_kek_round_trips_the_wrapped_master_key() {
+        let secret = random_key();
+        let kek = portal_kek_from_secret(&secret).unwrap();
+        assert_eq!(kek, portal_kek_from_secret(&secret).unwrap());
+        assert_ne!(kek, portal_kek_from_secret(&random_key()).unwrap());
+        assert_eq!(kek.len(), 32);
+
+        let master = random_key();
+        let env = encrypt_bytes_with_key(&kek, &master).unwrap();
+        assert_eq!(decrypt_bytes_with_key(&kek, &env).unwrap(), master.to_vec());
+        let other = portal_kek_from_secret(&random_key()).unwrap();
+        assert!(
+            decrypt_bytes_with_key(&other, &env).is_err(),
+            "a different portal secret must not open the wrapped master key"
+        );
     }
 
     #[test]
@@ -1137,6 +1322,7 @@ mod tests {
         for kind in [
             MasterKeyBackendKind::Keychain,
             MasterKeyBackendKind::SecretService,
+            MasterKeyBackendKind::PortalSecret,
             MasterKeyBackendKind::EncryptedFile,
             MasterKeyBackendKind::AndroidKeystore,
         ] {

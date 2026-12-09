@@ -66,6 +66,7 @@ cbc = "0.1"
 argon2 = { version = "0.5", features = ["alloc"] }
 blake3 = "1"
 hmac = "0.12"
+hkdf = "0.12"
 pbkdf2 = { version = "0.12", features = ["hmac"] }
 sha2 = "0.10"
 rand = "0.8"
@@ -146,6 +147,9 @@ objc2-web-kit = { version = "0.3", features = ["block2", "objc2-core-foundation"
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = "2"
 gtk = "0.18"
+# `org.freedesktop.portal.Secret`: the OS keystore a Flatpak app may use when the
+# Secret Service socket is denied by the sandbox. zbus is already in the graph.
+zbus = { version = "5", features = ["blocking-api"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.38"
