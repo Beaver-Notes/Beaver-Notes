@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 function source(relative) {
-  return readFileSync(resolve(process.cwd(), relative), 'utf8');
+  return readFileSync(resolve(process.cwd(), relative), 'utf8').replace(/\r\n/g, '\n');
 }
 
 function between(text, start, end) {
