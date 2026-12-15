@@ -153,6 +153,12 @@ option {
   word-wrap: break-word;
 }
 
+/* neutral.900 is also the dark page background, so lift the tooltip above it. */
+:root.dark .floating-tooltip {
+  background-color: theme('colors.neutral.700');
+  box-shadow: var(--shadow-md);
+}
+
 .custom-scrollbar ::-webkit-scrollbar {
   width: 10px;
   height: 10px;
