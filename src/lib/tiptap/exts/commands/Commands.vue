@@ -56,6 +56,7 @@ import { useAudioRecorder } from '@/composable/useAudioRecorder';
 import { assetFileName } from '@/utils/assets/storage.js';
 import { insertFileBlockOptimistic } from '../create-file-block.js';
 import { openDialog } from '@/lib/native/dialog';
+import { blockquoteAction } from './blockquote.js';
 
 export default {
   props: {
@@ -241,7 +242,7 @@ export default {
         icon: 'riDoubleQuotesR',
         name: 'blockQuote',
         description: 'blockQuoteDescription',
-        action: (chain) => chain.toggleBlockquote(),
+        action: (chain, editor) => blockquoteAction(chain, editor),
       },
       {
         icon: 'riCodeBoxLine',

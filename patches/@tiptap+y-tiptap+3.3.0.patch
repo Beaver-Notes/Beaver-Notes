@@ -1,8 +1,8 @@
 diff --git a/node_modules/@tiptap/y-tiptap/dist/index.cjs b/node_modules/@tiptap/y-tiptap/dist/index.cjs
-index 309e68f..c381534 100644
+index 309e68f..dbe6bb6 100644
 --- a/node_modules/@tiptap/y-tiptap/dist/index.cjs
 +++ b/node_modules/@tiptap/y-tiptap/dist/index.cjs
-@@ -976,6 +976,8 @@ const updateYText = (ytext, ptexts, meta) => {
+@@ -976,6 +976,8 @@
  //#endregion
  //#region src/lib/utils/reconciliation/updateMatchingYChild.ts
  const updateMatchingYChild = (y, yChild, pChild, meta, updateFragment) => {
@@ -11,11 +11,49 @@ index 309e68f..c381534 100644
  	if (yChild instanceof yjs.XmlText && pChild instanceof Array) {
  		if (equalYTextPText(yChild, pChild)) meta.mapping.set(yChild, pChild);
  		else updateYText(yChild, pChild, meta);
+@@ -1599,6 +1601,7 @@
+ 			const syncState = getSyncPluginState(state);
+ 			const destroyListeners = /* @__PURE__ */ new Set();
+ 			let manager = undoManager;
++			const ownsManager = !manager;
+ 			if (!manager) {
+ 				var _syncState$doc$_obser;
+ 				const before = new Set(syncState.doc._observers.get("destroy"));
+@@ -1613,6 +1616,7 @@
+ 			}
+ 			return {
+ 				undoManager: manager,
++				ownsManager,
+ 				prevSel: null,
+ 				hasUndoOps: manager.undoStack.length > 0,
+ 				hasRedoOps: manager.redoStack.length > 0,
+@@ -1632,7 +1636,7 @@
+ 	},
+ 	view: (view) => {
+ 		const syncState = getSyncPluginState(view.state);
+-		const { undoManager: manager, destroyListeners } = getUndoPluginState(view.state);
++		const { undoManager: manager, destroyListeners, ownsManager } = getUndoPluginState(view.state);
+ 		manager.on("stack-item-added", ({ stackItem }) => {
+ 			const binding = syncState.binding;
+ 			if (binding) {
+@@ -1641,7 +1645,11 @@
+ 			}
+ 		});
+ 		return { destroy: () => {
+-			manager.destroy();
++			// patch: only retire the manager this plugin created — a manager handed in through
++			// `yUndoOptions.undoManager` outlives the plugin view, and destroying it here left the
++			// editor with a manager that had removed itself from `trackedOrigins`, so its own undo
++			// transaction stopped being tracked and the redo stack never filled again
++			if (ownsManager) manager.destroy();
+ 			destroyListeners.forEach((listener) => manager.doc.off("destroy", listener));
+ 			destroyListeners.clear();
+ 		} };
 diff --git a/node_modules/@tiptap/y-tiptap/dist/index.js b/node_modules/@tiptap/y-tiptap/dist/index.js
-index 64482fa..25aebe1 100644
+index 64482fa..be5a7bb 100644
 --- a/node_modules/@tiptap/y-tiptap/dist/index.js
 +++ b/node_modules/@tiptap/y-tiptap/dist/index.js
-@@ -943,6 +943,8 @@ const updateYText = (ytext, ptexts, meta) => {
+@@ -943,6 +943,8 @@
  //#endregion
  //#region src/lib/utils/reconciliation/updateMatchingYChild.ts
  const updateMatchingYChild = (y, yChild, pChild, meta, updateFragment) => {
@@ -24,3 +62,41 @@ index 64482fa..25aebe1 100644
  	if (yChild instanceof Y.XmlText && pChild instanceof Array) {
  		if (equalYTextPText(yChild, pChild)) meta.mapping.set(yChild, pChild);
  		else updateYText(yChild, pChild, meta);
+@@ -1566,6 +1568,7 @@
+ 			const syncState = getSyncPluginState(state);
+ 			const destroyListeners = /* @__PURE__ */ new Set();
+ 			let manager = undoManager;
++			const ownsManager = !manager;
+ 			if (!manager) {
+ 				var _syncState$doc$_obser;
+ 				const before = new Set(syncState.doc._observers.get("destroy"));
+@@ -1580,6 +1583,7 @@
+ 			}
+ 			return {
+ 				undoManager: manager,
++				ownsManager,
+ 				prevSel: null,
+ 				hasUndoOps: manager.undoStack.length > 0,
+ 				hasRedoOps: manager.redoStack.length > 0,
+@@ -1599,7 +1603,7 @@
+ 	},
+ 	view: (view) => {
+ 		const syncState = getSyncPluginState(view.state);
+-		const { undoManager: manager, destroyListeners } = getUndoPluginState(view.state);
++		const { undoManager: manager, destroyListeners, ownsManager } = getUndoPluginState(view.state);
+ 		manager.on("stack-item-added", ({ stackItem }) => {
+ 			const binding = syncState.binding;
+ 			if (binding) {
+@@ -1608,7 +1612,11 @@
+ 			}
+ 		});
+ 		return { destroy: () => {
+-			manager.destroy();
++			// patch: only retire the manager this plugin created — a manager handed in through
++			// `yUndoOptions.undoManager` outlives the plugin view, and destroying it here left the
++			// editor with a manager that had removed itself from `trackedOrigins`, so its own undo
++			// transaction stopped being tracked and the redo stack never filled again
++			if (ownsManager) manager.destroy();
+ 			destroyListeners.forEach((listener) => manager.doc.off("destroy", listener));
+ 			destroyListeners.clear();
+ 		} };

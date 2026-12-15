@@ -3,7 +3,7 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view';
 
 export const codeHighlightPluginKey = new PluginKey('code-highlight');
 
-export function createCodeHighlightPlugin() {
+export function createCodeHighlightPlugin(blockName = 'codeBlock') {
   // Cache the built DecorationSet per plugin-state revision. ProseMirror calls
   // `decorations()` on every view update, which includes frequent non-doc
   // transactions (cursor moves, selection changes, meta-only transactions).
@@ -34,6 +34,9 @@ export function createCodeHighlightPlugin() {
           const nodeMap = {};
           for (const [pos, tokens] of Object.entries(prev.nodeMap)) {
             const newPos = tr.mapping.map(Number(pos));
+            // Tokens belong to a code block: once the delete-to-exit path turns
+            // the block into a paragraph, its colours must go with it.
+            if (tr.doc.nodeAt(newPos)?.type.name !== blockName) continue;
             nodeMap[newPos] = tokens;
           }
           return { nodeMap, rev: prev.rev + 1 };

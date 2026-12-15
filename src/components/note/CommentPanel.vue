@@ -377,7 +377,7 @@
             :aria-label="translationsComments.sendComment"
             @click="submitComment"
           >
-            <v-remixicon name="riSendPlaneFill" size="16" />
+            <v-remixicon name="riArrowUpLine" size="18" />
           </ui-button>
         </div>
         <p v-if="!isModal" class="text-xs text-neutral-400 mt-1.5">

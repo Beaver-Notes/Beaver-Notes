@@ -47,6 +47,41 @@ describe('runNoteQuery', () => {
     expect(result.every((r) => r.score === 0)).toBe(true);
   });
 
+  it('keeps notes that live in a folder off the list when the caller asks for the root', async () => {
+    seed([
+      note('root', { title: 'Root note' }),
+      note('nested', { title: 'In a folder', folderId: 'f1' }),
+    ]);
+    const rootOnly = await runNoteQuery('', { folderId: null });
+    expect(rootOnly.map((r) => r.note.id)).toEqual(['root']);
+    // `undefined` is "any folder", which is what the archive and the command
+    // palette ask for.
+    const anywhere = await runNoteQuery('', {});
+    expect(anywhere.map((r) => r.note.id).sort()).toEqual(['nested', 'root']);
+  });
+
+  it('lists only the notes of the folder the route asked for', async () => {
+    seed([
+      note('root', { title: 'Root note' }),
+      note('nested', { title: 'In a folder', folderId: 'f1' }),
+      note('other', { title: 'In another folder', folderId: 'f2' }),
+    ]);
+    const result = await runNoteQuery('', { folderId: 'f1' });
+    expect(result.map((r) => r.note.id)).toEqual(['nested']);
+  });
+
+  it('keeps a search vault-wide even when the list is scoped to the root', async () => {
+    seed([note('root', { title: 'Root' }), note('nested', { title: 'In a folder', folderId: 'f1' })]);
+    vi.mocked(commands.searchQuery).mockResolvedValue({
+      status: 'ok',
+      data: [
+        { id: 'nested', title: 'In a folder', labels: [], folderId: 'f1', snippet: 'hit', score: 3, updatedAt: 1 },
+      ],
+    });
+    const result = await runNoteQuery('hit', { folderId: null });
+    expect(result.map((r) => r.note.id)).toEqual(['nested']);
+  });
+
   it('passes command results through in score order, mapped back to notes', async () => {
     seed([
       note('a', { title: 'Alpha', updatedAt: 10 }),

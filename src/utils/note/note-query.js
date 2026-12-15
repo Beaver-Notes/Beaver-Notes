@@ -18,8 +18,26 @@ export async function runNoteQuery(query, options = {}) {
   const store = useNoteStore();
   const all = Object.values(store.data).filter(isSearchableNote);
 
+  // `folderId: null` is a scope, not "no filter". The home list asks for the
+  // vault root with it, and reading it as absent listed a note on the home page
+  // right beside the folder card that already holds it. A query typed in the
+  // same field stays vault-wide (folding a search's reach into the scope was a
+  // decision nobody took), so only the list — the empty query — is scoped here.
+  const rootOnly = folderId === null;
+  // A named folder is a scope too. The folder route passes its id, so the list
+  // under an empty search field shows that folder, not the whole vault.
+  const scopedFolderId =
+    typeof folderId === 'string' && folderId.trim() !== '' ? folderId : null;
+
   if (q === '') {
-    return all.map((note) => ({ note, score: 0 })).slice(0, limit ?? 50);
+    return all
+      .filter((note) => {
+        if (rootOnly) return !note.folderId;
+        if (scopedFolderId) return note.folderId === scopedFolderId;
+        return true;
+      })
+      .map((note) => ({ note, score: 0 }))
+      .slice(0, limit ?? 50);
   }
 
   // "" from the label picker or folder route means "no filter"; Rust reads

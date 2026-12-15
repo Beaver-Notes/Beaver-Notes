@@ -7,6 +7,7 @@
  */
 import { resolveAssetPath } from '@/lib/tauri/scoped-storage';
 import { readFileBinaryBytes } from '@/lib/native/fs';
+import { displayAssetSource } from '@/utils/assets/display.js';
 
 const ASSET_SCHEMES = ['assets://', 'file-assets://'];
 
@@ -19,8 +20,10 @@ export async function fetchAssetBytes(src) {
   if (ASSET_SCHEMES.some((scheme) => srcStr.startsWith(scheme))) {
     try {
       // Range: bytes=0- bypasses serve_asset's silent 16 MiB full-read cap
-      // (bootstrap.rs truncates non-range bodies; the range path has no cap)
-      const response = await fetch(srcStr, {
+      // (bootstrap.rs truncates non-range bodies; the range path has no cap).
+      // The URL goes through displayAssetSource: Windows/Android reach the
+      // protocol at http://assets.localhost only (issue #479).
+      const response = await fetch(displayAssetSource(srcStr), {
         headers: { Range: 'bytes=0-' },
       });
       if (response.ok) {

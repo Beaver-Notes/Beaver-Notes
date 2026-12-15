@@ -99,12 +99,14 @@ import { NodeViewWrapper, nodeViewProps } from '@tiptap/vue-3';
 import { ref, onMounted, computed, watch } from 'vue';
 import { formatMediaTime } from '@/utils/mediaTime.js';
 import { isAllowedContentMediaSrc } from '@/utils/note/contentSecurity.js';
+import { displayAssetSource } from '@/utils/assets/display.js';
 
 // Render-sink gate (SC-4-02 round 2): live-Yjs attrs bypass parseHTML
 // getAttrs, so unsafe srcs are refused here and never reach the DOM.
 // Empty src (pending optimistic insert) passes through untouched.
+// Windows/Android need the http asset origin (issue #479).
 function sanitizeRenderSrc(src) {
-  return src && isAllowedContentMediaSrc(src) ? src : '';
+  return src && isAllowedContentMediaSrc(src) ? displayAssetSource(src) : '';
 }
 
 export default {

@@ -152,6 +152,21 @@
                     {{ tr.latest || 'Latest' }}
                   </button>
                 </div>
+                <!-- Older versions are paged: without this the timeline
+                     silently ended at the first page (HI-2). -->
+                <button
+                  v-if="history.hasMore.value"
+                  class="lt mt-2 mx-auto block"
+                  data-testid="history-load-more"
+                  :disabled="history.loadingMore.value"
+                  @click="loadOlder"
+                >
+                  {{
+                    history.loadingMore.value
+                      ? tr.loading || 'Loading history...'
+                      : tr.showOlder || 'Show older versions'
+                  }}
+                </button>
               </div>
 
               <button
@@ -327,6 +342,7 @@ import { useNoteHistory } from '@/composable/useNoteHistory';
 import { useActivityLog } from '@/composable/useActivityLog';
 import { useSidebar } from '@/composable/useSidebar';
 import { useTranslations } from '@/composable/useTranslations';
+import { useToastStore } from '@/store/ui-toast';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -436,6 +452,19 @@ export default {
       return dayLabel(commits[Math.floor((commits.length - 1) / 2)].createdAt);
     });
 
+    const toast = useToastStore();
+
+    // A version whose snapshot cannot be fetched or decrypted used to do
+    // nothing at all: the preview stayed empty and Restore silently no-opped,
+    // which reads as a dead button. Say so instead — the usual cause is a note
+    // whose key this device cannot resolve.
+    function reportUnopenableVersion() {
+      toast.push({
+        title: tr.value.unopenableVersion || 'This version could not be opened',
+        kind: 'danger',
+      });
+    }
+
     // Selection auto-opens the version in the editor (debounced while scrubbing)
     async function loadAndPreview() {
       const idx = history.selectedCommitIndex.value;
@@ -446,7 +475,10 @@ export default {
         await history.loadSnapshot(commit.hash, props.noteId);
         if (history.selectedCommitIndex.value !== idx) return;
         const snapshot = history.selectedCommit.value;
-        if (!snapshot?.content) return;
+        if (!snapshot?.content) {
+          reportUnopenableVersion();
+          return;
+        }
         previewActive.value = true;
         emit('preview', {
           ...snapshot,
@@ -472,6 +504,7 @@ export default {
       }
       if (!snapshot?.content) {
         restoreBusy.value = false;
+        reportUnopenableVersion();
         return;
       }
       emit('restore', {
@@ -493,6 +526,10 @@ export default {
 
     function selectLatest() {
       history.selectCommit(0);
+    }
+
+    function loadOlder() {
+      history.loadMoreCommits(props.noteId);
     }
 
     function hidePreview() {
@@ -956,6 +993,7 @@ export default {
       hidePreview,
       restoreSelected,
       selectLatest,
+      loadOlder,
       selectVersion: (idx) => history.selectCommit(idx),
       undone,
       activityVerb,

@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Editor } from '@tiptap/core';
+import { Plugin, PluginKey } from '@tiptap/pm/state';
 import StarterKit from '@tiptap/starter-kit';
 import Collaboration from '@tiptap/extension-collaboration';
 import * as Y from 'yjs';
@@ -64,6 +65,38 @@ describe('which transactions become undo steps', () => {
     editor.commands.setTextSelection(3);
     editor.chain().focus().redo().run();
     expect(editor.getText()).toBe('aef');
+  });
+
+  it('a reconfigured editor keeps redo working', () => {
+    const editor = makeYjsEditor();
+    const mgr = editor.extensionStorage.yUndo.undoManager;
+    const retired = vi.fn();
+    const realDestroy = mgr.destroy.bind(mgr);
+    mgr.destroy = () => {
+      retired();
+      return realDestroy();
+    };
+    editor.commands.insertContent('ab');
+    mgr.stopCapturing();
+
+    // A reconfigured plugin set rebuilds every plugin view: `Editor.createView`
+    // does it on construction and this register/unregister pair does it here.
+    // ProseMirror destroys and re-creates the views while the plugin *state* —
+    // and so the manager — is kept, so the manager must survive that, or it
+    // retires itself and its own undo transaction stops being tracked.
+    editor.registerPlugin(new Plugin({ key: new PluginKey('view-rebuild-probe') }));
+    editor.unregisterPlugin('view-rebuild-probe');
+
+    // The manager belongs to the extension, so only the extension retires it: being detached here
+    // is what left the live editor with a manager whose own undo transaction was not tracked.
+    expect(retired).not.toHaveBeenCalled();
+    expect(mgr.trackedOrigins.has(mgr)).toBe(true);
+    expect(editor.can().undo()).toBe(true);
+    editor.chain().focus().undo().run();
+    expect(editor.getText()).toBe('');
+    expect(editor.can().redo()).toBe(true);
+    editor.chain().focus().redo().run();
+    expect(editor.getText()).toBe('ab');
   });
 
   it('selection moves and scrolls are not undo steps', () => {

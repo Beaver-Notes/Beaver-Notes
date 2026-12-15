@@ -12,13 +12,14 @@ function makeState() {
     nodes: {
       doc: { content: 'block+' },
       code_block: { group: 'block', content: 'text*' },
+      paragraph: { group: 'block', content: 'text*' },
       text: {},
     },
   });
   const codeText = schema.text('const x = 1');
   const codeBlock = schema.nodes.code_block.create(null, codeText);
   const doc = schema.nodes.doc.create(null, [codeBlock]);
-  const plugin = createCodeHighlightPlugin();
+  const plugin = createCodeHighlightPlugin('code_block');
   const state = EditorState.create({ schema, doc, plugins: [plugin] });
   return { schema, state, plugin };
 }
@@ -69,5 +70,23 @@ describe('code-highlight plugin decorations', () => {
     const edited = next.apply(next.tr.insertText(' more'));
     const rebuilt = plugin.props.decorations(edited);
     expect(rebuilt).not.toBe(first);
+  });
+
+  it('drops the tokens when the block stops being a code block', () => {
+    const { schema, state, plugin } = makeState();
+    const next = state.apply(
+      state.tr.setMeta(codeHighlightPluginKey, {
+        nodePos: 1,
+        tokens: [{ from: 0, to: 5, class: 'shj-syn-key' }],
+      })
+    );
+    expect(plugin.props.decorations(next).find(1, 12).length).toBe(1);
+
+    // The delete-to-exit path turns the block into a paragraph: the tokens
+    // described a code block and must not colour that paragraph.
+    const exited = next.apply(
+      next.tr.setNodeMarkup(0, schema.nodes.paragraph, {})
+    );
+    expect(plugin.props.decorations(exited).find(0, 12).length).toBe(0);
   });
 });

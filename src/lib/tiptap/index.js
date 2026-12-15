@@ -4,7 +4,7 @@ import Video from './exts/video-block';
 import Document from '@tiptap/extension-document';
 import StarterKit from '@tiptap/starter-kit';
 import { Highlight } from './exts/highlight';
-import Typography from '@tiptap/extension-typography';
+import Typography from './exts/typography';
 import Link from '@tiptap/extension-link';
 import { registerCustomProtocol } from 'linkifyjs';
 
@@ -23,7 +23,7 @@ import { CommentExtension } from '@sereneinserenade/tiptap-comment-extension';
 import MathInline from './exts/math-inline';
 import MathBlock from './exts/math-block';
 import MermaidBlock from './exts/mermaid-block';
-import TextDirection from 'tiptap-text-direction';
+import { TextDirection } from './exts/text-direction';
 import Subscript from '@tiptap/extension-subscript';
 import Superscript from '@tiptap/extension-superscript';
 import CodeBlock from './exts/code-block';
@@ -68,12 +68,7 @@ import { PdfEmbedMigration } from './exts/pdf-block/migrate';
 import { dropFile } from './exts/drop-file';
 import YUndo from './exts/y-undo';
 import { getTranslations } from '@/utils/i18n/getTranslations';
-import { getSettingSync } from '@/lib/settings';
 const translations = getTranslations();
-
-function getDefaultDirection() {
-  return getSettingSync('directionPreference') === 'rtl' ? 'rtl' : 'ltr';
-}
 
 function createBaseExtensions({ yjs = false, direction = null } = {}) {
   return [
@@ -150,11 +145,10 @@ function createBaseExtensions({ yjs = false, direction = null } = {}) {
     Superscript,
     TextDirection.configure({
       types: ['heading', 'paragraph', 'blockquote', 'listItem', 'codeBlock'],
-      // 'auto' (from the note's own dir field) lets the extension detect
-      // direction per block from the text itself, which is what a note in a
-      // different script than the UI needs. getDefaultDirection() stays as the
-      // fallback for editors built without a note.
-      defaultDirection: direction || getDefaultDirection(),
+      // A note pinned to `ltr`/`rtl` (dir field) keeps that for every block;
+      // `auto` (the default) leaves each block on `dir="auto"`, so the browser's
+      // BiDi algorithm resolves the direction per paragraph (issue #444).
+      defaultDirection: direction === 'ltr' || direction === 'rtl' ? direction : null,
     }),
     Image,
     Audio,
