@@ -4,7 +4,7 @@ import App from './App.vue';
 import router from './router';
 import compsUi from './lib/comps-ui';
 import { backend } from './lib/tauri-bridge';
-import { getStoredZoomLevel, setStoredZoomLevel } from '@/utils/ui/zoom';
+import { applyStoredZoomLevel, getStoredZoomLevel } from '@/utils/ui/zoom';
 import { isMacOSRuntime } from '@/lib/tauri/runtime';
 import { getAppDirectory } from '@/lib/native/app';
 import { getSettingSync, setSettingsMirrorNamespace } from '@/lib/settings';
@@ -86,8 +86,10 @@ if (!isMacOSRuntime()) {
 }
 
 if (!isPhoneDevice) {
-  const savedZoom = getStoredZoomLevel();
-  setStoredZoomLevel(savedZoom).catch(console.error);
+  // Apply, do not persist: this runs before the settings namespace resolves,
+  // so the value read here is the default and writing it back lost the user's
+  // zoom on every launch (C-61).
+  applyStoredZoomLevel(getStoredZoomLevel()).catch(console.error);
 }
 
 if (getSettingSync('reducedMotion')) {

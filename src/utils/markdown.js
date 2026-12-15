@@ -7,6 +7,10 @@ import {
   isAllowedContentMediaSrc,
   sanitizeNoteContent,
 } from '@/utils/note/contentSecurity.js';
+import {
+  isLocalAssetSrc,
+  localAssetFileName,
+} from '@/utils/assets/paths.js';
 import { extensions, CollapseHeading, heading } from '@/lib/tiptap';
 
 const handlers = [];
@@ -157,12 +161,11 @@ registerMarkdownHandler({
       if (!node || typeof node !== 'object') return;
       if (
         node.type === 'image' &&
-        node.attrs?.src &&
-        !node.attrs.src.startsWith('http://') &&
-        !node.attrs.src.startsWith('https://') &&
-        !node.attrs.src.startsWith('assets://')
+        isLocalAssetSrc(node.attrs?.src) &&
+        !node.attrs.src.startsWith('assets://') &&
+        !node.attrs.src.startsWith('file-assets://')
       ) {
-        const fileName = node.attrs.src.split('/').pop();
+        const fileName = localAssetFileName(node.attrs.src);
         ops.push(async () => {
           const newSrc = await copyLocalAsset(
             fileName,
@@ -204,13 +207,14 @@ registerMarkdownHandler({
         const linkIdx = node.marks.findIndex((m) => m.type === 'link');
         if (linkIdx !== -1) {
           const href = node.marks[linkIdx].attrs?.href || '';
+          // Only a relative href points at a file next to the imported note;
+          // remote/other schemes stay plain links (issue #479).
           if (
-            !href.startsWith('http://') &&
-            !href.startsWith('https://') &&
-            !href.startsWith('mailto:') &&
-            !href.startsWith('#')
+            isLocalAssetSrc(href) &&
+            !href.startsWith('#') &&
+            !href.startsWith('mailto:')
           ) {
-            const fileName = href.split('/').pop();
+            const fileName = localAssetFileName(href);
             const fileType = getFileTypeFromExtension(fileName);
             const displayName = node.text || fileName;
             const nodeType =
@@ -247,6 +251,32 @@ registerMarkdownHandler({
   },
 });
 
+// Imported markdown references its files by relative URL (`assets/photo.png`,
+// `images/a%20b.png`). The schema-level src gate refuses relative paths, so the
+// image node is dropped before the asset postprocessor can copy it: rewrite each
+// local ref to `assets://<noteId>/<file>` and copy the file first. Remote,
+// inline and app-scheme refs are left for the gate to keep as they are.
+async function localizeRelativeAssetSrcs(html, id, directoryPath) {
+  // Bulk imports run this per note: skip the DOM round-trip when the HTML has
+  // no image at all.
+  if (!/<img/i.test(String(html || ''))) return html;
+
+  const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+  const ops = [];
+  doc.querySelectorAll('img[src]').forEach((img) => {
+    const src = img.getAttribute('src') || '';
+    if (!isLocalAssetSrc(src)) return;
+    const fileName = localAssetFileName(src);
+    if (!fileName) return;
+    ops.push(async () => {
+      const newSrc = await copyLocalAsset(fileName, directoryPath, id, 'assets');
+      if (newSrc) img.setAttribute('src', newSrc);
+    });
+  });
+  for (const op of ops) await op();
+  return doc.body.innerHTML;
+}
+
 export const convertMarkdownToTiptap = async (markdown, id, directoryPath) => {
   const context = {
     id,
@@ -255,7 +285,11 @@ export const convertMarkdownToTiptap = async (markdown, id, directoryPath) => {
     footnoteDefinitions: [],
   };
   const processedMarkdown = applyPreprocessors(markdown, context);
-  const html = marked(processedMarkdown);
+  const html = await localizeRelativeAssetSrcs(
+    marked(processedMarkdown),
+    id,
+    directoryPath
+  );
   const json = generateJSON(html, [...extensions, CollapseHeading, heading]);
   await applyPostprocessors(json, context);
   let title = '';

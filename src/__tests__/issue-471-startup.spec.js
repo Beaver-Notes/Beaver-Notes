@@ -73,4 +73,22 @@ describe('issue 471 startup hardening', () => {
     expect(guard).toContain('setTimeout(showBootDiagnostic');
     expect(guard).toContain('window.location.reload()');
   });
+
+  it('reports natively when no page ever loads, where no script runs', () => {
+    // Everything above needs a page: a renderer that never starts (a VM
+    // without GPU access) runs no script at all, so the boot guard and
+    // `app-ready` stay silent and the window keeps showing nothing. Only the
+    // native side is left — it waits for a real load, reloads once, then says
+    // why instead of leaving the window blank.
+    const bootstrap = source('src-tauri/src/bootstrap.rs');
+    expect(bootstrap).toContain('fn watch_first_page_load');
+    expect(bootstrap).toContain('connect_load_changed');
+    expect(bootstrap).toContain('fn report_blank_window');
+    expect(bootstrap).toContain('watch_first_page_load(app.handle());');
+
+    const armed = bootstrap.indexOf('watch_first_page_load(app.handle());');
+    const explain = bootstrap.indexOf('fn report_blank_window');
+    expect(armed).toBeGreaterThan(-1);
+    expect(explain).toBeGreaterThan(armed);
+  });
 });

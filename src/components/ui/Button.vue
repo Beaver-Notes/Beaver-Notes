@@ -12,7 +12,7 @@
     v-bind="{ disabled: loading || disabled, ...$attrs }"
   >
     <span
-      class="flex justify-center h-full items-center"
+      class="ui-button__content flex justify-center gap-2 h-full items-center [&>svg]:shrink-0"
       :class="{ 'opacity-25': loading }"
     >
       <slot></slot>

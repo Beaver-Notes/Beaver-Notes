@@ -10,6 +10,10 @@ import {
   readFile,
 } from '@/lib/native/fs';
 import { convertMarkdownToTiptap } from '@/utils/markdown';
+import {
+  isLocalAssetSrc,
+  localAssetFileName,
+} from '@/utils/assets/paths.js';
 import { useNoteStore } from '@/store/note';
 import { buildNotePreview } from '@/utils/note/cardPreview.js';
 import { extractTextFromContent } from '@/utils/note/serializer.js';
@@ -92,11 +96,9 @@ export function stripExtension(fileName) {
   return path.parse(fileName).name;
 }
 
-export function parseDateValue(value) {
-  if (!value) return Date.now();
-  const timestamp = Date.parse(value);
-  return Number.isNaN(timestamp) ? Date.now() : timestamp;
-}
+// The timestamp rule lives in `note/timestamps.js` so the note store can use it
+// at hydration without importing this module (which imports the serializer).
+export { normalizeTimestamp, parseDateValue } from '@/utils/note/timestamps.js';
 
 export function mergeLabels(...values) {
   return [
@@ -341,53 +343,38 @@ export function extractTextContent(node) {
     .trim();
 }
 
+function resolveResourceImportValue(source, noteId, resources) {
+  const hash = source.replace('resource://', '');
+  const match =
+    resources instanceof Map
+      ? resources.get(hash)
+      : resources.find((resource) => resource.hash === hash);
+  return match ? `assets://${noteId}/${match.filename}` : source;
+}
+
 export function resolveRelativeAssetValue(value, noteId, resources = []) {
   const source = String(value || '').trim();
   if (!source) return '';
-  if (
-    /^https?:\/\//i.test(source) ||
-    /^mailto:/i.test(source) ||
-    source.startsWith('assets://') ||
-    source.startsWith('file-assets://')
-  ) {
-    return source;
-  }
-
   if (source.startsWith('resource://')) {
-    const hash = source.replace('resource://', '');
-    const match =
-      resources instanceof Map
-        ? resources.get(hash)
-        : resources.find((resource) => resource.hash === hash);
-    return match ? `assets://${noteId}/${match.filename}` : source;
+    return resolveResourceImportValue(source, noteId, resources);
   }
+  // Remote, inline (`data:`/`blob:`) and app-scheme refs are loaded as they
+  // are; only a relative ref names a file next to the imported note (#479).
+  if (!isLocalAssetSrc(source)) return source;
 
-  const fileName = path.basename(source);
+  const fileName = localAssetFileName(source);
   return `assets://${noteId}/${fileName}`;
 }
 
 export function resolveRelativeFileValue(value, noteId, resources = []) {
   const source = String(value || '').trim();
   if (!source) return '';
-  if (
-    /^https?:\/\//i.test(source) ||
-    /^mailto:/i.test(source) ||
-    source.startsWith('assets://') ||
-    source.startsWith('file-assets://')
-  ) {
-    return source;
-  }
-
   if (source.startsWith('resource://')) {
-    const hash = source.replace('resource://', '');
-    const match =
-      resources instanceof Map
-        ? resources.get(hash)
-        : resources.find((resource) => resource.hash === hash);
-    return match ? `assets://${noteId}/${match.filename}` : source;
+    return resolveResourceImportValue(source, noteId, resources);
   }
+  if (!isLocalAssetSrc(source)) return source;
 
-  const fileName = path.basename(source);
+  const fileName = localAssetFileName(source);
   return `assets://${noteId}/${fileName}`;
 }
 

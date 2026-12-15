@@ -48,10 +48,16 @@ export default {
           const folderCount =
             action.items?.filter((i) => i.type === 'folder').length || 0;
           const parts = [];
+          // One note is "1 note deleted", not "1 notes deleted": the count and
+          // its noun have to agree, and no locale carries a plural form here.
           if (noteCount)
-            parts.push(`${noteCount} ${t?.card?.notes || 'notes'}`);
+            parts.push(
+              `${noteCount} ${t?.card?.notes || (noteCount === 1 ? 'note' : 'notes')}`,
+            );
           if (folderCount)
-            parts.push(`${folderCount} ${t?.card?.folders || 'folders'}`);
+            parts.push(
+              `${folderCount} ${t?.card?.folders || (folderCount === 1 ? 'folder' : 'folders')}`,
+            );
           return `${parts.join(' & ')} ${t?.card?.deleted || 'deleted'}`;
         }
         case 'toggle-archive':

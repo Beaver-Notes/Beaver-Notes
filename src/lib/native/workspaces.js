@@ -54,6 +54,57 @@ export async function registerLocalWorkspace({
   });
 }
 
+/**
+ * Adopt a local-only workspace as the account's cloud workspace, in place: the
+ * directory is renamed to the id the server minted for it and the registry row
+ * takes that id as a cloud-synced workspace. Nothing is copied.
+ */
+export async function adoptLocalWorkspace({
+  id,
+  targetId,
+  orgId = null,
+  ownerId = null,
+  name = null,
+} = {}) {
+  return backend.invoke('workspace:adoptCloud', {
+    id,
+    targetId,
+    orgId,
+    ownerId,
+    name,
+  });
+}
+
+/**
+ * Whether this workspace's copy into an account was already repaired, or the
+ * repair offered once and answered. Per workspace, so the merge runs once for
+ * each pair and then never again.
+ */
+export async function localNotesMerged(id) {
+  return backend.invoke('workspace:notesMerged', { id });
+}
+
+export async function markLocalNotesMerged(id) {
+  return backend.invoke('workspace:markNotesMerged', { id });
+}
+
+/**
+ * Note-level difference between a local workspace and the account workspace it
+ * was copied into. `localOnly` is what a repair would move; `cloudOnly` is never
+ * touched by a repair.
+ */
+export async function compareLocalWorkspaces(localId, cloudId) {
+  return backend.invoke('workspace:compare', { localId, cloudId });
+}
+
+/**
+ * Note bodies held by a workspace that is not the active one, base64 + gzip,
+ * the same shape `yjs:getSnapshots` answers for the active workspace.
+ */
+export async function readWorkspaceSnapshots(id, noteIds) {
+  return backend.invoke('workspace:readSnapshots', { id, noteIds });
+}
+
 export async function switchLocalWorkspace(workspaceId) {
   return backend.invoke('workspace:switch', workspaceId);
 }

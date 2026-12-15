@@ -35,8 +35,15 @@ describe('large bea import', () => {
   it('does not echo base64 assets back across the bridge from import_bea', () => {
     const fs = source('src-tauri/src/commands/fs.rs');
     // The native result must replace the asset maps with empty ones; returning
-    // data.clone() unchanged re-introduces the multi-hundred-MB bridge payload.
-    expect(fs).toMatch(/obj\.insert\(\s*"assets"\.into\(\),\s*serde_json::json!/);
+    // the parsed data unchanged re-introduces the multi-hundred-MB bridge
+    // payload. `read_bea_meta` builds that result, and it must never carry the
+    // assets it skipped.
+    expect(fs).toMatch(
+      /\.insert\(\s*"assets"\.into\(\),\s*serde_json::json!/,
+    );
+    const meta = between(fs, 'fn read_bea_meta', 'fn write_bea_assets');
+    expect(meta).toContain('serde::de::IgnoredAny');
+    expect(meta).toContain('serde_json::json!({ "notesAssets": {}, "fileAssets": {} })');
   });
 
   it('does not reference the deleted claimedId variable in the lockedNotes fallback', () => {
