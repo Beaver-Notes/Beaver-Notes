@@ -73,3 +73,23 @@ export function isTouchRuntime() {
 export function isDesktopRuntime() {
   return !isTouchRuntime();
 }
+
+export function isWindowsRuntime() {
+  if (typeof navigator === 'undefined') return false;
+  return /Windows/i.test(navigator.userAgent || '');
+}
+
+export function isAndroidRuntime() {
+  if (typeof navigator === 'undefined') return false;
+  return /Android/i.test(navigator.userAgent || '');
+}
+
+/**
+ * Whether this webview reaches Tauri custom protocols over `http`, not their own
+ * scheme: Windows (WebView2) and Android serve `{scheme}://<rest>` as
+ * `http://{scheme}.localhost/<rest>`, macOS/Linux resolve `{scheme}://<rest>`
+ * itself (tauri::protocol::origin).
+ */
+export function needsHttpAssetOrigin() {
+  return isWindowsRuntime() || isAndroidRuntime();
+}

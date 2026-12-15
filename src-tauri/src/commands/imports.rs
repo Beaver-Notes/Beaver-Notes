@@ -210,7 +210,10 @@ fn write_stage_bytes(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
                 .open(path)
         }
         #[cfg(not(unix))]
-        fs::OpenOptions::new().write(true).create_new(true).open(path)
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
     }
     .map_err(|error| AppError::Io(format!("{}: {}", path.display(), error)))?;
     file.write_all(bytes)
@@ -461,9 +464,7 @@ fn escape_applescript_string(value: &str) -> String {
 fn sanitize_import_filename(name: &str) -> String {
     name.chars()
         .map(|c| {
-            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-                || c.is_control()
-            {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
                 '-'
             } else {
                 c
@@ -483,7 +484,13 @@ fn escape_import_html(value: &str) -> String {
 }
 
 fn guess_apple_mime(name: &str) -> &'static str {
-    match name.rsplit('.').next().unwrap_or("").to_lowercase().as_str() {
+    match name
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_lowercase()
+        .as_str()
+    {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
@@ -507,11 +514,7 @@ fn apple_stage_name(note_index: usize, attach_index: usize) -> String {
     format!("{note_index}_{attach_index}")
 }
 
-fn parse_apple_attachments(
-    meta: &str,
-    note_id: &str,
-    note_index: usize,
-) -> Vec<AppleAttachment> {
+fn parse_apple_attachments(meta: &str, note_id: &str, note_index: usize) -> Vec<AppleAttachment> {
     meta.lines()
         .filter_map(|line| line.strip_prefix("ATTACH:"))
         .enumerate()
@@ -763,11 +766,7 @@ pub(crate) async fn import_evernote(
     Ok(())
 }
 
-fn emit_apple_complete(
-    app_handle: &AppHandle,
-    imported: usize,
-    errors: Vec<ImportErrorPayload>,
-) {
+fn emit_apple_complete(app_handle: &AppHandle, imported: usize, errors: Vec<ImportErrorPayload>) {
     let _ = app_handle.emit_to(
         MAIN_WINDOW_LABEL,
         "import-complete",
@@ -841,19 +840,27 @@ pub(crate) async fn import_apple_notes(app: AppHandle) -> Result<(), AppError> {
                 match create_private_stage_dir(&dir, "beaver_apple_import") {
                     Ok(stage) => stage,
                     Err(error) => {
-                        emit_apple_complete(&app_handle, 0, vec![ImportErrorPayload {
-                            title: "Apple Notes".into(),
-                            reason: error.to_string(),
-                        }]);
+                        emit_apple_complete(
+                            &app_handle,
+                            0,
+                            vec![ImportErrorPayload {
+                                title: "Apple Notes".into(),
+                                reason: error.to_string(),
+                            }],
+                        );
                         return;
                     }
                 }
             }
             Err(error) => {
-                emit_apple_complete(&app_handle, 0, vec![ImportErrorPayload {
-                    title: "Apple Notes".into(),
-                    reason: error.to_string(),
-                }]);
+                emit_apple_complete(
+                    &app_handle,
+                    0,
+                    vec![ImportErrorPayload {
+                        title: "Apple Notes".into(),
+                        reason: error.to_string(),
+                    }],
+                );
                 return;
             }
         };
@@ -1074,10 +1081,8 @@ mod tests {
 
     #[test]
     fn decodes_wrapped_enex_resource_data() {
-        let dir = std::env::temp_dir().join(format!(
-            "beaver_enex_import_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("beaver_enex_import_test_{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         // aGVsbG8td29ybGQ= is "hello-world", wrapped the way Evernote wraps it.
         let block = "<resource><mime>text/plain</mime><data encoding=\"base64\">\naGVs\nbG8td29y\nbGQ=\n</data><file-name>hi.txt</file-name></resource>";
@@ -1090,10 +1095,8 @@ mod tests {
 
     #[test]
     fn applies_apple_resources_with_fallbacks() {
-        let dir = std::env::temp_dir().join(format!(
-            "beaver_apple_import_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("beaver_apple_import_test_{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         fs::write(dir.join("0_0"), b"fake-png-bytes").unwrap();
 
@@ -1151,10 +1154,8 @@ mod tests {
     fn stage_write_refuses_preplaced_symlink() {
         use std::os::unix::fs::symlink;
 
-        let dir = std::env::temp_dir().join(format!(
-            "beaver_stage_guard_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("beaver_stage_guard_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let victim = dir.join("victim.txt");
@@ -1169,7 +1170,11 @@ mod tests {
             err.to_string().contains(&link_name),
             "unexpected error: {err}"
         );
-        assert_eq!(fs::read(&victim).unwrap(), b"original", "target must be untouched");
+        assert_eq!(
+            fs::read(&victim).unwrap(),
+            b"original",
+            "target must be untouched"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1181,10 +1186,8 @@ mod tests {
     fn stage_dirs_are_random_and_private() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!(
-            "beaver_stage_dir_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("beaver_stage_dir_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 

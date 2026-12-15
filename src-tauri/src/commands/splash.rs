@@ -36,14 +36,13 @@ fn with_root_view(app: &AppHandle, f: impl FnOnce(&objc2_ui_kit::UIView)) {
 }
 
 pub(crate) fn show_splash(app: &AppHandle) {
-    use objc2::MainThreadOnly;
     use objc2::rc::Retained;
     use objc2::MainThreadMarker;
+    use objc2::MainThreadOnly;
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use objc2_foundation::NSString;
     use objc2_ui_kit::{
-        UIColor, UIApplication, UIImage, UIImageView, UIView, UIViewAutoresizing,
-        UIViewContentMode,
+        UIApplication, UIColor, UIImage, UIImageView, UIView, UIViewAutoresizing, UIViewContentMode,
     };
 
     with_root_view(app, |root| {

@@ -1,3 +1,4 @@
+use reqwest::Url;
 use std::{
     collections::HashMap,
     fs,
@@ -6,7 +7,6 @@ use std::{
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
 };
-use reqwest::Url;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::Value;
@@ -16,104 +16,325 @@ use crate::shared::{RawJson, *};
 
 const DOWNLOAD_CHUNK_SIZE: usize = 64 * 1024; // 64 KB
 
-/// Import a .bea note natively: parse the JSON on the Rust side and stream
-/// each base64 asset straight to disk. The renderer never sees the base64
-/// payloads, so a large note no longer buffers/OOMs the webview and the old
-/// 64 MB per-asset cap no longer applies.
+/// Import a .bea note natively: walk the JSON on the Rust side and write each
+/// base64 asset to disk as it is read. The renderer never sees the payloads,
+/// and neither the file nor its assets are ever held whole: one asset is in
+/// memory at a time, so a multi-hundred-megabyte note imports in a few MB.
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn import_bea(
-    app: AppHandle,
-    path: String,
-) -> Result<RawJson, AppError> {
+pub(crate) async fn import_bea(app: AppHandle, path: String) -> Result<RawJson, AppError> {
     tokio::task::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let source = PathBuf::from(path);
         assert_path_access(&app, &state, &source, "import source")?;
 
-        let raw = fs::read_to_string(&source)?;
-        let parsed: Value = serde_json::from_str(&raw)?;
-        let data = parsed
-            .get("data")
-            .ok_or_else(|| AppError::Other("Invalid file format or empty file.".into()))?;
-        let content = data.get("content").ok_or_else(|| {
-            AppError::Other("Missing essential note fields in the imported file.".into())
-        })?;
-        if !content.is_object() {
-            return Err(AppError::Other("Missing essential note fields in the imported file.".into()));
-        }
-        let assets = data.get("assets").ok_or_else(|| {
-            AppError::Other("Missing essential note fields in the imported file.".into())
-        })?;
-        let notes_assets = assets.get("notesAssets").and_then(Value::as_object);
-        let file_assets = assets.get("fileAssets").and_then(Value::as_object);
-        if notes_assets.is_none() && file_assets.is_none() {
-            return Err(AppError::Other("Invalid assets structure in the imported note.".into()));
+        // Sanity bound on the file, not on memory: the walk below keeps one
+        // asset in memory at a time, so this only stops a file no vault can
+        // produce before anything is parsed.
+        let size = fs::metadata(&source)?.len();
+        if size > MAX_IMPORT_BYTES {
+            return Err(AppError::Other(format!(
+                "The import file is too large ({size} bytes; the limit is {MAX_IMPORT_BYTES})."
+            )));
         }
 
-        // SC-4-01: only nanoid-shaped ids may drive storage paths. Exported
-        // .bea files always carry one; reject anything else rather than
-        // inventing a new id (which would desync asset refs from the note).
-        let note_id = data.get("id").and_then(Value::as_str).unwrap_or("");
-        if !is_safe_imported_note_id(note_id) {
-            return Err(AppError::Other("Invalid note id in imported file.".into()));
-        }
-        let note_id = note_id.to_string();
+        // Pass 1: the note's metadata, with `assets` skipped by the parser.
+        let data = read_bea_meta(&source)?;
+        let note_id = data
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
 
+        // Pass 2: walk `data.assets` again and write each asset as it arrives.
         let app_dir = app_storage_dir(&app, &state)?;
         let assets_dir = app_dir.join("assets").join(&note_id);
-        fs::create_dir_all(&assets_dir)?;
-
         let _barrier = write_barrier();
         let key = current_app_key(&state)?;
-        let mut written = 0usize;
-        for group in [notes_assets, file_assets].into_iter().flatten() {
-            for (name, value) in group {
-                if written >= 2000 {
-                    break;
-                }
-                if !is_safe_imported_asset_key(name) {
-                    continue;
-                }
-                let Some(base64) = value.as_str() else { continue };
-                let safe_name = sanitize_imported_filename(name);
-                let target = assets_dir.join(&safe_name);
-                if !target.starts_with(&assets_dir) {
-                    continue;
-                }
-                // Decode natively (never crosses into the WebView) and write
-                // to a temp file, then stream-encrypt into the final asset path.
-                let decoded = BASE64.decode(base64).map_err(|e| {
-                    AppError::Other(format!("Invalid asset base64: {e}"))
-                })?;
-                let temp = assets_dir.join(format!(".{}.import.tmp", safe_name));
-                fs::write(&temp, &decoded)?;
-                match key {
-                    Some(ref k) if !source_is_encrypted(&temp)? => {
-                        let final_temp = assets_dir.join(format!(".{}.enc.tmp", safe_name));
-                        encrypt_asset_streaming(&temp, &final_temp, k)?;
-                        let _ = fs::remove_file(&temp);
-                        fs::rename(&final_temp, &target)?;
-                    }
-                    _ => fs::rename(&temp, &target)?,
-                }
-                written += 1;
-            }
-        }
+        write_bea_assets(&source, &assets_dir, key.as_ref())?;
 
-        // Return only note metadata/content — never echo the base64 assets
-        // back across the bridge (that would re-introduce the OOM we fixed).
-        let mut result = data.clone();
-        if let Some(obj) = result.as_object_mut() {
-            obj.insert("id".into(), Value::String(note_id));
-            obj.insert("assets".into(), serde_json::json!({
-                "notesAssets": {}, "fileAssets": {}
-            }));
-        }
-        Ok(RawJson(result))
+        // Only note metadata crosses the bridge — never the base64 payloads.
+        Ok(RawJson(Value::Object(data)))
     })
     .await
     .map_err(|e| AppError::Other(e.to_string()))?
+}
+
+/// Sanity bound on the import file. The walk keeps one asset in memory, so this
+/// is about a corrupt or hostile file, not about a real export's size.
+const MAX_IMPORT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Most assets one import writes; beyond this the walk stops writing.
+const MAX_IMPORTED_ASSETS: usize = 2000;
+/// One base64 payload, checked before it is decoded. It is the only allocation
+/// that still scales with one asset, and it sits well above the 64 MB per file
+/// the JS importer used to allow, so a real attachment still imports; it only
+/// stops a corrupt or hostile file from asking for unbounded memory.
+const MAX_ASSET_BASE64: usize = 128 * 1024 * 1024;
+
+/// `data`, minus its `assets`, which the parser skips instead of building:
+/// `IgnoredAny` scans the value in the reader (`serde_json`'s `ignore_value`),
+/// so this pass costs one note's metadata, not the file.
+fn read_bea_meta(source: &Path) -> Result<serde_json::Map<String, Value>, AppError> {
+    #[derive(serde::Deserialize)]
+    struct Data {
+        #[serde(default)]
+        id: Option<Value>,
+        #[serde(default)]
+        content: Option<Value>,
+        /// Skipped, never built: the whole point of this pass.
+        #[serde(default, rename = "assets")]
+        assets: Option<serde::de::IgnoredAny>,
+        #[serde(flatten)]
+        rest: serde_json::Map<String, Value>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Root {
+        #[serde(default)]
+        data: Option<Data>,
+    }
+
+    let file = fs::File::open(source)?;
+    let root: Root = serde_json::from_reader(std::io::BufReader::new(file))?;
+    let data = root
+        .data
+        .ok_or_else(|| AppError::Other("Invalid file format or empty file.".into()))?;
+    let content = data.content.ok_or_else(|| {
+        AppError::Other("Missing essential note fields in the imported file.".into())
+    })?;
+    if !content.is_object() {
+        return Err(AppError::Other(
+            "Missing essential note fields in the imported file.".into(),
+        ));
+    }
+    if data.assets.is_none() {
+        return Err(AppError::Other(
+            "Missing essential note fields in the imported file.".into(),
+        ));
+    }
+
+    // SC-4-01: only nanoid-shaped ids may drive storage paths. Exported .bea
+    // files always carry one; reject anything else rather than inventing a new
+    // id (which would desync asset refs from the note).
+    let id = data.id.as_ref().and_then(Value::as_str).unwrap_or_default();
+    if !is_safe_imported_note_id(id) {
+        return Err(AppError::Other("Invalid note id in imported file.".into()));
+    }
+
+    let mut out = data.rest;
+    out.insert("id".into(), Value::String(id.to_string()));
+    out.insert("content".into(), content);
+    out.insert(
+        "assets".into(),
+        serde_json::json!({ "notesAssets": {}, "fileAssets": {} }),
+    );
+    Ok(out)
+}
+
+/// Writes `data.assets` as the parser reaches each entry: every payload is
+/// decoded, sealed and renamed before the next one is read. Returns how many
+/// assets were written.
+fn write_bea_assets(
+    source: &Path,
+    assets_dir: &Path,
+    key: Option<&[u8; 32]>,
+) -> Result<usize, AppError> {
+    use serde::de::DeserializeSeed as _;
+
+    let file = fs::File::open(source)?;
+    let mut deserializer = serde_json::Deserializer::from_reader(std::io::BufReader::new(file));
+    let mut sink = AssetSink {
+        assets_dir: assets_dir.to_path_buf(),
+        key: key.copied(),
+        dir_ready: false,
+        written: 0,
+        groups: 0,
+    };
+    RootSeed { sink: &mut sink }.deserialize(&mut deserializer)?;
+    if sink.groups == 0 {
+        return Err(AppError::Other(
+            "Invalid assets structure in the imported note.".into(),
+        ));
+    }
+    Ok(sink.written)
+}
+
+/// Where one import's assets go, and what it has written so far.
+struct AssetSink {
+    assets_dir: PathBuf,
+    /// App key captured once, before the walk: a key migration must not land
+    /// between two assets of the same import.
+    key: Option<[u8; 32]>,
+    dir_ready: bool,
+    written: usize,
+    groups: usize,
+}
+
+impl AssetSink {
+    fn write(&mut self, name: &str, base64: &str) -> Result<(), AppError> {
+        if self.written >= MAX_IMPORTED_ASSETS || !is_safe_imported_asset_key(name) {
+            return Ok(());
+        }
+        if base64.len() > MAX_ASSET_BASE64 {
+            return Err(AppError::Other(format!(
+                "Asset {name} is too large ({} base64 bytes; the limit is {MAX_ASSET_BASE64}).",
+                base64.len()
+            )));
+        }
+        let safe_name = sanitize_imported_filename(name);
+        let target = self.assets_dir.join(&safe_name);
+        if !target.starts_with(&self.assets_dir) {
+            return Ok(());
+        }
+        if !self.dir_ready {
+            fs::create_dir_all(&self.assets_dir)?;
+            self.dir_ready = true;
+        }
+        // Decode natively (never crosses into the WebView) and write to a temp
+        // file, then stream-encrypt into the final asset path.
+        let decoded = BASE64
+            .decode(base64)
+            .map_err(|e| AppError::Other(format!("Invalid asset base64: {e}")))?;
+        let temp = self.assets_dir.join(format!(".{safe_name}.import.tmp"));
+        fs::write(&temp, &decoded)?;
+        drop(decoded);
+        match self.key {
+            Some(ref k) if !source_is_encrypted(&temp)? => {
+                let final_temp = self.assets_dir.join(format!(".{safe_name}.enc.tmp"));
+                encrypt_asset_streaming(&temp, &final_temp, k)?;
+                let _ = fs::remove_file(&temp);
+                fs::rename(&final_temp, &target)?;
+            }
+            _ => fs::rename(&temp, &target)?,
+        }
+        self.written += 1;
+        Ok(())
+    }
+}
+
+/// One seed per level of `{ data: { assets: { <group>: { <name>: "<base64>" } } } }`,
+/// so each string can be handed to [`AssetSink`] as it is parsed instead of
+/// being collected into a map first.
+struct RootSeed<'s> {
+    sink: &'s mut AssetSink,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for RootSeed<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for RootSeed<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a .bea envelope")
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let sink = self.sink;
+        while let Some(key) = map.next_key::<String>()? {
+            if key == "data" {
+                map.next_value_seed(DataSeed { sink: &mut *sink })?;
+            } else {
+                map.next_value::<serde::de::IgnoredAny>()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct DataSeed<'s> {
+    sink: &'s mut AssetSink,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for DataSeed<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for DataSeed<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("note data")
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let sink = self.sink;
+        while let Some(key) = map.next_key::<String>()? {
+            if key == "assets" {
+                map.next_value_seed(AssetsSeed { sink: &mut *sink })?;
+            } else {
+                map.next_value::<serde::de::IgnoredAny>()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct AssetsSeed<'s> {
+    sink: &'s mut AssetSink,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for AssetsSeed<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for AssetsSeed<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an assets object")
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let sink = self.sink;
+        while let Some(group) = map.next_key::<String>()? {
+            match group.as_str() {
+                "notesAssets" | "fileAssets" => {
+                    sink.groups += 1;
+                    map.next_value_seed(GroupSeed { sink: &mut *sink })?;
+                }
+                // Any other group is skipped, not collected.
+                _ => {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct GroupSeed<'s> {
+    sink: &'s mut AssetSink,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for GroupSeed<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for GroupSeed<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an asset map")
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(name) = map.next_key::<String>()? {
+            // One payload in memory at a time: it is decoded, written and
+            // dropped before the next key is read.
+            let value: Value = map.next_value()?;
+            if let Some(base64) = value.as_str() {
+                self.sink
+                    .write(&name, base64)
+                    .map_err(serde::de::Error::custom)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn is_safe_imported_note_id(id: &str) -> bool {
@@ -142,16 +363,28 @@ fn is_safe_imported_asset_key(key: &str) -> bool {
     if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
         return false;
     }
-    !value.split(['/', '\\']).any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    !value
+        .split(['/', '\\'])
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
 }
 
 fn sanitize_imported_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
-        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '-' } else { c })
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '-'
+            } else {
+                c
+            }
+        })
         .collect();
     let cleaned = cleaned.trim();
-    if cleaned.is_empty() { "Untitled".to_string() } else { cleaned.to_string() }
+    if cleaned.is_empty() {
+        "Untitled".to_string()
+    } else {
+        cleaned.to_string()
+    }
 }
 
 #[tauri::command]
@@ -478,11 +711,7 @@ static FILE_ICON_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new
 
 // Linux resolves icons via GTK and must run on the main thread.
 #[cfg(target_os = "linux")]
-fn fetch_file_icon(
-    app: &AppHandle,
-    path: &Path,
-    size: u16,
-) -> Option<file_icon_provider::Icon> {
+fn fetch_file_icon(app: &AppHandle, path: &Path, size: u16) -> Option<file_icon_provider::Icon> {
     let (tx, rx) = std::sync::mpsc::channel();
     let path = path.to_path_buf();
     if app
@@ -497,11 +726,7 @@ fn fetch_file_icon(
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn fetch_file_icon(
-    _app: &AppHandle,
-    path: &Path,
-    size: u16,
-) -> Option<file_icon_provider::Icon> {
+fn fetch_file_icon(_app: &AppHandle, path: &Path, size: u16) -> Option<file_icon_provider::Icon> {
     file_icon_provider::get_file_icon(path, size).ok()
 }
 
@@ -548,10 +773,7 @@ pub(crate) fn fs_file_icon(
             .ok_or_else(|| AppError::Other("Invalid icon pixels".into()))?;
         let mut png = Vec::new();
         image::DynamicImage::ImageRgba8(image)
-            .write_to(
-                &mut std::io::Cursor::new(&mut png),
-                image::ImageFormat::Png,
-            )
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .map_err(|e| AppError::Other(e.to_string()))?;
         let encoded = BASE64.encode(png);
         if let Ok(mut cache) = FILE_ICON_CACHE
@@ -560,7 +782,7 @@ pub(crate) fn fs_file_icon(
         {
             cache.insert(key, encoded.clone());
         }
-        return Ok(encoded);
+        Ok(encoded)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
@@ -646,7 +868,9 @@ pub(crate) async fn fs_download_url(
     if parsed.scheme() != "https" {
         return Err(AppError::Other("Only https:// URLs are allowed".into()));
     }
-    let host = parsed.host_str().ok_or_else(|| AppError::Other("URL missing host".into()))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| AppError::Other("URL missing host".into()))?;
     let port = parsed.port_or_known_default().unwrap_or(443);
     if host.eq_ignore_ascii_case("localhost")
         || host.eq_ignore_ascii_case("metadata.google.internal")
@@ -670,13 +894,17 @@ pub(crate) async fn fs_download_url(
         // and pin the addresses so reqwest cannot re-resolve to a private IP.
         let host_owned = host.to_string();
         let resolved = tokio::task::spawn_blocking(move || {
-            (host_owned, port).to_socket_addrs().map(|addrs| addrs.collect::<Vec<_>>())
+            (host_owned, port)
+                .to_socket_addrs()
+                .map(|addrs| addrs.collect::<Vec<_>>())
         })
         .await
         .map_err(|e| AppError::Other(e.to_string()))?
         .map_err(|e| AppError::Other(format!("DNS resolution failed: {e}")))?;
         if resolved.is_empty() {
-            return Err(AppError::Other("DNS resolution returned no addresses".into()));
+            return Err(AppError::Other(
+                "DNS resolution returned no addresses".into(),
+            ));
         }
         for addr in &resolved {
             if is_private_ip(&addr.ip()) {
@@ -757,7 +985,9 @@ fn is_private_ip(ip: &IpAddr) -> bool {
                 // so match the prefix directly. fe80::/10 link-local completes
                 // the arm to the V4 list's coverage (round-1 fix).
                 || (v6.octets()[0] & 0xfe) == 0xfc
-                || v6.is_unicast_link_local()
+                // fe80::/10 link-local: std's helper is 1.84-only and the
+                // crate's MSRV is 1.79, so match the first 10 bits directly.
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
         }
     }
 }
@@ -805,5 +1035,135 @@ mod tests {
                 "public {literal} must not be blocked"
             );
         }
+    }
+
+    /// A .bea with two asset groups, one unsafe key and one non-string value:
+    /// "eA==" is "x".
+    const BEA_BODY: &str = r#"{
+      "version": 1,
+      "data": {
+        "id": "n1",
+        "title": "Imported",
+        "content": { "type": "doc", "content": [] },
+        "isLocked": false,
+        "assets": {
+          "notesAssets": { "a.png": "eA==", "../evil.png": "eA==", "b.png": 5 },
+          "fileAssets": {}
+        },
+        "labels": ["one"]
+      }
+    }"#;
+
+    fn write_bea(name: &str, body: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("bea-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("note.bea");
+        fs::write(&path, body).unwrap();
+        path
+    }
+
+    fn clean_up(source: &Path) {
+        if let Some(dir) = source.parent() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn bea_metadata_is_read_without_its_assets() {
+        let source = write_bea("meta", BEA_BODY);
+        let data = read_bea_meta(&source).expect("metadata");
+
+        assert_eq!(data.get("id").and_then(Value::as_str), Some("n1"));
+        assert_eq!(data.get("title").and_then(Value::as_str), Some("Imported"));
+        assert!(data.get("content").map(Value::is_object).unwrap_or(false));
+        assert_eq!(data.get("labels"), Some(&serde_json::json!(["one"])));
+        // The bridge only ever sees emptied groups, never the payloads.
+        assert_eq!(
+            data.get("assets"),
+            Some(&serde_json::json!({ "notesAssets": {}, "fileAssets": {} }))
+        );
+        clean_up(&source);
+    }
+
+    /// The point of the walk: a heavy assets block must not reach the returned
+    /// metadata, because it is skipped by the parser instead of collected.
+    #[test]
+    fn bea_metadata_pass_skips_a_heavy_assets_block() {
+        let big = "QUJD".repeat(512 * 1024); // ~2 MB of base64
+        let body = format!(
+            r#"{{ "data": {{ "id": "n1", "content": {{ "type": "doc" }},
+                 "assets": {{ "notesAssets": {{ "big.bin": "{big}" }}, "fileAssets": {{}} }} }} }}"#
+        );
+        let source = write_bea("heavy", &body);
+        let data = read_bea_meta(&source).expect("metadata");
+
+        assert_eq!(data.get("id").and_then(Value::as_str), Some("n1"));
+        let carried = serde_json::to_string(&data).unwrap().len();
+        assert!(
+            carried < 4096,
+            "the metadata pass must not carry the assets ({carried} bytes)"
+        );
+        clean_up(&source);
+    }
+
+    #[test]
+    fn bea_assets_are_written_one_at_a_time() {
+        let source = write_bea("assets", BEA_BODY);
+        let dir = source.parent().unwrap().join("assets").join("n1");
+
+        let written = write_bea_assets(&source, &dir, None).expect("assets");
+
+        // Only the safe, string-valued key is written: "../evil.png" fails the
+        // key check and `b.png` is not a string.
+        assert_eq!(written, 1);
+        assert_eq!(fs::read(dir.join("a.png")).unwrap(), b"x");
+        assert!(!dir.join("evil.png").exists());
+        clean_up(&source);
+    }
+
+    #[test]
+    fn bea_assets_are_sealed_when_a_key_is_present() {
+        let source = write_bea("sealed", BEA_BODY);
+        let dir = source.parent().unwrap().join("assets").join("n1");
+        let key = [7u8; 32];
+
+        assert_eq!(
+            write_bea_assets(&source, &dir, Some(&key)).expect("assets"),
+            1
+        );
+
+        let written = fs::read(dir.join("a.png")).unwrap();
+        assert_ne!(written, b"x", "a sealed asset must not be the plaintext");
+        assert!(source_is_encrypted(&dir.join("a.png")).expect("header"));
+        clean_up(&source);
+    }
+
+    #[test]
+    fn bea_rejects_an_assets_object_without_a_group() {
+        let source = write_bea(
+            "nogroup",
+            r#"{ "data": { "id": "n1", "content": { "type": "doc" }, "assets": { "other": {} } } }"#,
+        );
+        let dir = source.parent().unwrap().join("assets").join("n1");
+
+        let err = write_bea_assets(&source, &dir, None).expect_err("no group");
+
+        assert!(format!("{err}").contains("assets structure"));
+        // Nothing was created for a file this one rejects.
+        assert!(!dir.exists());
+        clean_up(&source);
+    }
+
+    #[test]
+    fn bea_rejects_an_unsafe_note_id() {
+        let source = write_bea(
+            "badid",
+            r#"{ "data": { "id": "../etc", "content": { "type": "doc" }, "assets": { "notesAssets": {} } } }"#,
+        );
+
+        assert!(read_bea_meta(&source).is_err());
+
+        clean_up(&source);
     }
 }

@@ -7,11 +7,11 @@
 )]
 mod bootstrap;
 mod commands;
-mod retrieval;
+mod db;
 #[cfg(feature = "webdriver-debug")]
 mod e2e_bridge;
-mod db;
 mod log_bridge;
+mod retrieval;
 pub mod specta_setup;
 
 #[cfg(desktop)]
@@ -69,8 +69,8 @@ fn prepare_linux_fontconfig() {
     };
     let path = dir.join("fonts.conf");
     if std::fs::read_to_string(&path).unwrap_or_default() != LINUX_FONTS_CONF {
-        if let Err(err) = std::fs::create_dir_all(&dir)
-            .and_then(|()| std::fs::write(&path, LINUX_FONTS_CONF))
+        if let Err(err) =
+            std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, LINUX_FONTS_CONF))
         {
             crate::rs_log!("[startup] fonts.conf not written: {err}");
             return;
@@ -95,14 +95,11 @@ pub fn run() {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     crate::shared::init_data_dir_override(&std::env::args().collect::<Vec<_>>(), &exe_dir);
 
-    let portable_storage_dir = exe_dir
-        .join(".portable")
-        .exists()
-        .then(|| {
-            let data = exe_dir.join("data");
-            let _ = std::fs::create_dir_all(&data);
-            data
-        });
+    let portable_storage_dir = exe_dir.join(".portable").exists().then(|| {
+        let data = exe_dir.join("data");
+        let _ = std::fs::create_dir_all(&data);
+        data
+    });
 
     let state = AppState::new(cache_dir, external_open_dir, portable_storage_dir);
     let context = tauri::generate_context!();
@@ -164,23 +161,23 @@ pub fn run() {
                 .build(),
         );
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-                focus_main_window(app);
-                let state = app.state::<AppState>();
-                for arg in args {
-                    let lower = arg.to_lowercase();
-                    if lower.starts_with("beaver-notes://") {
-                        emit_deep_link(app, &arg);
-                    } else if lower.ends_with(".bea")
-                        || lower.ends_with(".md")
-                        || lower.ends_with(".mdx")
-                        || lower.ends_with(".markdown")
-                        || lower.ends_with(".txt")
-                        || lower.ends_with(".html")
-                    {
-                        queue_or_emit_file_open(app, state.inner(), arg);
-                    }
+            focus_main_window(app);
+            let state = app.state::<AppState>();
+            for arg in args {
+                let lower = arg.to_lowercase();
+                if lower.starts_with("beaver-notes://") {
+                    emit_deep_link(app, &arg);
+                } else if lower.ends_with(".bea")
+                    || lower.ends_with(".md")
+                    || lower.ends_with(".mdx")
+                    || lower.ends_with(".markdown")
+                    || lower.ends_with(".txt")
+                    || lower.ends_with(".html")
+                {
+                    queue_or_emit_file_open(app, state.inner(), arg);
                 }
-            }));
+            }
+        }));
         builder = builder.plugin(tauri_plugin_deep_link::init());
     }
 
@@ -205,8 +202,8 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_swipe_back_ios::init());
     }
 
-    let mut builder = bootstrap::register_asset_protocols(builder)
-        .invoke_handler(tauri::generate_handler![
+    let mut builder =
+        bootstrap::register_asset_protocols(builder).invoke_handler(tauri::generate_handler![
             #[cfg(not(target_os = "android"))]
             tauri_plugin_spotsearch::commands::enable_indexing,
             #[cfg(not(target_os = "android"))]
@@ -299,6 +296,7 @@ pub fn run() {
             commands::security::encryption_enable,
             commands::security::encryption_unlock,
             commands::security::encryption_lock,
+            commands::security::encryption_rotate_key,
             commands::security::encryption_encrypt_note_payload,
             commands::security::encryption_decrypt_note_payload,
             commands::security::sync_encrypt_payload,
@@ -366,6 +364,8 @@ pub fn run() {
             sync::scheduler::sync_cloud_note,
             commands::index::index_save,
             commands::index::index_load,
+            commands::index::links_replace,
+            commands::index::links_all,
             commands::retrieval::search_query,
             commands::retrieval::retrieval_upsert,
             commands::retrieval::retrieval_remove,
@@ -383,6 +383,9 @@ pub fn run() {
             commands::workspace::workspace_get_active,
             commands::workspace::workspace_create,
             commands::workspace::workspace_register_cloud,
+            commands::workspace::workspace_adopt_cloud,
+            commands::workspace::workspace_compare,
+            commands::workspace::workspace_read_snapshots,
             commands::workspace::workspace_switch,
             commands::workspace::workspace_rename,
             commands::workspace::workspace_detach,
@@ -392,6 +395,8 @@ pub fn run() {
             commands::workspace::workspace_restore,
             commands::workspace::workspace_notes_copied,
             commands::workspace::workspace_mark_notes_copied,
+            commands::workspace::workspace_notes_merged,
+            commands::workspace::workspace_mark_notes_merged,
         ]);
 
     // WebKit only reports a killed renderer through this delegate. Without it the
@@ -403,36 +408,38 @@ pub fn run() {
         });
     }
 
-    let mut builder = builder
-        .setup(move |app| {
-            crate::log_bridge::init(app.handle());
-            #[cfg(feature = "webdriver-debug")]
-            crate::e2e_bridge::start(app.handle().clone());
-            #[cfg(target_os = "android")]
-            crate::shared::set_android_app_handle(app.handle().clone());
+    let mut builder = builder.setup(move |app| {
+        crate::log_bridge::init(app.handle());
+        #[cfg(feature = "webdriver-debug")]
+        crate::e2e_bridge::start(app.handle().clone());
+        #[cfg(target_os = "android")]
+        crate::shared::set_android_app_handle(app.handle().clone());
 
-            bootstrap::setup_app(app)?;
+        bootstrap::setup_app(app)?;
+        // The restored geometry may name a display that is gone (C-73).
+        #[cfg(desktop)]
+        crate::bootstrap::clamp_main_window_to_monitors(app.handle());
 
-            #[cfg(target_os = "ios")]
+        #[cfg(target_os = "ios")]
+        {
+            crate::commands::splash::show_splash(app.handle());
+            crate::commands::splash::watch_first_paint(app.handle());
+        }
+
+        // Listen for deep links when the app is already running (from tauri-plugin-deep-link)
+        let handle = app.handle().clone();
+        app.listen("deep-link://new-url", move |event| {
+            if let Some(url) = event
+                .payload()
+                .strip_prefix('\"')
+                .and_then(|s| s.strip_suffix('"'))
             {
-                crate::commands::splash::show_splash(app.handle());
-                crate::commands::splash::watch_first_paint(app.handle());
+                emit_deep_link(&handle, url);
             }
-
-            // Listen for deep links when the app is already running (from tauri-plugin-deep-link)
-            let handle = app.handle().clone();
-            app.listen("deep-link://new-url", move |event| {
-                if let Some(url) = event
-                    .payload()
-                    .strip_prefix('\"')
-                    .and_then(|s| s.strip_suffix('"'))
-                {
-                    emit_deep_link(&handle, url);
-                }
-            });
-
-            Ok(())
         });
+
+        Ok(())
+    });
 
     #[cfg(desktop)]
     {
@@ -458,7 +465,7 @@ pub fn run() {
         RunEvent::Opened { urls } => {
             let state = app.state::<AppState>();
             for url in urls {
-                crate::bootstrap::route_opened_url(app, state.inner(), &url.to_string());
+                crate::bootstrap::route_opened_url(app, state.inner(), url.as_ref());
             }
         }
         #[cfg(target_os = "macos")]
@@ -472,7 +479,6 @@ pub fn run() {
 fn install_rustls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
-
 
 #[cfg(test)]
 mod linux_fontconfig_tests {

@@ -130,21 +130,19 @@ pub(crate) fn rebuild_menu_for_language(app: &AppHandle, lang: &str) -> Result<(
 pub(crate) fn build_context_menu(app: &AppHandle) -> Result<Menu<Wry>, AppError> {
     let ctx = current_context();
     let lang = normalize_language(&ctx.language);
-    let undo = PredefinedMenuItem::undo(app, Some(&menu_text(lang, "undo", "Undo")))
-        .map_err(to_error)?;
-    let redo = PredefinedMenuItem::redo(app, Some(&menu_text(lang, "redo", "Redo")))
-        .map_err(to_error)?;
+    let undo =
+        PredefinedMenuItem::undo(app, Some(&menu_text(lang, "undo", "Undo"))).map_err(to_error)?;
+    let redo =
+        PredefinedMenuItem::redo(app, Some(&menu_text(lang, "redo", "Redo"))).map_err(to_error)?;
     let cut =
         PredefinedMenuItem::cut(app, Some(&menu_text(lang, "cut", "Cut"))).map_err(to_error)?;
     let copy =
         PredefinedMenuItem::copy(app, Some(&menu_text(lang, "copy", "Copy"))).map_err(to_error)?;
-    let paste =
-        PredefinedMenuItem::paste(app, Some(&menu_text(lang, "paste", "Paste"))).map_err(to_error)?;
-    let select_all = PredefinedMenuItem::select_all(
-        app,
-        Some(&menu_text(lang, "selectAll", "Select All")),
-    )
-    .map_err(to_error)?;
+    let paste = PredefinedMenuItem::paste(app, Some(&menu_text(lang, "paste", "Paste")))
+        .map_err(to_error)?;
+    let select_all =
+        PredefinedMenuItem::select_all(app, Some(&menu_text(lang, "selectAll", "Select All")))
+            .map_err(to_error)?;
     MenuBuilder::new(app)
         .item(&undo)
         .item(&redo)
@@ -196,18 +194,15 @@ pub(crate) fn build_app_menu_for(
         }
         #[cfg(target_os = "macos")]
         {
-            let close = PredefinedMenuItem::close_window(
-                app,
-                Some(&text("closeWindow", "Close Window")),
-            )
-            .map_err(|e| AppError::Other(e.to_string()))?;
+            let close =
+                PredefinedMenuItem::close_window(app, Some(&text("closeWindow", "Close Window")))
+                    .map_err(|e| AppError::Other(e.to_string()))?;
             builder = builder.item(&close);
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let exit =
-                MenuItem::with_id(app, "exit", text("exit", "Exit"), true, None::<&str>)
-                    .map_err(|e| AppError::Other(e.to_string()))?;
+            let exit = MenuItem::with_id(app, "exit", text("exit", "Exit"), true, None::<&str>)
+                .map_err(|e| AppError::Other(e.to_string()))?;
             builder = builder.item(&exit);
         }
         builder
@@ -232,26 +227,19 @@ pub(crate) fn build_app_menu_for(
     )
     .map_err(|e| AppError::Other(e.to_string()))?;
     let edit_submenu = {
-        let undo =
-            PredefinedMenuItem::undo(app, Some(&text("undo", "Undo")))
+        let undo = PredefinedMenuItem::undo(app, Some(&text("undo", "Undo")))
+            .map_err(|e| AppError::Other(e.to_string()))?;
+        let redo = PredefinedMenuItem::redo(app, Some(&text("redo", "Redo")))
+            .map_err(|e| AppError::Other(e.to_string()))?;
+        let cut = PredefinedMenuItem::cut(app, Some(&text("cut", "Cut")))
+            .map_err(|e| AppError::Other(e.to_string()))?;
+        let copy = PredefinedMenuItem::copy(app, Some(&text("copy", "Copy")))
+            .map_err(|e| AppError::Other(e.to_string()))?;
+        let paste = PredefinedMenuItem::paste(app, Some(&text("paste", "Paste")))
+            .map_err(|e| AppError::Other(e.to_string()))?;
+        let select_all =
+            PredefinedMenuItem::select_all(app, Some(&text("selectAll", "Select All")))
                 .map_err(|e| AppError::Other(e.to_string()))?;
-        let redo =
-            PredefinedMenuItem::redo(app, Some(&text("redo", "Redo")))
-                .map_err(|e| AppError::Other(e.to_string()))?;
-        let cut =
-            PredefinedMenuItem::cut(app, Some(&text("cut", "Cut")))
-                .map_err(|e| AppError::Other(e.to_string()))?;
-        let copy =
-            PredefinedMenuItem::copy(app, Some(&text("copy", "Copy")))
-                .map_err(|e| AppError::Other(e.to_string()))?;
-        let paste =
-            PredefinedMenuItem::paste(app, Some(&text("paste", "Paste")))
-                .map_err(|e| AppError::Other(e.to_string()))?;
-        let select_all = PredefinedMenuItem::select_all(
-            app,
-            Some(&text("selectAll", "Select All")),
-        )
-        .map_err(|e| AppError::Other(e.to_string()))?;
         let mut builder = SubmenuBuilder::new(app, text("edit", "Edit"))
             .item(&undo)
             .item(&redo)
@@ -273,10 +261,7 @@ pub(crate) fn build_app_menu_for(
                     "edit-start-speaking",
                     text("startSpeaking", "Start Speaking"),
                 )
-                .text(
-                    "edit-stop-speaking",
-                    text("stopSpeaking", "Stop Speaking"),
-                );
+                .text("edit-stop-speaking", text("stopSpeaking", "Stop Speaking"));
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -327,7 +312,10 @@ pub(crate) fn build_app_menu_for(
                 .text("menu-insert-link", text("link", "Link"))
                 .text("menu-insert-image", text("image", "Image"))
                 .text("menu-insert-table", text("table", "Table"))
-                .text("menu-insert-record-audio", text("recordAudio", "Record Audio"))
+                .text(
+                    "menu-insert-record-audio",
+                    text("recordAudio", "Record Audio"),
+                )
                 .text("menu-insert-date-time", text("dateTime", "Date/Time"))
                 .build()
                 .map_err(|e| AppError::Other(e.to_string()))?,

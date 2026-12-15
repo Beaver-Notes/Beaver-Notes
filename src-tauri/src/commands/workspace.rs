@@ -150,6 +150,298 @@ pub(crate) fn workspace_register_cloud(
     Ok(ws)
 }
 
+/// Adopt a local-only workspace as the account's cloud workspace, in place.
+///
+/// The account gets the workspace it already has instead of a copy of its
+/// notes: the directory is renamed to the id the server just minted for it, the
+/// registry row takes that id and becomes cloud-synced, and the pools reopen at
+/// the new path. Nothing is copied, so there is no second copy to diverge from
+/// it and no "delete the local copy?" question afterwards.
+///
+/// The id must change because the server owns cloud ids (a local `default` would
+/// collide with every other install adopting one), and because folder transport
+/// keys its commits by note id rather than by workspace id, renaming does not
+/// disturb a sync folder.
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn workspace_adopt_cloud(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    target_id: String,
+    org_id: Option<String>,
+    owner_id: Option<String>,
+    name: Option<String>,
+) -> Result<WorkspaceInfo, AppError> {
+    // The default workspace is a legitimate adoption source: it is what a fresh
+    // install holds, and it has no directory validation of its own.
+    if id != DEFAULT_WORKSPACE_ID {
+        validate_workspace_id(&id)?;
+    }
+    validate_workspace_id(&target_id)?;
+    if target_id == id {
+        return Err(AppError::Other("Adoption needs a new workspace id".into()));
+    }
+
+    let root = workspace_root(&app, &state)?;
+    let from = root.join(&id);
+    let to = root.join(&target_id);
+    if !is_path_inside(&root, &from) || !is_path_inside(&root, &to) {
+        return Err(AppError::Other("Invalid workspace id".into()));
+    }
+    if to.exists() {
+        return Err(AppError::Other(format!(
+            "Workspace directory already exists: {target_id}"
+        )));
+    }
+    if !from.exists() {
+        return Err(AppError::Other(format!(
+            "Workspace directory missing: {id}"
+        )));
+    }
+
+    // Read the row before touching the directory: a registry that does not know
+    // this workspace must fail with its files still where they are.
+    let mut registry = load_workspace_registry(&app, &state)?;
+    let index = registry
+        .iter()
+        .position(|w| w.id == id)
+        .ok_or_else(|| AppError::Other(format!("Workspace not found: {id}")))?;
+    if registry[index].archived_at.is_some() {
+        return Err(AppError::Other(
+            "Workspace was deleted; restore it first".into(),
+        ));
+    }
+
+    let was_active = current_workspace_id(&app, &state)? == id;
+    // The scheduler caches the leaving workspace's identity, and the pools hold
+    // open handles into a directory that is about to move (see `workspace_create`).
+    crate::sync::scheduler::stop_for_workspace_change();
+    if was_active {
+        close_active_pools(&state)?;
+    }
+    std::fs::rename(&from, &to)?;
+
+    let previous = registry[index].clone();
+    let info = WorkspaceInfo {
+        id: target_id.clone(),
+        name: name.unwrap_or(previous.name),
+        created_at: previous.created_at,
+        workspace_type: if org_id.is_some() {
+            "shared".into()
+        } else {
+            "personal".into()
+        },
+        org_id,
+        owner_id,
+        cloud_sync: true,
+        archived_at: None,
+    };
+    registry[index] = info.clone();
+    save_workspace_registry(&app, &state, &registry)?;
+    if was_active {
+        save_active_workspace_id(&app, &state, &target_id)?;
+        swap_data_pool(&app, &state, &target_id)?;
+        swap_settings_pool(&app, &state, &target_id)?;
+    }
+
+    Ok(info)
+}
+
+/// One note that one side of a workspace pair has and the other does not.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkspaceNoteRef {
+    pub(crate) id: String,
+    pub(crate) title: String,
+}
+
+/// How two workspaces of one device differ, for the repair of a workspace that
+/// was copied into an account before adoption existed.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkspaceDivergence {
+    pub(crate) local_id: String,
+    pub(crate) cloud_id: String,
+    /// Note ids (with titles where the meta doc decodes) held only by the local
+    /// workspace: the ones a repair would move into the account's workspace.
+    pub(crate) local_only: Vec<WorkspaceNoteRef>,
+    /// Held only by the account's workspace. Never removed by a repair; listed so
+    /// the choice is made on what is actually there.
+    pub(crate) cloud_only: Vec<WorkspaceNoteRef>,
+    pub(crate) shared: usize,
+}
+
+/// Note ids and titles held by one workspace, read without switching to it.
+///
+/// The meta doc is the projection the app itself reads (`notes` map); a
+/// workspace whose doc cannot be decoded (locked vault, a workspace sealed under
+/// a key this device does not hold) still reports the ids its `note_content`
+/// holds, with empty titles, so a repair never mistakes "unreadable" for "empty".
+fn workspace_notes_for(
+    state: &AppState,
+    path: &std::path::Path,
+    key: Option<[u8; 32]>,
+) -> Result<Vec<WorkspaceNoteRef>, AppError> {
+    let mut notes: Vec<WorkspaceNoteRef> = Vec::new();
+    if path.exists() {
+        let pool = crate::db::open_pool(path)?;
+        let snapshot = crate::db::yjs_get_snapshot(&pool, "meta", key).unwrap_or_default();
+        if !snapshot.is_empty() {
+            if let Ok(update) = y_octo::Update::decode_v1(&snapshot) {
+                let mut doc = y_octo::Doc::new();
+                if doc.apply_update(update).is_ok() {
+                    if let Ok(notes_map) = doc.get_map("notes") {
+                        for (note_key, entry) in notes_map.iter() {
+                            let map = entry.to_map();
+                            let id = map
+                                .as_ref()
+                                .and_then(|m| m.get("id"))
+                                .and_then(|v| v.to_any())
+                                .map(|any| any.to_string())
+                                .unwrap_or_else(|| note_key.to_string());
+                            let title = map
+                                .as_ref()
+                                .and_then(|m| m.get("title"))
+                                .and_then(|v| v.to_any())
+                                .map(|any| any.to_string())
+                                .unwrap_or_default();
+                            notes.push(WorkspaceNoteRef { id, title });
+                        }
+                    }
+                }
+            }
+        }
+        if notes.is_empty() {
+            // Fallback: ids only. A doc that fails to decode must not read as an
+            // empty workspace.
+            let conn = pool.get().map_err(|e| AppError::Other(e.to_string()))?;
+            let mut stmt = conn
+                .prepare("SELECT DISTINCT note_id FROM note_content")
+                .map_err(|e| AppError::Other(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| AppError::Other(e.to_string()))?;
+            for row in rows {
+                let id = row.map_err(|e| AppError::Other(e.to_string()))?;
+                if id == "meta" {
+                    continue;
+                }
+                notes.push(WorkspaceNoteRef {
+                    id,
+                    title: String::new(),
+                });
+            }
+        }
+    }
+    let _ = state;
+    Ok(notes)
+}
+
+/// Note bodies held by a workspace that is *not* the active one, base64-gzipped
+/// exactly as `yjs_get_snapshots` returns them for the active workspace.
+///
+/// The repair of a copied workspace has to read the local original's notes while
+/// the account's workspace is the one open; switching to it first would tear the
+/// live editor down under an open dialog, and moving the directory is the wrong
+/// tool for a read.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn workspace_read_snapshots(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    note_ids: Vec<String>,
+) -> Result<std::collections::HashMap<String, String>, AppError> {
+    if id != DEFAULT_WORKSPACE_ID {
+        validate_workspace_id(&id)?;
+    }
+    let root = workspace_root(&app, &state)?;
+    let path = root.join(&id).join("data.db");
+    if !is_path_inside(&root, &path) {
+        return Err(AppError::Other("Invalid workspace id".into()));
+    }
+    if !path.exists() || note_ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let key = current_app_key(&state)?;
+    let blobs = tokio::task::spawn_blocking(move || {
+        let pool = crate::db::open_pool(&path)?;
+        crate::db::yjs_get_snapshots(&pool, &note_ids, key)
+    })
+    .await
+    .map_err(|e| AppError::Other(e.to_string()))??;
+
+    use base64::Engine as _;
+    Ok(blobs
+        .into_iter()
+        .map(|(note_id, blob)| {
+            let gzipped = crate::commands::yjs::gzip_snapshot(&blob).unwrap_or(blob);
+            (
+                note_id,
+                base64::engine::general_purpose::STANDARD.encode(gzipped),
+            )
+        })
+        .collect())
+}
+
+/// Compare a device's local workspace with an account workspace it was copied
+/// into, so the repair can be shown before anything is moved.
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn workspace_compare(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    local_id: String,
+    cloud_id: String,
+) -> Result<WorkspaceDivergence, AppError> {
+    if local_id != DEFAULT_WORKSPACE_ID {
+        validate_workspace_id(&local_id)?;
+    }
+    validate_workspace_id(&cloud_id)?;
+    let root = workspace_root(&app, &state)?;
+    let key = current_app_key(&state)?;
+
+    let local = workspace_notes_for(&state, &root.join(&local_id).join("data.db"), key)?;
+    let cloud = workspace_notes_for(&state, &root.join(&cloud_id).join("data.db"), key)?;
+    let (local_only, cloud_only, shared) = diff_note_refs(&local, &cloud);
+
+    Ok(WorkspaceDivergence {
+        local_id,
+        cloud_id,
+        local_only,
+        cloud_only,
+        shared,
+    })
+}
+
+/// What one side holds and the other does not, by id. A note counts as shared
+/// when both sides have it, whatever its title: titles are user text and differ
+/// for innocent reasons, ids are the identity a repair works on.
+fn diff_note_refs(
+    local: &[WorkspaceNoteRef],
+    cloud: &[WorkspaceNoteRef],
+) -> (Vec<WorkspaceNoteRef>, Vec<WorkspaceNoteRef>, usize) {
+    let cloud_ids: std::collections::HashSet<&str> = cloud.iter().map(|n| n.id.as_str()).collect();
+    let local_ids: std::collections::HashSet<&str> = local.iter().map(|n| n.id.as_str()).collect();
+
+    let local_only = local
+        .iter()
+        .filter(|n| !cloud_ids.contains(n.id.as_str()))
+        .cloned()
+        .collect();
+    let cloud_only = cloud
+        .iter()
+        .filter(|n| !local_ids.contains(n.id.as_str()))
+        .cloned()
+        .collect();
+    let shared = local
+        .iter()
+        .filter(|n| cloud_ids.contains(n.id.as_str()))
+        .count();
+    (local_only, cloud_only, shared)
+}
+
 /// Switch the active workspace. The frontend must reload stores after this.
 #[tauri::command]
 #[specta::specta]
@@ -267,7 +559,6 @@ pub(crate) fn workspace_delete(
     save_workspace_registry(&app, &state, &registry)?;
     Ok(())
 }
-
 
 /// Delete a local workspace but keep its files for `WORKSPACE_ARCHIVE_RETENTION_DAYS`,
 /// so the user can undo the "delete the local copy" answer after a copy into an
@@ -396,6 +687,27 @@ pub(crate) fn workspace_notes_copied(
     local_notes_copied(&app, &state, &id)
 }
 
+/// Whether this workspace's copy was already repaired, so the merge runs once.
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn workspace_notes_merged(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, AppError> {
+    local_notes_merged(&app, &state, &id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn workspace_mark_notes_merged(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), AppError> {
+    mark_local_notes_merged(&app, &state, &id)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn workspace_mark_notes_copied(
@@ -411,10 +723,7 @@ fn archive_root(app: &AppHandle, state: &AppState) -> Result<std::path::PathBuf,
 }
 
 /// A deleted workspace is listed and switchable only while its files are kept.
-fn visible_workspaces(
-    app: &AppHandle,
-    state: &AppState,
-) -> Result<Vec<WorkspaceInfo>, AppError> {
+fn visible_workspaces(app: &AppHandle, state: &AppState) -> Result<Vec<WorkspaceInfo>, AppError> {
     let _ = purge_expired_archives(app, state);
     let active = current_workspace_id(app, state).unwrap_or_default();
     let root = workspace_root(app, state)?;
@@ -478,7 +787,6 @@ fn purge_expired_archives(app: &AppHandle, state: &AppState) -> Result<(), AppEr
     save_workspace_registry(app, state, &registry)
 }
 
-
 fn slugify(name: &str) -> String {
     let slug: String = name
         .chars()
@@ -521,7 +829,10 @@ fn validate_workspace_id(id: &str) -> Result<(), AppError> {
     if id.contains("..") || id.starts_with('.') || id.ends_with('.') {
         return Err(AppError::Other("Invalid workspace id".into()));
     }
-    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         return Err(AppError::Other("Invalid workspace id".into()));
     }
     Ok(())
@@ -553,7 +864,52 @@ fn is_sync_routing_setting(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{archive_expired, is_sync_routing_setting};
+    use super::{archive_expired, diff_note_refs, is_sync_routing_setting, WorkspaceNoteRef};
+
+    fn note(id: &str, title: &str) -> WorkspaceNoteRef {
+        WorkspaceNoteRef {
+            id: id.to_string(),
+            title: title.to_string(),
+        }
+    }
+
+    #[test]
+    fn divergence_is_by_id_and_never_by_title() {
+        // The same note renamed on one side is still the same note: a repair
+        // that moved it would duplicate it under a second title.
+        let local = vec![note("n1", "Renamed here"), note("n2", "Only here")];
+        let cloud = vec![note("n1", "Renamed there"), note("n3", "Only there")];
+
+        let (local_only, cloud_only, shared) = diff_note_refs(&local, &cloud);
+
+        assert_eq!(shared, 1);
+        assert_eq!(
+            local_only.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+            vec!["n2"]
+        );
+        assert_eq!(
+            cloud_only.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+            vec!["n3"]
+        );
+    }
+
+    #[test]
+    fn an_identical_pair_reports_no_divergence() {
+        let local = vec![note("n1", "A"), note("n2", "B")];
+        let (local_only, cloud_only, shared) = diff_note_refs(&local, &local.clone());
+        assert!(local_only.is_empty());
+        assert!(cloud_only.is_empty());
+        assert_eq!(shared, 2);
+    }
+
+    #[test]
+    fn one_empty_side_reports_every_note_of_the_other() {
+        let local = vec![note("n1", "A")];
+        let (local_only, cloud_only, shared) = diff_note_refs(&local, &[]);
+        assert_eq!(local_only.len(), 1);
+        assert!(cloud_only.is_empty());
+        assert_eq!(shared, 0);
+    }
 
     #[test]
     fn kept_copy_expires_after_ten_days() {
