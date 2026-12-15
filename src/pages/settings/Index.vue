@@ -636,6 +636,7 @@ export default {
     const accountStore = useAccountStore();
     const isIOSRuntime = backend.isAppleRuntime();
     const isTouchRuntime = backend.isTouchRuntime();
+    const isMacOS = computed(() => isMacOSRuntime());
     const trExport = computed(() => translations.value?.dataView || {});
 
     const dataSettings = useSettingsData({
@@ -1116,14 +1117,6 @@ export default {
       openImportModal,
       selectedImportSource,
       showImportModal,
-      lastSyncAt,
-      lastSyncLabel,
-      onSyncNow,
-      logCopied,
-      copyLogPath,
-      attentionPrimary,
-      devMode,
-      paidFeaturesEnabled,
       keyLoaded,
       encryptionBusy,
       encryptionProgress,
