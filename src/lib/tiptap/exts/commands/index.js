@@ -23,12 +23,8 @@ export function runCommand({ editor, range, props }) {
   const to = Math.min(Math.max(range?.to ?? from, from), size);
   const ch = editor.chain().focus();
   if (to > from) ch.deleteRange({ from, to });
-  // Most actions queue onto the one chain. An action that needs the delete to
-  // land first (Blockquote inside a list, E-3) returns a callback and runs it
-  // against the state `ch.run()` leaves behind.
-  const after = props.action(ch, editor);
+  props.action(ch);
   ch.run();
-  if (typeof after === 'function') after(editor);
 }
 
 export default Extension.create({

@@ -4,7 +4,7 @@ import Video from './exts/video-block';
 import Document from '@tiptap/extension-document';
 import StarterKit from '@tiptap/starter-kit';
 import { Highlight } from './exts/highlight';
-import Typography from './exts/typography';
+import Typography from '@tiptap/extension-typography';
 import Link from '@tiptap/extension-link';
 import { registerCustomProtocol } from 'linkifyjs';
 
