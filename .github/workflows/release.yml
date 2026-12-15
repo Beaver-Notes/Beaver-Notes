@@ -1119,7 +1119,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p signed
-          jq -r '.[].browser_download_url' artifacts.json | while IFS= read -r url; do
+          # jq on Windows emits CRLF; a trailing CR makes curl reject the URL.
+          jq -r '.[].browser_download_url' artifacts.json | tr -d '\r' | while IFS= read -r url; do
             [ -n "$url" ] || continue
             echo "Downloading $url"
             curl -fL -o "signed/$(basename "$url")" "$url"
