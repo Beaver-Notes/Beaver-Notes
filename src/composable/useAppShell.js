@@ -35,7 +35,7 @@ import { useDialog } from '@/lib/dialog';
 import { errorMessage } from '@/lib/tauri/errors';
 import { logger } from '@/utils/logger';
 import { backend, onFileOpened } from '@/lib/tauri-bridge';
-import { pathExists, writeFile } from '@/lib/native/fs';
+import { writeFile } from '@/lib/native/fs';
 import {
   appReady,
   getAppDirectory,
@@ -71,6 +71,7 @@ import {
   repairLegacyTimestamps,
   repairImportedTimestamps,
   repairUndatedTimestamps,
+  hasImplausibleNoteTimestamps,
 } from '@/lib/yjs/workspace-doc';
 import { initAppSync } from '@/utils/sync/app-sync.js';
 import { kickRustSync, kickRustDirty } from '@/utils/sync/rust-shim.js';
@@ -924,7 +925,11 @@ export function useAppShell(onboardingCompleted = true) {
     // one-time step in this app records itself as a file beside
     // `.workspace-migrated` for the same reason.
     const importedDatesMarker = await appMarkerPath('.imported-dates-repaired');
-    if (importedDatesMarker && !(await pathExists(importedDatesMarker))) {
+    // The marker records that a pass ran; it must not block a later pass: a
+    // backup restore or an older peer can bring implausible dates back after
+    // the marker was written. The repair is idempotent and only touches values
+    // outside 2000–2100, so run it whenever any remain.
+    if (importedDatesMarker && (await hasImplausibleNoteTimestamps())) {
       try {
         const legacyNotes = await readImportedNoteDates();
         if (legacyNotes) {
@@ -962,8 +967,10 @@ export function useAppShell(onboardingCompleted = true) {
     // log decrypts then), then refresh the projection; idempotent, so a failed
     // run retries on the next launch and a repaired one stops asking.
     const undatedMarker = await appMarkerPath('.undated-dates-repaired');
-    try { localStorage.setItem('debug:undated-repair', JSON.stringify({ step: 'marker', marker: undatedMarker })); } catch {}
-    if (undatedMarker && !(await pathExists(undatedMarker))) {
+    // Same rule as the imported-date repair: the marker is a record, not a
+    // gate. Writing it after a pass that repaired nothing (no activity entry
+    // yet) used to retire a still-undated note forever.
+    if (undatedMarker) {
       void (async () => {
         try {
           const result = await repairUndatedTimestamps();

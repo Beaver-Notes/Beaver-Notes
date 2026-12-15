@@ -626,6 +626,36 @@ export async function repairUndatedTimestamps() {
 }
 
 /**
+ * True while any note still carries a stored date that cannot be a real one
+ * (missing/null, before 2000 or after 2100). The imported-date repair is
+ * idempotent, so gating it on this instead of a done-once marker lets it heal
+ * a vault restored from backup or synced from an older device while writing
+ * nothing on a healthy one.
+ */
+export function hasImplausibleNoteTimestamps() {
+  let yNotes;
+  try {
+    yNotes = getWorkspaceDoc()?.getMap('notes');
+  } catch {
+    return false;
+  }
+  if (!yNotes) return false;
+  const min = Date.UTC(2000, 0, 1);
+  const max = Date.UTC(2100, 0, 1);
+  const plausible = (value) => {
+    if (value === undefined || value === null || value === '') return false;
+    const numeric = typeof value === 'number' ? value : Number(value);
+    return Number.isFinite(numeric) && numeric >= min && numeric < max;
+  };
+  for (const [, yNote] of yNotes.entries()) {
+    if (!yNote || typeof yNote.get !== 'function') continue;
+    if (!plausible(yNote.get('createdAt'))) return true;
+    if (!plausible(yNote.get('updatedAt'))) return true;
+  }
+  return false;
+}
+
+/**
  * One-time repair for notes whose meta dates were written by the legacy import
  * (C-76).
  *

@@ -57,6 +57,7 @@
         <home-note-card
           :note-id="item.note.id"
           :note="item.note"
+          :date-key="dateKey"
           :is-locked="item.note.isLocked"
           :disable-open="selectionMode"
           :highlight-query="highlightQuery"
@@ -97,6 +98,7 @@ const CARD_ENTER_CLEANUP_MS = CARD_ENTER_DURATION_MS + 50;
 
 const props = defineProps({
   notes: { type: Array, default: () => [] },
+  dateKey: { type: String, default: 'createdAt' },
   selectedItems: { type: Object, default: null },
   pulse: { type: Boolean, default: false },
   selectionMode: { type: Boolean, default: false },

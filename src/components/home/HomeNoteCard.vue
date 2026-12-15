@@ -216,7 +216,7 @@
         {{
           note.isLocked
             ? translations.card.isLocked
-            : formatDate(note.createdAt)
+            : formatDate(note[dateKey] ?? note.createdAt)
         }}
       </p>
     </div>
@@ -247,6 +247,10 @@ const props = defineProps({
   note: {
     type: Object,
     default: () => ({}),
+  },
+  dateKey: {
+    type: String,
+    default: 'createdAt',
   },
   disableOpen: {
     type: Boolean,

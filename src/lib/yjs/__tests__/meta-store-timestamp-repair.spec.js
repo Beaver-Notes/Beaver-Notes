@@ -48,6 +48,7 @@ import {
   repairLegacyTimestamps,
   repairImportedTimestamps,
   repairUndatedTimestamps,
+  hasImplausibleNoteTimestamps,
   seedWorkspaceDocFromData,
 } from '@/lib/yjs/meta-store.js';
 
@@ -155,6 +156,31 @@ describe('repairLegacyTimestamps', () => {
 
     expect(result).toEqual({ repaired: 0, failed: 0 });
     expect(docHolder.doc.getMap('notes').get('n1').has('createdAt')).toBe(false);
+  });
+});
+
+describe('hasImplausibleNoteTimestamps', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    docHolder.doc = new Y.Doc();
+  });
+
+  it('is false when every stored date is a real millisecond date', () => {
+    seedNote('good', { createdAt: 1796911317373, updatedAt: 1796911317373 });
+    expect(hasImplausibleNoteTimestamps()).toBe(false);
+  });
+
+  it('detects the 1914–2033 values the legacy import wrote', () => {
+    seedNote('old', { createdAt: -1667623043000, updatedAt: 1796911317373 });
+    expect(hasImplausibleNoteTimestamps()).toBe(true);
+  });
+
+  it('detects a missing or unusable date so a later pass can still repair it', () => {
+    seedNote('missing', { createdAt: 1796911317373 });
+    expect(hasImplausibleNoteTimestamps()).toBe(true);
+    docHolder.doc = new Y.Doc();
+    seedNote('undated', { createdAt: 822106459, updatedAt: 1796911317373 });
+    expect(hasImplausibleNoteTimestamps()).toBe(true);
   });
 });
 
