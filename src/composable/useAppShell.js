@@ -866,7 +866,7 @@ export function useAppShell(onboardingCompleted = true) {
   // asked again.
   const resolveTwins = async (reason) => {
     try {
-      const { resolveWorkspaceTwins } = await import('@/composable/useWorkspaceTwin');
+      const { resolveWorkspaceTwins } = await import('@/lib/workspace-twins');
       await resolveWorkspaceTwins({ reason });
     } catch (err) {
       logger.warn('[app] workspace twin resolution failed:', err?.message || err);

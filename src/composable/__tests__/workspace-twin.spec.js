@@ -69,7 +69,7 @@ vi.mock('@/lib/dialog', () => ({
   useDialog: () => ({ confirm: confirmSpy, alert: alertSpy }),
 }));
 
-import { resolveWorkspaceTwins } from '@/composable/useWorkspaceTwin';
+import { resolveWorkspaceTwins } from '@/lib/workspace-twins';
 
 /** A workspace doc's `notes`/`folders`/`labels` as the app stores them. */
 function buildDoc({ notes = {}, folders = {}, labels = [], colors = {} } = {}) {
