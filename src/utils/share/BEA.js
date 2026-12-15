@@ -4,6 +4,7 @@ import { useI18nStore } from '@/store/i18n';
 import { readNoteContents } from '@/lib/yjs/meta-store.js';
 import { path } from '@/lib/tauri-bridge';
 import { getAppDirectory } from '@/lib/native/app';
+import { readDir } from '@/lib/native/fs';
 import {
   chooseExportDirectory,
   readExportData,

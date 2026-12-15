@@ -603,6 +603,7 @@ import { enableIndexing } from '@/lib/native/spotsearch';
 import { reindexAllNotes } from '@/utils/platform/spotlightSync.js';
 import { backend } from '@/lib/tauri-bridge';
 import { getAccount } from '@/lib/api/account';
+import { errorMessage } from '@/lib/tauri/errors';
 import { clipboard } from '@/lib/tauri-bridge';
 import { isMacOSRuntime } from '@/lib/tauri/runtime';
 import {

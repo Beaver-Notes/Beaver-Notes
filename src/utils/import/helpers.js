@@ -18,6 +18,7 @@ import { useNoteStore } from '@/store/note';
 import { buildNotePreview } from '@/utils/note/cardPreview.js';
 import { extractTextFromContent } from '@/utils/note/serializer.js';
 import { ensureKeyReadyForWrite } from '@/utils/crypto/encryption.js';
+import { parseDateValue } from '@/utils/note/timestamps.js';
 
 const _pendingImportNotes = [];
 

@@ -1738,7 +1738,7 @@ export default {
       authView.value = view;
     }
     function openForgot() {
-      forgotEmail.value = signInEmail.value || forgotEmail.value;
+      forgotEmail.value = account.signInEmail.value || forgotEmail.value;
       authView.value = 'forgot';
     }
     function goBack() {
@@ -1746,6 +1746,7 @@ export default {
     }
 
     return {
+      ...account,
       authView,
       method,
       authTitle,

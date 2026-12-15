@@ -881,7 +881,7 @@ function createWsSync() {
         // The three transitions below decided a room's fate with nothing in the
         // log: a device that booted straight onto a note sat unjoined for the
         // whole session and no line said which branch left it there (C-37).
-        logger.debug(`[ws-sync] room ${roomName} (note ${noteId}): ${status}`)
+        logger.debug(`[ws-sync] room ${roomName} (workspace ${workspaceId}): ${status}`)
         if (status === 'connected') {
           reconnectAttempts.delete(roomName)
           attachNotificationListener(provider)
