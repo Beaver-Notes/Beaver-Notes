@@ -278,8 +278,13 @@
       </div>
     </settings-group>
 
-    <!-- Export and import stay here: they are about this device's files, not
-         about where the notes sync, which is the workspace's own page now. -->
+    <!-- Folder sync is free and must stay reachable without an account. Release
+         builds have no Workspace page, and signed-out dev builds do not show it
+         in the sidebar either, so keep the sync controls on General there. -->
+    <sync-settings v-if="showGeneralSync" />
+
+    <!-- Export and import stay here: they are about this device's files. In
+         paid builds the sync controls live on the workspace's own page instead. -->
     <settings-group :title="translations.settings.data || 'Data'">
       <div class="flex items-center justify-between gap-3 px-4 py-3.5">
         <div class="min-w-0">
@@ -618,6 +623,7 @@ import {
 import SettingsGroup from '@/components/settings/SettingsGroup.vue';
 import SettingsRow from '@/components/settings/SettingsRow.vue';
 import SyncProvisioningNotice from '@/components/settings/SyncProvisioningNotice.vue';
+import SyncSettings from '@/components/settings/SyncSettings.vue';
 import VaultRecoveryCodeDialog from '@/components/settings/VaultRecoveryCodeDialog.vue';
 
 export default {
@@ -625,6 +631,7 @@ export default {
     SettingsGroup,
     SettingsRow,
     SyncProvisioningNotice,
+    SyncSettings,
     VaultRecoveryCodeDialog,
   },
   setup() {
@@ -638,6 +645,10 @@ export default {
     const isIOSRuntime = backend.isAppleRuntime();
     const isTouchRuntime = backend.isTouchRuntime();
     const isMacOS = computed(() => isMacOSRuntime());
+    const paidFeaturesEnabled = PAID_FEATURES_ENABLED;
+    const showGeneralSync = computed(
+      () => !paidFeaturesEnabled || !accountStore.isAuthenticated,
+    );
     const trExport = computed(() => translations.value?.dataView || {});
 
     const dataSettings = useSettingsData({
@@ -1093,6 +1104,7 @@ export default {
       isDebugMode,
       isIOSRuntime,
       isTouchRuntime,
+      showGeneralSync,
       ...dataSettings,
       trExport,
       exportOptions,
