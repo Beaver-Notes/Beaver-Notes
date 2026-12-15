@@ -259,7 +259,7 @@
                 :disabled="accountStore.busy"
                 @click="handleSignInWithPasskey"
               >
-                <v-remixicon name="riFingerprintLine" class="mr-1" />
+                <v-remixicon name="riFingerprintLine" />
                 {{ tr.signInWithPasskey || 'Continue with passkey' }}
               </ui-button>
             </template>
@@ -329,7 +329,7 @@
                 :disabled="accountStore.busy"
                 @click="handleSignUpWithPasskey"
               >
-                <v-remixicon name="riFingerprintLine" class="mr-1" />
+                <v-remixicon name="riFingerprintLine" />
                 {{ tr.createWithPasskey || 'Create with passkey' }}
               </ui-button>
             </template>
@@ -525,7 +525,7 @@
               :aria-label="tr.manageBilling || 'Manage billing'"
               @click="handleManageBilling"
             >
-              <v-remixicon name="riExternalLinkLine" class="mr-1" />
+              <v-remixicon name="riExternalLinkLine" />
               {{
                 tr.manageBilling ||
                 translations.account?.managePlan ||
@@ -543,7 +543,10 @@
             control-class="w-36 sm:w-48"
           >
             <div class="w-full">
+              <!-- A plan with no cloud storage says so instead of printing
+                   "0.0 / 0 GB", which reads like a broken meter. -->
               <p
+                v-if="hasCloudStorage"
                 class="mb-1.5 text-right text-xs tabular-nums text-neutral-500 dark:text-neutral-400"
               >
                 <span
@@ -563,7 +566,14 @@
                 }}
                 GB
               </p>
+              <p
+                v-else
+                class="mb-1 text-right text-xs text-neutral-500 dark:text-neutral-400"
+              >
+                {{ translations.account?.noCloudStorage || 'No cloud storage' }}
+              </p>
               <ui-progress-bar
+                v-if="hasCloudStorage"
                 :value="storageUsedPercent"
                 :tone="storageNearLimit ? 'warning' : 'primary'"
               />
@@ -787,7 +797,7 @@
             :disabled="accountExportBusy"
             @click="exportAccountData"
           >
-            <v-remixicon name="riDownloadLine" class="mr-1" />
+            <v-remixicon name="riDownloadLine" />
             {{ translations.account?.export || 'Export' }}
           </ui-button>
         </settings-row>
@@ -871,7 +881,7 @@
 
           <div v-if="!deletingAccount" class="mt-3 flex justify-end">
             <ui-button variant="danger" @click="openDeleteAccount">
-              <v-remixicon name="riDeleteBin6Line" class="mr-1" />
+              <v-remixicon name="riDeleteBin6Line" />
               {{ translations.account?.deleteAccount || 'Delete account' }}
             </ui-button>
           </div>
@@ -1326,6 +1336,9 @@ export default {
       }
       return accountStore.storageUsedPercent || 0;
     });
+    const hasCloudStorage = computed(
+      () => (accountStore.subscription?.storage?.quotaBytes ?? 0) > 0,
+    );
     const storageNearLimit = computed(
       () =>
         !!accountStore.subscription?.storage &&

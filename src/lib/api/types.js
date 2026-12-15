@@ -79,6 +79,17 @@ export function normalizeSyncTransport(value) {
   return SYNC_TRANSPORT.FOLDER;
 }
 
+// The transport a workspace actually runs: folder sync is the free/anonymous
+// transport and cloud sync needs a paid plan, so the plan decides.
+//
+// A stored choice the plan cannot run must fall back rather than dead-end: after
+// a plan ended, a stored "remote" left `isFolder` and `isRemote` both false and
+// pointed the engine at a cloud transport the server refuses with a 402, so
+// folder sync — the one the plan does allow — never resumed (SY-15).
+export function resolveSyncTransport(isPaid) {
+  return isPaid ? SYNC_TRANSPORT.REMOTE : SYNC_TRANSPORT.FOLDER;
+}
+
 export function isPaidPlan(plan) {
   return PAID_PLANS.includes(plan);
 }

@@ -21,7 +21,20 @@ export async function buildImportedSearchIndex(notesOverride) {
     if (!n?.id || n.isLocked) continue;
     docs.push(noteToSearchDoc(n));
   }
-  await commands.retrievalRebuild(docs);
+  // Merge, never rebuild: `retrievalRebuild` treats its list as the whole
+  // corpus and prunes every other note's row, so an import into a vault that
+  // already had notes indexed would drop them out of search until each was
+  // edited again. An upsert writes exactly the imported notes and leaves the
+  // rest alone; they go in small batches so a large import is not one IPC call
+  // per note.
+  const MERGE_BATCH = 32;
+  for (let i = 0; i < docs.length; i += MERGE_BATCH) {
+    await Promise.all(
+      docs
+        .slice(i, i + MERGE_BATCH)
+        .map((doc) => commands.retrievalUpsert(doc))
+    );
+  }
   rebuildLinkIndexFromAll(notes);
 
   const signatures = {};

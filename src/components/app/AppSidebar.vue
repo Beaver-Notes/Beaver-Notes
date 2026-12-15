@@ -282,6 +282,7 @@
               syncAttentionIcon === 'riAlertLine' && !spinning,
           },
         ]"
+        v-if="paidFeaturesEnabled"
         @click="syncButtonAction"
       >
         <span
@@ -293,7 +294,7 @@
           "
         >
           <svg
-            v-if="syncProgressStore.hasProgress"
+            v-if="paidFeaturesEnabled && syncProgressStore.hasProgress"
             width="20"
             height="20"
             viewBox="0 0 20 20"
@@ -459,6 +460,8 @@ import { useSidebar } from '@/composable/useSidebar';
 import { useAccountStore } from '@/store/account';
 import { useWorkspacePresence } from '@/composable/useWorkspacePresence';
 import PresenceAvatars from '@/components/note/PresenceAvatars.vue';
+import { noteDateEpoch } from '@/utils/note/timestamps.js';
+import { PAID_FEATURES_ENABLED } from '@/utils/paid-features';
 
 export default {
   components: { WorkspaceSwitcher, PresenceAvatars },
@@ -610,8 +613,10 @@ export default {
       router.push(`/folder/${folderId}`);
     }
 
+    // Sync is a property of the workspace, so its controls live on the
+    // workspace page; General no longer carries a sync section to jump to.
     function openSyncSettings() {
-      router.push({ path: '/settings', query: { section: 'sync' } });
+      router.push(PAID_FEATURES_ENABLED ? '/settings/workspace' : '/settings');
     }
 
     const recentItems = computed(() => {
@@ -648,8 +653,12 @@ export default {
     });
 
     function formatRelativeTime(timestamp) {
-      if (!timestamp) return '';
-      const diffMs = Date.now() - timestamp;
+      // Same shapes as a card's date: seconds, microseconds, a numeric string
+      // or unset. Un-normalized, `Date.now() - timestamp` reports "2619w" for
+      // seconds and thousands of weeks for microseconds (C-70).
+      const epoch = noteDateEpoch(timestamp);
+      if (epoch === null) return '';
+      const diffMs = Date.now() - epoch;
       const diffMinutes = Math.floor(diffMs / 60000);
 
       if (diffMinutes < 1) return 'now';
@@ -754,6 +763,7 @@ export default {
       translations,
       theme,
       spinning,
+      paidFeaturesEnabled: PAID_FEATURES_ENABLED,
       syncProgressStore,
       syncStateText,
       syncAttentionIcon,
