@@ -68,8 +68,13 @@
               <p
                 class="text-base leading-relaxed text-neutral-600 dark:text-neutral-400 max-w-sm"
               >
-                Let's get set up: sign in or sync, secure your notes, then
-                import your notes.
+                <template v-if="paidFeaturesEnabled">
+                  Let's get set up: sign in or sync, secure your notes, then
+                  import your notes.
+                </template>
+                <template v-else>
+                  Let's get set up: secure your notes, then import your notes.
+                </template>
               </p>
             </div>
           </div>
@@ -83,7 +88,8 @@
             data-testid="onboarding-welcome-continue"
             @click="handlePrimaryContinue"
           >
-            {{ tr.continue || 'Continue' }} <v-remixicon name="riArrowRightLine" />
+            {{ tr.continue || 'Continue' }}
+            <v-remixicon name="riArrowRightLine" />
           </ui-button>
         </div>
       </div>
@@ -697,10 +703,7 @@
                             :disabled="accountStore.busy"
                             @click="handleSignInWithPasskey"
                           >
-                            <v-remixicon
-                              name="riFingerprintLine"
-                              class="mr-1"
-                            />
+                            <v-remixicon name="riFingerprintLine" />
                             {{
                               translations.account?.continueWithPasskey ||
                               'Continue with passkey'
@@ -859,10 +862,7 @@
                             :disabled="accountStore.busy"
                             @click="handleSignUpWithPasskey"
                           >
-                            <v-remixicon
-                              name="riFingerprintLine"
-                              class="mr-1"
-                            />
+                            <v-remixicon name="riFingerprintLine" />
                             {{
                               translations.account?.createWithPasskey ||
                               'Create with passkey'
@@ -1177,7 +1177,8 @@
               :disabled="step === 'import' && importPhase === 'running'"
               @click="wizardBack"
             >
-              <v-remixicon name="riArrowLeftLine" /> {{ backLabel }}
+              <v-remixicon name="riArrowLeftLine" />
+              {{ backLabel }}
             </ui-button>
 
             <!-- Desktop progress: one segment per step, sitting between Back and the actions -->
@@ -1270,7 +1271,8 @@
               @click="goToPreviousStep"
               :disabled="state.openingWorkspace"
             >
-              <v-remixicon name="riArrowLeftLine" /> {{ tr.back || 'Back' }}
+              <v-remixicon name="riArrowLeftLine" />
+              {{ tr.back || 'Back' }}
             </ui-button>
             <ui-button
               variant="primary"
@@ -1278,7 +1280,7 @@
               @click="completeAndOpenWorkspace"
             >
               <template v-if="!state.openingWorkspace">
-                <v-remixicon name="riCheckLine" class="mr-1" />
+                <v-remixicon name="riCheckLine" />
                 {{ tr.openBeaverNotes || 'Open Beaver Notes' }}
               </template>
             </ui-button>
@@ -1329,6 +1331,7 @@ import { useTranslations } from '@/composable/useTranslations';
 import { useSettingsAccount } from '@/composable/useSettingsAccount';
 import { useOnboardingFlow } from '@/composable/useOnboardingFlow';
 import { isMacOSRuntime } from '@/lib/tauri/runtime';
+import { PAID_FEATURES_ENABLED } from '@/utils/paid-features';
 import { CURTAIN_DURATIONS } from '@/utils/onboarding/index.js';
 
 const { hold: CURTAIN_HOLD, open: CURTAIN_OPEN } = CURTAIN_DURATIONS;
@@ -1797,8 +1800,10 @@ export default {
       // Account and folder sync are separate screens for signed-out/free users.
       if (s === 'account') {
         if (showFolderSync.value && connectSubstep.value === 'folderSync') {
-          // A picked folder must go through completeAccountStep: that is what
-          // commits the path and detects whether it already holds a vault.
+          // Both buttons go through completeAccountStep: that is what commits
+          // the path, the sync transport and the vault-join detection. Skipping
+          // the folder still has to commit the transport, or a signed-in user
+          // reaches the vault step on folder transport with nothing published.
           const hasPath = !!flow.fresh.syncPath;
           return [
             {
@@ -1809,8 +1814,10 @@ export default {
               variant: hasPath ? 'primary' : 'secondary',
               icon: hasPath ? 'riArrowRightLine' : null,
               testid: 'onboarding-folder-sync-continue',
-              loading: hasPath && flow.state.savingPreferences,
-              onClick: hasPath ? flow.completeAccountStep : flow.goToNextStep,
+              loading: flow.state.savingPreferences,
+              onClick: hasPath
+                ? flow.completeAccountStep
+                : flow.skipFolderSync,
             },
           ];
         }
@@ -1941,6 +1948,7 @@ export default {
       handleSignInWithPassword,
       handleSignUpWithPassword,
       showMoreOptions,
+      paidFeaturesEnabled: PAID_FEATURES_ENABLED,
       accountView,
       backLabel,
       verifySending,

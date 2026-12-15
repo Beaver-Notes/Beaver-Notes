@@ -124,11 +124,15 @@ pub(crate) async fn migration_run_with_path(
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) fn migration_read_legacy_data(app: AppHandle, state: State<'_, AppState>, dir: String) -> Result<Option<String>, AppError> {
+pub(crate) fn migration_read_legacy_data(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dir: String,
+) -> Result<Option<String>, AppError> {
     #[cfg(desktop)]
     {
         let base = std::path::Path::new(&dir);
-        assert_path_access(&app, state.inner(), &base, "migration read legacy data")?;
+        assert_path_access(&app, state.inner(), base, "migration read legacy data")?;
         for name in ["data.json", "config.json"] {
             let p = base.join(name);
             assert_path_access(&app, state.inner(), &p, "migration read legacy data file")?;
@@ -149,11 +153,16 @@ pub(crate) fn migration_read_legacy_data(app: AppHandle, state: State<'_, AppSta
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) fn migration_write_legacy_data(app: AppHandle, state: State<'_, AppState>, dir: String, content: String) -> Result<(), AppError> {
+pub(crate) fn migration_write_legacy_data(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dir: String,
+    content: String,
+) -> Result<(), AppError> {
     #[cfg(desktop)]
     {
         let base = std::path::Path::new(&dir);
-        assert_path_access(&app, state.inner(), &base, "migration write legacy data")?;
+        assert_path_access(&app, state.inner(), base, "migration write legacy data")?;
         for name in ["data.json", "config.json"] {
             let p = base.join(name);
             if p.exists() {
@@ -654,7 +663,7 @@ mod tests {
     #[test]
     fn parses_chromium_localstorage_wal() {
         let root = unique_temp_dir("beaver-notes-ls");
-        let _ = fs::create_dir_all(&root.join("Local Storage/leveldb"));
+        let _ = fs::create_dir_all(root.join("Local Storage/leveldb"));
         let log = root.join("Local Storage/leveldb/000003.log");
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&build_record(&[

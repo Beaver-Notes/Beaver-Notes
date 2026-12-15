@@ -98,6 +98,11 @@ function buildHtmlInlineFallback(node) {
 function normalizeAssetPath(url) {
   const m1 = url.match(/^(?:assets|file-assets):\/\/(.+)$/);
   if (m1) return `assets/${m1[1]}`;
+  // Windows and Android reach the asset protocol at http://assets.localhost/…
+  // (issue #479), and the live editor DOM carries that form there, so export
+  // has to map it back before looking the file up.
+  const m2 = url.match(/^https?:\/\/(?:assets|file-assets)\.localhost\/(.+)$/i);
+  if (m2) return `assets/${m2[1]}`;
   return url;
 }
 
@@ -778,8 +783,7 @@ export async function inlineImages(clone, _noteId) {
   const jobs = images
     .map((img) => {
       const src = img.getAttribute('src');
-      if (!src || src.startsWith('data:') || src.startsWith('http'))
-        return null;
+      if (!src || src.startsWith('data:')) return null;
 
       const normalized = normalizeAssetPath(src);
       let filePath = null;
@@ -1150,7 +1154,7 @@ export async function buildWebExportDocument(editor, options = {}) {
 <body>
   ${
     title && title !== 'Untitled'
-      ? `<h1 class="export-title">${escapeHtml(title)}</h1>`
+      ? `<h1 class="export-title" dir="auto">${escapeHtml(title)}</h1>`
       : ''
   }
   <div dir="${dir}" class="export-root note-editor__content prose prose-stone max-w-none ${

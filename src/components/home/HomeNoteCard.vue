@@ -216,7 +216,7 @@
         {{
           note.isLocked
             ? translations.card.isLocked
-            : formatDate(note.createdAt)
+            : formatDate(note[dateKey] ?? note.createdAt)
         }}
       </p>
     </div>
@@ -241,11 +241,16 @@ import NotePreviewBlocks from '@/components/note/NotePreviewBlocks.vue';
 import { useSounds } from '@/composable/useSounds';
 import { hasPendingExtraction } from '@/lib/share/retryExtraction';
 import { EMPTY_CARD_PREVIEW } from '@/utils/note/cardPreview.js';
+import { noteDateEpoch } from '@/utils/note/timestamps.js';
 
 const props = defineProps({
   note: {
     type: Object,
     default: () => ({}),
+  },
+  dateKey: {
+    type: String,
+    default: 'createdAt',
   },
   disableOpen: {
     type: Boolean,
@@ -371,7 +376,12 @@ const selectedLanguage = getSettingSync('selectedLanguage');
 dayjs.locale(selectedLanguage);
 
 function formatDate(date) {
-  return dayjs(date).fromNow();
+  // The stored meta arrives in seconds, microseconds, as a numeric string or
+  // unset, and `dayjs(raw)` reports each as a different wrong date (1970,
+  // "in 56847 years", "a few seconds ago"). A note with no real date shows
+  // none instead of one of those (C-70).
+  const epoch = noteDateEpoch(date);
+  return epoch === null ? '' : dayjs(epoch).fromNow();
 }
 
 function openNote(event, noteId) {

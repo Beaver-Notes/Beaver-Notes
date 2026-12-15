@@ -18,6 +18,7 @@ import {
   clearWorkspaceKeyCache,
 } from '@/lib/api/workspaces'
 import { kickRustSync } from '@/utils/sync/rust-shim.js'
+import { rejoinDelayMs, shouldScheduleRejoin } from '@/lib/sync/rejoin-backoff.js'
 import { registerSharedSyncKey, clearSharedSyncKeys, registerWsKeyForNotes, setActiveWsKey } from '@/utils/sync/shared-keys.js'
 import { resolveNoteWorkspaceId } from '@/utils/sync/shared-notes.js'
 import { ROLES, canEdit } from '@/utils/permissions'
@@ -67,6 +68,11 @@ function rebroadcastLocalAwareness(awareness, roomName, label) {
 // `setRoomKey` re-runs them once the key lands, so a room whose key is
 // provisioned after the first attempt self-heals instead of staying off.
 const pendingKeyJoins = new Map()
+
+// Notes already reported as parked for a missing workspace id. The note room is
+// re-requested on every doc emission and on every sync kick, so an unresolved
+// workspace (boot, before hydration) used to repeat the same warning forever.
+const parkedJoinWarned = new Set()
 
 // Fire-and-log sink for every floating room join: join functions are async
 // with try/finally and no catch, so a rejection must be logged at the call
@@ -226,7 +232,7 @@ async function refreshProviderParams(roomName, provider) {
   if (!parsed) return false
   const params = await getWsParams(parsed.workspaceId, parsed.noteId)
   if (!params.ticket) {
-    console.warn(`[ws-sync] no fresh ws-ticket for ${roomName}; socket left closed`)
+    logger.warn(`[ws-sync] no fresh ws-ticket for ${roomName}; socket left closed`)
     return false
   }
   provider.params = params
@@ -235,7 +241,7 @@ async function refreshProviderParams(roomName, provider) {
 
 export async function setRoomKey(roomName, hexKey) {
   if (!isValidCollabKey(hexKey)) {
-    console.warn('[ws-sync] invalid collab key for room', roomName)
+    logger.warn(`[ws-sync] invalid collab key for room ${roomName}`)
     return
   }
   try {
@@ -247,7 +253,7 @@ export async function setRoomKey(roomName, hexKey) {
       Promise.resolve()
         .then(() => retry())
         .catch((err) =>
-          console.warn('[ws-sync] deferred room join failed:', err?.message || err),
+          logger.warn('[ws-sync] deferred room join failed:', err?.message || err),
         )
     }
     // A join parked for a missing workspace id waits under a note-scoped
@@ -260,11 +266,11 @@ export async function setRoomKey(roomName, hexKey) {
       Promise.resolve()
         .then(() => parked())
         .catch((err) =>
-          console.warn('[ws-sync] deferred note room join failed:', err?.message || err),
+          logger.warn('[ws-sync] deferred note room join failed:', err?.message || err),
         )
     }
   } catch (err) {
-    console.error('[ws-sync] failed to import collab key:', err)
+    logger.error('[ws-sync] failed to import collab key:', err)
   }
 }
 
@@ -291,7 +297,7 @@ export function retryParkedNoteJoins() {
     Promise.resolve()
       .then(() => retry())
       .catch((err) =>
-        console.warn('[ws-sync] revived note room join failed:', err?.message || err),
+        logger.warn('[ws-sync] revived note room join failed:', err?.message || err),
       )
   }
 }
@@ -371,7 +377,7 @@ function isLoopbackHost(host) {
 }
 
 function refusePlaintextRelay(wsUrl) {
-  console.warn(
+  logger.warn(
     `[ws-sync] refusing plaintext relay ${wsUrl}: the server URL is http:// on a non-loopback host. ` +
       'Set an https:// server URL in Settings → Account to enable realtime collaboration.',
   )
@@ -438,7 +444,7 @@ async function getWsParams(workspaceId, noteId) {
 
 // Relay answers 401/403 without a ticket, so this is always fatal to the join.
 function warnNoTicket(workspaceId, noteId, reason) {
-  console.warn(
+  logger.warn(
     `[ws-sync] ws-ticket unavailable for ${workspaceId || '?'}/${noteId || 'meta'}:`,
     reason,
     '— joining without auth params, the relay rejects the upgrade',
@@ -459,13 +465,13 @@ export async function ensureMetaRoomKey(workspaceId) {
   if (!workspaceKeyHex) {
     const identity = await loadOrCreateIdentity()
     if (!identity?.privateKeyHex) {
-      console.warn('[ws-sync] missing encryption identity for meta key')
+      logger.warn('[ws-sync] missing encryption identity for meta key')
       return null
     }
     workspaceKeyHex = await recoverWorkspaceKeyHex(workspaceId, identity)
   }
   if (!workspaceKeyHex) {
-    console.warn('[ws-sync] no recoverable workspace key for this device', workspaceId)
+    logger.warn(`[ws-sync] no recoverable workspace key for this device ${workspaceId}`)
     return null
   }
   // Keys first, room key last: the room key is a live-connection nicety, while
@@ -481,7 +487,7 @@ export async function ensureMetaRoomKey(workspaceId) {
   try {
     await setRoomKey(buildMetaRoomName(workspaceId), workspaceKeyHex)
   } catch (err) {
-    console.warn('[ws-sync] meta room key not applied:', err?.message || err)
+    logger.warn('[ws-sync] meta room key not applied:', err?.message || err)
   }
   return workspaceKeyHex
 }
@@ -497,26 +503,62 @@ function createWsSync() {
   const leaveWhilePending = new Set() // rooms left while their join was in flight
   const reconnectTimers = new Map() // roomName -> timeout id
   const reconnectAttempts = new Map() // roomName -> count
+  // roomName -> its rejoin callback, so a rejoin paused while offline can be
+  // resumed on the `online` event.
+  const rejoinFns = new Map()
+  let onlineListenerBound = false
 
   // Server ws-tickets are single-use: any failed connection poisons that
   // provider's ticket, and y-websocket would retry with it forever (401s).
-  // Rejoin with a fresh ticket instead, backing off to 15s.
+  // Rejoin with a fresh ticket instead, backing off exponentially to 60s
+  // (`rejoin-backoff.js`, finding C-69: the flat `1000 * attempts` reached its
+  // ceiling in 15 attempts and then kept minting a ticket every 15s for days).
   function clearRejoin(roomName) {
     clearTimeout(reconnectTimers.get(roomName))
     reconnectTimers.delete(roomName)
     reconnectAttempts.delete(roomName)
+    rejoinFns.delete(roomName)
+  }
+
+  function resumeRejoinsAfterOnline() {
+    for (const [roomName, rejoin] of rejoinFns) {
+      if (!activeProviders.has(roomName)) continue
+      scheduleRejoin(roomName, rejoin)
+    }
   }
 
   function scheduleRejoin(roomName, rejoin) {
     if (!activeProviders.has(roomName)) {
       // Never exit a rejoin with no trace: a room that silently has no provider
       // looks exactly like a dropped join from the outside.
-      console.warn(`[ws-sync] rejoin skipped for ${roomName}; no provider registered (left meanwhile)`)
+      logger.warn(`[ws-sync] rejoin skipped for ${roomName}; no provider registered (left meanwhile)`)
       return
     }
+    rejoinFns.set(roomName, rejoin)
     const attempts = (reconnectAttempts.get(roomName) || 0) + 1
     reconnectAttempts.set(roomName, attempts)
     clearTimeout(reconnectTimers.get(roomName))
+    // Offline, no attempt can reach the relay and each one still mints a
+    // ws-ticket: wait for the network instead of running a timer (C-69).
+    // `navigator.onLine` is undefined where the webview does not report it,
+    // which counts as online.
+    const online = typeof navigator === 'undefined' ? undefined : navigator.onLine
+    if (!shouldScheduleRejoin(online)) {
+      reconnectTimers.delete(roomName)
+      if (!onlineListenerBound) {
+        onlineListenerBound = true
+        window.addEventListener(
+          'online',
+          () => {
+            onlineListenerBound = false
+            resumeRejoinsAfterOnline()
+          },
+          { once: true },
+        )
+      }
+      logger.info(`[ws-sync] rejoin for ${roomName} paused until the network returns`)
+      return
+    }
     reconnectTimers.set(
       roomName,
       setTimeout(async () => {
@@ -546,11 +588,11 @@ function createWsSync() {
         } catch (err) {
           // Anything outside the inner catch (token/params refresh, provider
           // rebuild) would escape the timer as an uncaught error.
-          console.warn(
+          logger.warn(
             `[ws-sync] rejoin timer for ${roomName} failed: ${err?.message || err}`,
           )
         }
-      }, Math.min(1000 * attempts, 15000)),
+      }, rejoinDelayMs(attempts)),
     )
   }
 
@@ -566,6 +608,9 @@ function createWsSync() {
       // already have a path. Only a server-side close of a socket that never
       // connected needs this.
       if (event === null || provider.wsconnected) return
+      logger.debug(
+        `[ws-sync] upgrade rejected for ${roomName}; rejoining with a fresh ticket`,
+      )
       provider.shouldConnect = false
       scheduleRejoin(roomName, rejoin)
     })
@@ -596,12 +641,16 @@ function createWsSync() {
       pendingKeyJoins.set(parkedNoteJoinKey(noteId), () =>
         joinNoteRoom(noteId, doc, externalAwareness),
       )
-      console.warn(
-        `[ws-sync] no workspace id for note room note:${noteId}; realtime skipped, durable sync continues`,
-      )
+      if (!parkedJoinWarned.has(noteId)) {
+        parkedJoinWarned.add(noteId)
+        logger.warn(
+          `[ws-sync] no workspace id for note room note:${noteId}; realtime skipped, durable sync continues`,
+        )
+      }
       notifySyncNow()
       return
     }
+    parkedJoinWarned.delete(noteId)
 
     const roomName = buildRoomName(workspaceId, noteId)
     // A second concurrent join for the same room used to return here, dropping
@@ -613,7 +662,7 @@ function createWsSync() {
       try {
         await inflight
       } catch (err) {
-        console.warn(
+        logger.warn(
           `[ws-sync] concurrent join for room ${roomName} (note ${noteId}) followed a failed join: ${err?.message || err}`,
         )
       }
@@ -625,6 +674,9 @@ function createWsSync() {
       // otherwise the UI reads one awareness while the server relays another
       // (orphaned local presence shows up as phantom peers).
       if (!externalAwareness || existing.awareness === externalAwareness) {
+        logger.debug(
+          `[ws-sync] join for note ${noteId} reused a live room ${roomName} (wsconnected=${existing.wsconnected})`,
+        )
         // A provider parked with `shouldConnect = false` (burned ticket, failed
         // rejoin) never reconnects on its own, and returning here would hide
         // that dead room for the rest of the session: repair it instead.
@@ -653,6 +705,9 @@ function createWsSync() {
       skipUnkeyedRoom(roomName, () => joinNoteRoom(noteId, doc, externalAwareness), 'note room')
       return
     }
+    logger.debug(
+      `[ws-sync] joining note room ${roomName} (note ${noteId}, awareness ${externalAwareness ? 'external' : 'own'})`,
+    )
     const join = (async () => {
       const wsUrl = getWebSocketUrl()
       if (!plaintextRelayAllowed(wsUrl)) {
@@ -664,14 +719,20 @@ function createWsSync() {
         leaveWhilePending.delete(roomName)
         // A leave can also be the tail of a doc replacement; either way the join
         // ends without a provider, so name the room and the note.
-        console.warn(
+        logger.warn(
           `[ws-sync] join abandoned for room ${roomName} (note ${noteId}): room was left while the ticket fetch was in flight`,
         )
         return
       }
       const awareness = externalAwareness || new awarenessProtocol.Awareness(doc)
       const provider = new WebsocketProvider(wsUrl, roomName, doc, {
-        connect: true,
+        // Listeners and the active-provider entry must exist before the socket
+        // starts. A rejected upgrade (a stale single-use ticket) emits
+        // `connection-close` as soon as the handshake fails, and a rejoin
+        // scheduled before registration was dropped as "left meanwhile": the
+        // room then stayed dead for the whole session (C-37). Connect at the
+        // end of this join, once everything above is in place.
+        connect: false,
         params,
         awareness,
         // y-websocket's same-origin BroadcastChannel path publishes awareness in
@@ -696,6 +757,10 @@ function createWsSync() {
       // On connection/reconnection: re-attach notification listener and
       // trigger a pull to catch up on anything missed while disconnected.
       provider.on('status', ({ status }) => {
+        // The three transitions below decided a room's fate with nothing in the
+        // log: a device that booted straight onto a note sat unjoined for the
+        // whole session and no line said which branch left it there (C-37).
+        logger.debug(`[ws-sync] room ${roomName} (note ${noteId}): ${status}`)
         if (status === 'connected') {
           reconnectAttempts.delete(roomName)
           attachNotificationListener(provider)
@@ -723,6 +788,9 @@ function createWsSync() {
       // What `start()` needs to rebuild this room after a teardown.
       noteRoomArgs.set(roomName, { noteId, doc, awareness: externalAwareness })
       roomByNote.set(noteId, roomName)
+      // Last: every listener above and the registry entry now exist, so a
+      // rejection or a fast connect can no longer slip past them.
+      provider.connect()
     })()
     pendingRooms.set(roomName, join)
     try {
@@ -748,6 +816,7 @@ function createWsSync() {
     // Leaving drops the parked entry too, or a stale closure would re-join a
     // room the user already left once a key arrives.
     pendingKeyJoins.delete(parkedNoteJoinKey(noteId))
+    parkedJoinWarned.delete(noteId)
     const provider = activeProviders.get(roomName)
     if (provider) {
       detachNotificationListener(provider)
@@ -774,7 +843,7 @@ function createWsSync() {
       // Provision the room key before connecting: the encrypted provider drops
       // sync frames until a key exists, so connect-after-key avoids a stall.
       await ensureMetaRoomKey(workspaceId).catch((err) => {
-        console.warn('[ws-sync] meta room key not set:', err?.message || err)
+        logger.warn('[ws-sync] meta room key not set:', err?.message || err)
       })
       // Same fail-closed gate as note rooms: no key, no socket.
       if (!collabKeys.has(roomName)) {
@@ -792,7 +861,9 @@ function createWsSync() {
         return
       }
       const provider = new WebsocketProvider(wsUrl, roomName, doc, {
-        connect: true,
+        // Same ordering as the note room: the listeners and the registry entry
+        // exist before the socket can emit anything.
+        connect: false,
         params,
         awareness: new awarenessProtocol.Awareness(doc),
         // Same reason as the note room: no plaintext same-origin presence.
@@ -807,6 +878,10 @@ function createWsSync() {
       // pull to catch up on anything missed while disconnected, and force the
       // local presence broadcast (see rebroadcastLocalAwareness).
       provider.on('status', ({ status }) => {
+        // The three transitions below decided a room's fate with nothing in the
+        // log: a device that booted straight onto a note sat unjoined for the
+        // whole session and no line said which branch left it there (C-37).
+        logger.debug(`[ws-sync] room ${roomName} (workspace ${workspaceId}): ${status}`)
         if (status === 'connected') {
           reconnectAttempts.delete(roomName)
           attachNotificationListener(provider)
@@ -821,6 +896,7 @@ function createWsSync() {
 
       activeProviders.set(roomName, provider)
       docToRoom.set(doc, roomName)
+      provider.connect()
     } finally {
       pendingRooms.delete(roomName)
     }
@@ -846,7 +922,7 @@ function createWsSync() {
       try {
         revived = await refreshProviderParams(roomName, provider)
       } catch (err) {
-        console.warn(`[ws-sync] resume repair of ${roomName} failed: ${err?.message || err}`)
+        logger.warn(`[ws-sync] resume repair of ${roomName} failed: ${err?.message || err}`)
       }
       if (revived) {
         provider.shouldConnect = true
@@ -892,6 +968,7 @@ function createWsSync() {
     docToRoom.clear()
     collabKeys.clear()
     pendingKeyJoins.clear()
+    parkedJoinWarned.clear()
     // Note rooms carry the previous account's decrypted Y.Docs; sign-out must
     // not replay them into a new sign-in within the same session.
     noteRoomArgs.clear()

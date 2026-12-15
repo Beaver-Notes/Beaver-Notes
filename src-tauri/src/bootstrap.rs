@@ -117,7 +117,11 @@ pub(crate) fn queue_or_emit_file_open(app: &AppHandle, state: &AppState, path: S
     // Cold launch: the webview exists but no JS listener is mounted yet, so
     // emit_to succeeds and the event is dropped. Queue until app_ready flushes
     // it, the same way deep links are handled.
-    if !state.files.frontend_ready.load(std::sync::atomic::Ordering::SeqCst) {
+    if !state
+        .files
+        .frontend_ready
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
         if let Ok(mut pending) = state.files.pending_open_files.lock() {
             pending.push(path);
         }
@@ -236,8 +240,7 @@ unsafe extern "C-unwind" fn document_open_imp(
 static SPOTLIGHT_APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
 /// Original tao implementation, called for non-Spotlight activities (Handoff).
 #[cfg(target_os = "macos")]
-static ORIGINAL_CONTINUE_IMP: std::sync::OnceLock<objc2::runtime::Imp> =
-    std::sync::OnceLock::new();
+static ORIGINAL_CONTINUE_IMP: std::sync::OnceLock<objc2::runtime::Imp> = std::sync::OnceLock::new();
 
 #[cfg(target_os = "macos")]
 pub(crate) fn install_spotlight_open_delegate(app: &AppHandle) {
@@ -318,7 +321,7 @@ unsafe extern "C-unwind" fn spotlight_continue_activity_imp(
     let Some(id) = id else {
         return Bool::NO;
     };
-    let url = format!("beaver-notes://note/{}", id.to_string());
+    let url = format!("beaver-notes://note/{}", id);
     crate::emit_deep_link(app, &url);
     Bool::YES
 }
@@ -345,6 +348,67 @@ pub(crate) fn focus_main_window(app: &AppHandle) {
         }
         let _ = window.show();
         let _ = window.set_focus();
+    }
+}
+
+/// Clamp a window's saved geometry to one monitor's area.
+///
+/// Returns `((x, y), (width, height))` inside `origin + area`. A state file
+/// written on a larger or differently placed display can name an x at the old
+/// display's width, or a size bigger than the current one: the window is then
+/// created off every screen and the app looks like it has no window at all
+/// (C-73 — the state read `x: 1512, width: 1512, height: 1896` on a 1512-wide
+/// display, and the only way back was editing the settings store).
+pub(crate) fn clamp_window_geometry(
+    (x, y): (i32, i32),
+    (width, height): (u32, u32),
+    (origin_x, origin_y): (i32, i32),
+    (area_width, area_height): (u32, u32),
+) -> ((i32, i32), (u32, u32)) {
+    let width = width.clamp(1, area_width.max(1));
+    let height = height.clamp(1, area_height.max(1));
+    let max_x = origin_x + (area_width as i32 - width as i32).max(0);
+    let max_y = origin_y + (area_height as i32 - height as i32).max(0);
+    (
+        (x.clamp(origin_x, max_x), y.clamp(origin_y, max_y)),
+        (width, height),
+    )
+}
+
+/// Put the restored main window back on a display.
+///
+/// The window-state plugin restores size and position before this runs, and it
+/// knows nothing about the displays that exist now. Only clamped values are
+/// applied, so a sensible saved geometry is left exactly as it was.
+#[cfg(desktop)]
+pub(crate) fn clamp_main_window_to_monitors(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return;
+    };
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let (Ok(size), Ok(position)) = (window.outer_size(), window.outer_position()) else {
+        return;
+    };
+    let monitor_size = monitor.size();
+    let monitor_position = monitor.position();
+    let ((x, y), (width, height)) = clamp_window_geometry(
+        (position.x, position.y),
+        (size.width, size.height),
+        (monitor_position.x, monitor_position.y),
+        (monitor_size.width, monitor_size.height),
+    );
+    if width != size.width || height != size.height {
+        let _ = window.set_size(tauri::PhysicalSize::new(width, height));
+    }
+    if x != position.x || y != position.y {
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
     }
 }
 
@@ -435,7 +499,9 @@ fn import_json_file_into_pool(path: &Path, pool: &crate::db::DbPool) -> Result<b
             );
         }
         Err(e) => {
-            crate::rs_log!("[migration] import_json_file_into_pool: post-import summary failed: {e}")
+            crate::rs_log!(
+                "[migration] import_json_file_into_pool: post-import summary failed: {e}"
+            )
         }
     }
     Ok(true)
@@ -947,6 +1013,19 @@ fn ensure_default_workspace_in_registry(app: &AppHandle, state: &AppState) -> Re
         .iter()
         .any(|w| w.id == crate::shared::DEFAULT_WORKSPACE_ID)
     {
+        // An install that adopted its workspace into an account has no `default`
+        // row. Recreating one would put an empty workspace on disk and steal the
+        // active pointer with it, so the user's notes would look gone at the next
+        // launch. The row comes back only when its directory is still there (a
+        // registry that lost the row) or when nothing else is usable.
+        let root = crate::shared::workspace_root(app, state)?;
+        let default_dir_exists = root.join(crate::shared::DEFAULT_WORKSPACE_ID).exists();
+        let any_usable = registry
+            .iter()
+            .any(|w| w.archived_at.is_none() && root.join(&w.id).exists());
+        if !default_dir_exists && any_usable {
+            return Ok(());
+        }
         let now = chrono::Utc::now().to_rfc3339();
         let default_ws = crate::shared::WorkspaceInfo {
             id: crate::shared::DEFAULT_WORKSPACE_ID.to_string(),
@@ -1026,9 +1105,66 @@ fn clear_inherited_sync_folders(app: &AppHandle, state: &AppState) -> Result<(),
     Ok(())
 }
 
+/// Keep the data directory for this process's lifetime.
+///
+/// The single-instance plugin names its socket per bundle identifier, so a
+/// differently-built copy (a test build beside the release, or a stale window
+/// after an update) walks straight into the same SQLite files and the two write
+/// them at once, which is how the settings store and then the workspaces got
+/// corrupted. One exclusive lock per data directory keeps the second one out
+/// (C-85).
+#[cfg(desktop)]
+static DATA_DIRECTORY_LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+
+#[cfg(desktop)]
+fn lock_data_directory(dir: &Path) -> Result<std::fs::File, AppError> {
+    use fs2::FileExt;
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(".data-dir.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)?;
+    file.try_lock_exclusive().map_err(|_| {
+        AppError::Other(format!(
+            "Another Beaver Notes window is already using this notes folder:\n\n{}\n\nClose it first: two windows writing the same store corrupt it.",
+            dir.display()
+        ))
+    })?;
+    Ok(file)
+}
+
+#[cfg(desktop)]
+fn acquire_data_directory_lock(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<std::fs::File, AppError> {
+    lock_data_directory(&crate::shared::app_storage_dir(app, state)?)
+}
+
 pub(crate) fn setup_app(app: &mut App<Wry>) -> Result<(), AppError> {
     let _t = crate::shared::speed_log::scope("bootstrap.setup_app");
     let state = app.state::<AppState>();
+
+    // Before the first store opens: one process per data directory.
+    #[cfg(desktop)]
+    {
+        match acquire_data_directory_lock(app.handle(), state.inner()) {
+            Ok(lock) => {
+                let _ = DATA_DIRECTORY_LOCK.set(lock);
+            }
+            Err(err) => {
+                // Not an Err: a panic would file a crash report for a window
+                // that is simply already open, and a launch from Finder has no
+                // terminal to read it in. The log line is what a report needs;
+                // the copy then quits without touching a store (C-85).
+                crate::rs_log!("[bootstrap] {err}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     // Android: std::env::temp_dir() is not app-writable, so the run()-time
     // scratch dirs abort setup with EACCES. Relocate them under the sandbox
@@ -1117,9 +1253,7 @@ pub(crate) fn setup_app(app: &mut App<Wry>) -> Result<(), AppError> {
         let app_handle = app.handle().clone();
         let listener_handle = app_handle.clone();
         listener_handle.listen("menu-language", move |event| {
-            if let Err(err) =
-                menu::rebuild_menu_for_language(&app_handle, event.payload().trim())
-            {
+            if let Err(err) = menu::rebuild_menu_for_language(&app_handle, event.payload().trim()) {
                 eprintln!("[menu] failed to apply localized menu: {err}");
             }
         });
@@ -1161,6 +1295,8 @@ pub(crate) fn setup_app(app: &mut App<Wry>) -> Result<(), AppError> {
         }
     }
     bootstrap_file_open_from_argv(app.handle(), state.inner());
+    #[cfg(target_os = "linux")]
+    watch_first_page_load(app.handle());
     #[cfg(target_os = "ios")]
     install_document_open_delegate(app.handle());
     #[cfg(target_os = "macos")]
@@ -1172,9 +1308,229 @@ pub(crate) fn setup_app(app: &mut App<Wry>) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Shared "a page has been shown" flag: set by the webview's load signal as
+/// soon as it fires, read by the watchdog thread.
+#[cfg(target_os = "linux")]
+type PageLoadFlag = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
+/// WebKit parses and paints the page in processes of its own, with the host's
+/// GPU stack. Where they cannot start (a virtual machine without GPU access, a
+/// sandbox policy that blocks the renderer) no page is ever parsed: no script
+/// runs, so neither `boot-guard.js` nor the frontend's `app-ready` can report
+/// it, and the window stays blank with nothing logged (#471). This is the last
+/// layer that can still speak: wait for a real load, reload once when it never
+/// comes, then say why natively instead of leaving an empty window.
+#[cfg(target_os = "linux")]
+fn watch_first_page_load(app: &AppHandle) {
+    use std::{sync::atomic::AtomicBool, time::Duration};
+
+    // Long enough for a cold start on a slow disk, short enough that nobody
+    // sits in front of a blank window for minutes.
+    const FIRST_LOAD_GRACE: Duration = Duration::from_secs(12);
+    const RELOAD_GRACE: Duration = Duration::from_secs(20);
+
+    let loaded = PageLoadFlag::new(AtomicBool::new(false));
+    let loaded_shared = loaded.clone();
+    if !arm_page_load_probe(app, loaded_shared) {
+        return;
+    }
+
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(FIRST_LOAD_GRACE);
+        if page_rendered(&handle, &loaded) {
+            return;
+        }
+        crate::rs_log!(
+            "[startup] no page after {:?}; reloading once",
+            FIRST_LOAD_GRACE
+        );
+        reload_main_webview(&handle);
+        std::thread::sleep(RELOAD_GRACE);
+        if page_rendered(&handle, &loaded) {
+            return;
+        }
+        crate::rs_log!("[startup] page never rendered: WebKit could not start its renderer");
+        report_blank_window(&handle);
+    });
+}
+
+/// Any load event proves the renderer is alive; only `Finished` proves the page
+/// ran to completion, and the point here is a blank window either way.
+#[cfg(target_os = "linux")]
+fn arm_page_load_probe(app: &AppHandle, loaded: PageLoadFlag) -> bool {
+    use std::sync::atomic::Ordering;
+
+    use webkit2gtk::WebViewExt as _;
+
+    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return false;
+    };
+    window
+        .with_webview(move |webview| {
+            webview
+                .inner()
+                .connect_load_changed(move |_, _| loaded.store(true, Ordering::SeqCst));
+        })
+        .is_ok()
+}
+
+/// True once the webview has shown a page. A missed load event is covered by
+/// the page's own `<title>`: a parsed document has one, a renderer that never
+/// started has none.
+#[cfg(target_os = "linux")]
+fn page_rendered(app: &AppHandle, loaded: &PageLoadFlag) -> bool {
+    use std::{
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc, Arc,
+        },
+        time::Duration,
+    };
+
+    if loaded.load(Ordering::SeqCst) {
+        return true;
+    }
+    if app
+        .state::<AppState>()
+        .files
+        .frontend_ready
+        .load(Ordering::SeqCst)
+    {
+        return true;
+    }
+
+    // `with_webview` takes a `'static` closure, so the answer travels back
+    // through a flag rather than a borrowed local.
+    let (tx, rx) = mpsc::channel();
+    let has_title = Arc::new(AtomicBool::new(false));
+    let titled = has_title.clone();
+    let handle = app.clone();
+    if app
+        .run_on_main_thread(move || {
+            if let Some(window) = handle.get_webview_window(MAIN_WINDOW_LABEL) {
+                let _ = window.with_webview(move |webview| {
+                    use webkit2gtk::WebViewExt as _;
+                    titled.store(webview.inner().title().is_some(), Ordering::SeqCst);
+                });
+            }
+            let _ = tx.send(has_title.load(Ordering::SeqCst));
+        })
+        .is_err()
+    {
+        // Cannot ask the window: never nag on a guess.
+        return true;
+    }
+    matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(true))
+}
+
+#[cfg(target_os = "linux")]
+fn reload_main_webview(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = handle.get_webview_window(MAIN_WINDOW_LABEL) {
+            let _ = window.with_webview(|webview| {
+                use webkit2gtk::WebViewExt as _;
+                // A real navigation, not `location.reload()`: the page may
+                // never have run a single line.
+                webview.inner().reload();
+            });
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn report_blank_window(app: &AppHandle) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        // The window switcher and taskbar still say something while the
+        // webview shows nothing.
+        let _ = window.set_title("Beaver Notes — the window could not be drawn");
+    }
+    // Point at the file the startup lines above were written to, so a report
+    // can carry them. Empty until the log bridge opened, which happens first.
+    let log_path = crate::log_bridge::log_file_path();
+    let where_to_look = if log_path.is_empty() {
+        "its log file".to_string()
+    } else {
+        log_path
+    };
+    let message = format!(
+        "Beaver Notes could not start: the window stayed empty because the page \
+         never loaded. This is a problem with the WebView this build runs on, not \
+         with your notes.\n\nTry the non-Flatpak build from beavernotes.com, and \
+         report this on GitHub with the file:\n{where_to_look}"
+    );
+    // Off the main thread on purpose: `blocking_show` must never run there.
+    let _ = app
+        .dialog()
+        .message(message)
+        .title("Beaver Notes")
+        .kind(MessageDialogKind::Error)
+        .blocking_show();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unique_temp_dir(prefix: &str) -> PathBuf {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .expect("clock ok")
+            .as_nanos();
+        std::env::temp_dir().join(format!("{prefix}-{ts}-{}", std::process::id()))
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn a_locked_data_directory_refuses_the_second_process() {
+        // C-85: the single-instance socket is per bundle id, so a second build
+        // (or a stale window after an update) opens the same SQLite files.
+        let dir = unique_temp_dir("beaver-notes-data-lock");
+        let first = lock_data_directory(&dir).expect("first lock");
+        assert!(dir.join(".data-dir.lock").exists());
+
+        // A differently-built copy (a test build beside the release, a stale
+        // window after an update) opens its own handle: it must be refused,
+        // instead of walking into the same SQLite files.
+        let second = lock_data_directory(&dir);
+        let err = second.expect_err("second lock must be refused");
+        assert!(err.to_string().contains(&dir.display().to_string()));
+
+        // Released with the first process's handle: the folder opens again, so a
+        // restart is never locked out by a stale file.
+        drop(first);
+        let again = lock_data_directory(&dir).expect("lock after release");
+        drop(again);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window_geometry_is_clamped_to_the_monitor() {
+        // Saved on a 1512-wide display and restored on the same one, but at
+        // x = 1512: the window sat entirely off the right edge (C-73).
+        assert_eq!(
+            clamp_window_geometry((1512, 66), (1512, 1896), (0, 0), (1512, 982)),
+            ((0, 0), (1512, 982)),
+        );
+        // A geometry that already fits is left exactly as it is.
+        assert_eq!(
+            clamp_window_geometry((80, 80), (1200, 800), (0, 0), (1512, 982)),
+            ((80, 80), (1200, 800)),
+        );
+        // A display to the left of the main one: negative origins are valid.
+        assert_eq!(
+            clamp_window_geometry((-1200, 100), (800, 600), (-1920, 0), (1920, 1080)),
+            ((-1200, 100), (800, 600)),
+        );
+        // A window from a bigger display shrinks and moves inside this one.
+        assert_eq!(
+            clamp_window_geometry((3000, 1500), (2560, 1440), (0, 0), (1512, 982)),
+            ((0, 0), (1512, 982)),
+        );
+    }
 
     #[test]
     fn duplicate_sync_folders_clear_every_sharer() {
@@ -1236,15 +1592,6 @@ mod tests {
     #[cfg(desktop)]
     mod desktop_migration_tests {
         use super::*;
-        use std::time::SystemTime;
-
-        fn unique_temp_dir(prefix: &str) -> PathBuf {
-            let ts = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .expect("clock ok")
-                .as_nanos();
-            std::env::temp_dir().join(format!("{prefix}-{ts}-{}", std::process::id()))
-        }
 
         #[test]
         fn import_json_ignores_notes_collection() {

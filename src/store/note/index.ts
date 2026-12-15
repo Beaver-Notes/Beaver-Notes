@@ -17,6 +17,9 @@ import {
 } from '@/utils/platform/spotlightSync.js';
 import { noteToSearchDoc } from '@/utils/note/search.js';
 import {
+  contentHasBody,
+  loadLinkEdges,
+  outgoingLinkTargets,
   rebuildLinkIndexForNote,
   removeNoteFromLinkIndex,
   rebuildLinkIndexFromAll,
@@ -141,12 +144,50 @@ function derivedFlushOne(id: string): void {
   note.preview = preview;
   note.cardPreview = cardPreview as CardPreview;
   note.searchText = extractTextFromContent(rawContent) || note.searchText;
-  rebuildLinkIndexForNote(id, rawContent);
+  if (rebuildLinkIndexForNote(id, rawContent)) scheduleLinkWrite(id);
   void saveNote(id, note);
   syncNoteMeta(note);
 }
 
+// The link graph is rows in `note_links` (one per edge), so a save rewrites
+// only the note it saved. It used to be one encrypted kv blob written only on
+// load, which is why a link made in a session never reached the next launch.
+const LINK_WRITE_DEBOUNCE_MS = 400;
+const pendingLinkWrites = new Map<string, ReturnType<typeof setTimeout>>();
+
+async function writeNoteLinks(noteId: string): Promise<void> {
+  try {
+    await commands.linksReplace(noteId, outgoingLinkTargets(noteId));
+  } catch (error) {
+    console.warn('[links] failed to write edges for', noteId, error);
+  }
+}
+
+/** Write every note whose edges changed while the timer was pending. */
+export function flushLinkWrites(): void {
+  for (const [noteId, timer] of pendingLinkWrites) {
+    clearTimeout(timer);
+    void writeNoteLinks(noteId);
+  }
+  pendingLinkWrites.clear();
+}
+
+function scheduleLinkWrite(noteId: string): void {
+  const pending = pendingLinkWrites.get(noteId);
+  if (pending) clearTimeout(pending);
+  pendingLinkWrites.set(
+    noteId,
+    setTimeout(() => {
+      pendingLinkWrites.delete(noteId);
+      void writeNoteLinks(noteId);
+    }, LINK_WRITE_DEBOUNCE_MS),
+  );
+}
+
 export function flushDerivedUpdates(): void {
+  // The link graph is derived too: a pagehide flush must not leave an edge
+  // behind the debounce.
+  flushLinkWrites();
   if (derivedTimer) {
     clearTimeout(derivedTimer);
     derivedTimer = null;
@@ -245,6 +286,30 @@ export function getNotesCountByFolder(state: NoteState) {
   };
 }
 
+// Bumped only when a change can move a note between lists. `patchLocal`
+// replaces `data[id]` with a new object, so anything holding the old reference
+// (the home list's query results, for one) keeps the old flags: archiving a note
+// left it on the home page until the next query. A listener on this counter
+// re-reads instead, and it stays O(1) per change — the content writes that run
+// per keystroke do not touch it.
+const LIST_FIELDS = new Set([
+  'isArchived',
+  'isBookmarked',
+  'folderId',
+  'labels',
+  'title',
+]);
+const listRevision = ref(0);
+
+function bumpListRevision() {
+  listRevision.value += 1;
+}
+
+/** Revision of every field the note lists are built from. */
+export function notesListRevision(): number {
+  return listRevision.value;
+}
+
 /** Precomputed folder counts, maintained incrementally. Avoids O(n) rebuild. */
 export function notesCountByFolder(_state: NoteState): Map<string | null, number> {
   // Read version counter so getter re-evaluates on count change.
@@ -290,7 +355,20 @@ export async function retrieve(this: NoteStoreThis): Promise<Record<string, Note
       const snapshotResult = await commands.indexLoad();
       if (snapshotResult.status === 'ok' && snapshotResult.data) {
         const snapshot = snapshotResult.data;
-        loadLinkIndex(snapshot.linksJson);
+        // The link graph is rows now (`note_links`), hydrated whole. A vault
+        // written by the previous version carries it in one kv blob, adopted
+        // once here; the blob is still written below, so a vault that dies
+        // mid-migration retries on the next launch instead of losing edges.
+        const edges = await commands.linksAll();
+        if (edges.status === 'ok' && edges.data.length) {
+          loadLinkEdges(edges.data);
+        } else if (snapshot.linksJson) {
+          loadLinkIndex(snapshot.linksJson);
+          const legacy = JSON.parse(snapshot.linksJson) || {};
+          for (const sourceId of Object.keys(legacy.outgoingIndex ?? {})) {
+            void commands.linksReplace(sourceId, outgoingLinkTargets(sourceId));
+          }
+        }
         const signatures = JSON.parse(snapshot.signaturesJson || '{}');
 
         // Incremental patch: update only changed notes
@@ -310,7 +388,15 @@ export async function retrieve(this: NoteStoreThis): Promise<Record<string, Note
             // persisted index entry with empty/truncated text.
             if (note.content || note.searchText) {
               void commands.retrievalUpsert(noteToSearchDoc(note));
-              rebuildLinkIndexForNote(note.id, note.content);
+              // Only a document can be re-indexed for links. For a note whose
+              // content lives in its Yjs doc the store holds an empty mirror at
+              // load, and rebuilding from it dropped every backlink the
+              // persisted index had for that note — a restart emptied the graph.
+              if (contentHasBody(note.content)) {
+                if (rebuildLinkIndexForNote(note.id, note.content)) {
+                  scheduleLinkWrite(note.id);
+                }
+              }
             }
             signatures[note.id] = note.updatedAt;
             indexChanged = true;
@@ -322,6 +408,7 @@ export async function retrieve(this: NoteStoreThis): Promise<Record<string, Note
             lastIndexState.delete(id);
             void commands.retrievalRemove(id);
             removeNoteFromLinkIndex(id);
+            void commands.linksReplace(id, []);
             delete signatures[id];
             indexChanged = true;
           }
@@ -543,6 +630,7 @@ export function patchLocal(this: NoteStoreThis, id: string, data: Record<string,
   if (!this.data[id]) return null;
 
   const prevFolderId = this.data[id].folderId;
+  const movesList = Object.keys(data).some((key) => LIST_FIELDS.has(key));
   this.data[id] = hydrateNote({
     ...this.data[id],
     ...data,
@@ -553,6 +641,8 @@ export function patchLocal(this: NoteStoreThis, id: string, data: Record<string,
     decrementFolderCount(prevFolderId);
     incrementFolderCount(data.folderId);
   }
+
+  if (movesList) bumpListRevision();
 
   return this.data[id];
 }
@@ -636,6 +726,8 @@ export async function deleteNote(this: NoteStoreThis, id: string): Promise<strin
     contentSignature.delete(id);
     indexSignature.delete(id);
     removeNoteFromLinkIndex(id);
+    // The rows are the graph: a deleted note must not keep edges behind.
+    void commands.linksReplace(id, []);
 
     // Content lives per-note in Yjs: wipe it, Yjs delete is tombstone.
     // Await so undo restore cannot race an in-flight wipe.

@@ -60,6 +60,7 @@ import {
 } from '@/lib/tiptap';
 import { canEdit } from '@/utils/permissions';
 import VersionPreview from '@/lib/tiptap/exts/version-preview';
+import { virtualizeTopLevelFor } from '@/lib/tiptap/virtualize';
 import LiveCollab from '@/lib/tiptap/exts/live-collab';
 import { NodeRangeSelection } from '@tiptap/extension-node-range';
 import { DragHandle } from '@tiptap/extension-drag-handle-vue-3';
@@ -80,7 +81,7 @@ import TableHandle from '@/lib/tiptap/exts/table/TableHandle.vue';
 import TableSelectionOverlay from '@/lib/tiptap/exts/table/TableSelectionOverlay.vue';
 import TableExtendRowColumnButton from '@/lib/tiptap/exts/table/TableExtendRowColumnButton.vue';
 import { useTranslations } from '@/composable/useTranslations';
-import { getColorFromId } from '@/composable/usePresence';
+import { getColorFromId, createDedupedRemoteAwareness } from '@/composable/usePresence';
 
 export default {
   components: {
@@ -262,7 +263,7 @@ export default {
 
     const exts = [
       ...(isYjs.value && props.ydoc
-        ? createBaseExtensions({ yjs: true })
+        ? createBaseExtensions({ yjs: true, direction: props.note?.dir })
         : extensions),
       dropFile.configure({ id: props.id }),
       NodeRangeSelection,
@@ -297,7 +298,15 @@ export default {
         try {
           exts.push(
             CollaborationCursor.configure({
-              provider: { awareness: props.awareness },
+              // One caret per account: a reconnect leaves the old awareness
+              // state behind, and the raw map would render the same person's
+              // label twice (C-31). The wrapper only filters reads.
+              provider: {
+                awareness: createDedupedRemoteAwareness(
+                  props.awareness,
+                  props.userId,
+                ),
+              },
               user: {
                 // The cursor extension replaces the whole awareness `user`
                 // field with this object: the id must travel along or
@@ -349,7 +358,13 @@ export default {
       // duplicates (they'd otherwise collide by name).
       enableCoreExtensions: { paste: false, textDirection: false },
       editorProps: {
-        virtualizeTopLevel: { threshold: 500, overscanPx: 800 },
+        // A large note has few top-level blocks but far too much text for the
+        // node-count threshold to notice, so the size of the document decides
+        // (C-47). Small notes keep the threshold they always had.
+        virtualizeTopLevel: virtualizeTopLevelFor({
+          ydoc: props.ydoc,
+          modelValue: props.modelValue,
+        }),
         handleClick,
         handleDOMEvents: {
           drop: (view) => {

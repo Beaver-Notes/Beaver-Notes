@@ -3,9 +3,13 @@ import { mount, flushPromises } from '@vue/test-utils';
 import { ref } from 'vue';
 
 const routerPush = vi.hoisted(() => ({ push: vi.fn() }));
-vi.mock('vue-router', () => ({
-  useRouter: () => routerPush,
-}));
+
+// Partial: the workspace page embeds the sync and organisation sections, which
+// pull the real router helpers in through their own imports.
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, useRouter: () => routerPush };
+});
 
 const dialogCalls = vi.hoisted(() => ({ confirm: [] }));
 vi.mock('@/lib/dialog', () => ({
@@ -77,7 +81,6 @@ vi.mock('@/composable/useTranslations', () => ({
   useTranslations: () => ({ translations: ref({}) }),
 }));
 
-import { getPlans } from '@/lib/api/plans';
 import { deleteSsoConfig } from '@/lib/api/sso';
 import TeamAdmin from '../TeamAdmin.vue';
 
@@ -95,6 +98,10 @@ function mountAdmin() {
   return mount(TeamAdmin, {
     global: {
       stubs: {
+        // The workspace page composes these two sections; the store- and
+        // API-backed versions are covered by their own specs.
+        'sync-settings': true,
+        'organisation-settings': true,
         'ui-input': true,
         'ui-select': true,
         'ui-button': { template: '<button type="button"><slot /></button>' },
@@ -107,6 +114,9 @@ function mountAdmin() {
   });
 }
 
+// The workspace page no longer sells a plan inside itself: the members block
+// appears only on a plan that has one, and the plan and its CTA live in
+// Account. These cases cover the team's own behaviour.
 describe('TeamAdmin member identity', () => {
   beforeEach(() => {
     dialogCalls.confirm.length = 0;
@@ -115,29 +125,6 @@ describe('TeamAdmin member identity', () => {
     adminMock.removeMember.mockClear();
     adminMock.revoke.mockClear();
     deleteSsoConfig.mockClear();
-  });
-
-  it('offers an Upgrade CTA on the plan gate that preselects Team', async () => {
-    getPlans.mockResolvedValueOnce({
-      plan: 'free',
-      flags: { dashboard: false, audit: false },
-      quotaBytes: 0,
-      historyDays: null,
-    });
-    routerPush.push.mockClear();
-    const wrapper = mountAdmin();
-    await flushPromises();
-
-    const upgrade = wrapper
-      .findAll('button')
-      .find((b) => b.text().includes('Upgrade'));
-    expect(upgrade).toBeTruthy();
-
-    await upgrade.trigger('click');
-    expect(routerPush.push).toHaveBeenCalledWith({
-      path: '/settings/account',
-      query: { upgrade: 'team' },
-    });
   });
 
   it('renders the member by username, never their email or the raw UUID', async () => {

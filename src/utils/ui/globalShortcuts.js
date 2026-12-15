@@ -40,6 +40,17 @@ export function getShortcutCombo(event) {
   return parts.join('+');
 }
 
+/**
+ * True for an element that owns its own undo: a form field or any editable.
+ * A global shortcut that reverses a list action must step aside for these, or
+ * Cmd+Z stops undoing the text the user is typing.
+ */
+export function isEditableTarget(element) {
+  if (!element || typeof element.closest !== 'function') return false;
+  if (element.isContentEditable) return true;
+  return !!element.closest('input, textarea, select, [contenteditable="true"]');
+}
+
 export function bindGlobalShortcuts(shortcuts, options = {}) {
   const target = options.target || window;
   const capture = options.capture ?? true;

@@ -86,7 +86,10 @@ export class TableHandleView {
     });
     this._resizeObserver.observe(this.editorView.dom);
 
-    this.editorView.dom.addEventListener('mousemove', this._mouseMoveHandler);
+    // Bound to the document rather than the editor: the handles sit just outside
+    // the editor's box, so a listener on the editor never sees the pointer
+    // arriving at them and the hide timer would run out from under the cursor.
+    document.addEventListener('mousemove', this._mouseMoveHandler);
     this.editorView.dom.addEventListener('mousedown', this._viewMousedownHandler);
     window.addEventListener('mouseup', this._mouseUpHandler);
     this.editorView.root.addEventListener('dragover', this._dragOverHandler);
@@ -140,6 +143,15 @@ export class TableHandleView {
     if (window.matchMedia('(hover: none)').matches) return;
     if (this.menuFrozen || this.mouseState === 'selecting') return;
     const target = event.target;
+    if (!(target instanceof Element)) return;
+    // Pointer on a handle (or in its floating box): keep it alive instead of
+    // hiding it while the pointer is on its way to grab it. Checked before the
+    // HTML check below, because the pointer aiming at the grip lands on the
+    // handle's SVG, which is not an HTMLElement.
+    if (target.closest('.table-handle-floating')) {
+      this._clearHideTimeout();
+      return;
+    }
     if (!isHTMLElement(target) || !this.editorView.dom.contains(target)) return;
     this._handleMouseMoveNow(event);
   }
@@ -191,12 +203,15 @@ export class TableHandleView {
   _hideHandles() {
     if (!this.state?.show) return;
     if (this._hideTimeout) return;
+    // Long enough to walk the pointer off the table and onto the handle. The
+    // handles are only ~1px from the table edge, but the pointer crosses the
+    // page's padding on the way, where no cell mousemove keeps them alive.
     this._hideTimeout = setTimeout(() => {
       this._hideTimeout = null;
       if (!this.state?.show) return;
       this.state = { ...this.state, show: false, showAddOrRemoveRowsButton: false, showAddOrRemoveColumnsButton: false, colIndex: undefined, rowIndex: undefined, referencePosCell: undefined };
       this.emitUpdate();
-    }, 100);
+    }, 260);
   }
 
   _clearHideTimeout() {
@@ -482,8 +497,8 @@ export class TableHandleView {
   }
 
   destroy() {
-    this.editorView.dom.removeEventListener('mousemove', this._mouseMoveHandler);
     this.editorView.dom.removeEventListener('mousedown', this._viewMousedownHandler);
+    document.removeEventListener('mousemove', this._mouseMoveHandler);
     window.removeEventListener('mouseup', this._mouseUpHandler);
     this.editorView.root.removeEventListener('dragover', this._dragOverHandler);
     this.editorView.root.removeEventListener('drop', this._dropHandler);

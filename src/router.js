@@ -1,5 +1,10 @@
 import { createRouter, createWebHashHistory } from 'vue-router';
-import { getSetting, getSettingSync } from '@/lib/settings';
+import {
+  getSetting,
+  getSettingSync,
+  hasCompletedOnboarding,
+} from '@/lib/settings';
+import { PAID_FEATURES_ENABLED } from '@/utils/paid-features';
 import Settings from './pages/Settings.vue';
 import Onboarding from './pages/Onboarding.vue';
 import SettingsIndex from './pages/settings/Index.vue';
@@ -9,6 +14,7 @@ import SettingsAbout from './pages/settings/About.vue';
 import SettingsLabels from './pages/settings/Labels.vue';
 import SettingsAccount from './pages/settings/Account.vue';
 import SettingsTeamAdmin from './pages/settings/TeamAdmin.vue';
+import JoinWorkspace from './pages/JoinWorkspace.vue';
 import VerifyEmail from './pages/VerifyEmail.vue';
 import ResetPassword from './pages/ResetPassword.vue';
 import Home from './pages/Index.vue';
@@ -66,20 +72,21 @@ const routes = [
         name: 'Settings-Appearance',
         component: SettingsAppearance,
       },
-      // Registered always: the pages handle a signed-out/free account, and the
-      // release flag only gates teasers (same class as C-38/C-40). A built app
-      // with the flag on had no account settings at all, so the vault-key
-      // change and device list were unreachable (C-42).
-      {
-        path: 'account',
-        name: 'Settings-Account',
-        component: SettingsAccount,
-      },
-      {
-        path: 'workspace',
-        name: 'Settings-Workspace',
-        component: SettingsTeamAdmin,
-      },
+      // Account and workspace settings exist only in dev and duo builds.
+      ...(PAID_FEATURES_ENABLED
+        ? [
+            {
+              path: 'account',
+              name: 'Settings-Account',
+              component: SettingsAccount,
+            },
+            {
+              path: 'workspace',
+              name: 'Settings-Workspace',
+              component: SettingsTeamAdmin,
+            },
+          ]
+        : []),
       {
         path: 'shortcuts',
         name: 'Settings-Shortcuts',
@@ -102,6 +109,14 @@ const routes = [
     // `?join=<token>` modal shape the Index page hosts.
     path: '/join/:token',
     redirect: (to) => ({ path: '/', query: { join: to.params.token } }),
+  },
+  {
+    // The workspace counterpart of the link above: the team page copies
+    // `beaver-notes://join-ws/<token>`, and that scheme can only be claimed by
+    // one app on the machine, so the same join is reachable inside the app.
+    path: '/join-ws/:token',
+    name: 'JoinWorkspace',
+    component: JoinWorkspace,
   },
   {
     path: '/verify-email',
@@ -175,6 +190,26 @@ router.beforeEach(async (to) => {
     onboardingCompleted = getSettingSync('onboardingCompleted');
   }
   if (!onboardingCompleted && to.name !== 'Onboarding') {
+    // A configured vault is also proof that setup ran: a corrupt or repaired
+    // settings store must not bounce an existing user back to the wizard over
+    // their own notes (C-65).
+    try {
+      onboardingCompleted = await Promise.race([
+        hasCompletedOnboarding(),
+        new Promise((resolve) => setTimeout(() => resolve(false), 1500)),
+      ]);
+    } catch {
+      onboardingCompleted = false;
+    }
+  }
+  if (!onboardingCompleted && to.name !== 'Onboarding') {
+    // A device that already holds an account has completed setup: a lost flag
+    // must not trap it in onboarding, where Settings and signing out are
+    // unreachable. That happened live — authenticated with two accounts,
+    // pinned on #/onboarding — so the account index, not the flag alone, is
+    // the authority here.
+    const { listAccounts } = await import('@/lib/accounts-index');
+    if (listAccounts().length) return;
     return { name: 'Onboarding' };
   }
   // Symmetric guard: a completed user parked on the onboarding route (e.g. a

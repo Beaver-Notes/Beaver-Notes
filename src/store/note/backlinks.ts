@@ -41,17 +41,38 @@ export function extractLinkNoteTargets(content: LinkContent | null | undefined):
   return [...ids];
 }
 
+/**
+ * True when the document in hand carries at least one node.
+ *
+ * A note whose content lives in its Yjs doc has no document in the store until
+ * it is opened (or saved on leaving), and the mirror there is `null` or
+ * `{type:'doc',content:[]}`. That is "links unknown", not "no links": rebuilding
+ * the index from it deletes every backlink the note had, so a caller that may
+ * hold such a mirror has to ask this first. A note the user actually emptied
+ * keeps its single empty paragraph, so it still has a body and still prunes.
+ */
+export function contentHasBody(content: LinkContent | null | undefined): boolean {
+  const nodes = content?.content;
+  return Array.isArray(nodes) && nodes.length > 0;
+}
+
 function getSources(targetId: string): Set<string> {
   if (!linkIndex[targetId]) linkIndex[targetId] = new Set();
   return linkIndex[targetId];
 }
 
-// Recompute this note's outgoing links and update the index.
-export function rebuildLinkIndexForNote(noteId: string, content: LinkContent | null | undefined): void {
-  if (!noteId) return;
+// Recompute this note's outgoing links and update the index. Returns true when
+// this note's own edges changed, so the caller knows the index has to be
+// persisted: the links blob used to be written only on load, which is why a link
+// made in a session never reached the snapshot.
+export function rebuildLinkIndexForNote(noteId: string, content: LinkContent | null | undefined): boolean {
+  if (!noteId) return false;
 
   const newTargets = new Set(extractLinkNoteTargets(content));
   const oldTargets = outgoingIndex[noteId] || new Set();
+  const changed =
+    newTargets.size !== oldTargets.size ||
+    [...newTargets].some((target) => !oldTargets.has(target));
 
   for (const target of oldTargets) {
     if (!newTargets.has(target)) {
@@ -65,6 +86,31 @@ export function rebuildLinkIndexForNote(noteId: string, content: LinkContent | n
   }
 
   outgoingIndex[noteId] = newTargets;
+  return changed;
+}
+
+/** This note's outgoing edges, for the page that persists them. */
+export function outgoingLinkTargets(noteId: string): string[] {
+  return [...(outgoingIndex[noteId] ?? [])];
+}
+
+/**
+ * Replace the whole graph from (source, target) rows — the shape `note_links`
+ * stores. Both maps are rebuilt, because a backlink reads the reverse one.
+ */
+export function loadLinkEdges(
+  edges: { sourceId?: string; targetId?: string }[] | null | undefined,
+): void {
+  for (const key of Object.keys(linkIndex)) delete linkIndex[key];
+  for (const key of Object.keys(outgoingIndex)) delete outgoingIndex[key];
+  for (const edge of edges ?? []) {
+    const sourceId = edge?.sourceId;
+    const targetId = edge?.targetId;
+    if (!sourceId || !targetId) continue;
+    getSources(targetId).add(sourceId);
+    if (!outgoingIndex[sourceId]) outgoingIndex[sourceId] = new Set();
+    outgoingIndex[sourceId].add(targetId);
+  }
 }
 
 export function removeNoteFromLinkIndex(noteId: string): void {

@@ -1,7 +1,26 @@
 import { describe, expect, it, vi } from 'vitest';
+
+const keyCtl = vi.hoisted(() => ({
+  ensure: vi.fn(async () => {}),
+  setCached: vi.fn(),
+}));
+
+// The workspace-key envelope is decrypted by the shared vault-key helper; this
+// suite exercises the join-side selection and registration, not the crypto.
+vi.mock('@/lib/api/workspaces', () => ({
+  unwrapWorkspaceKeysFromVault: vi.fn(async (env) =>
+    env === 'good-envelope' ? { workspaceKeyHex: 'ab'.repeat(32) } : null,
+  ),
+  setCachedWorkspaceKey: (...a) => keyCtl.setCached(...a),
+}));
+vi.mock('@/lib/yjs/workspace-doc', () => ({
+  ensureMetaRoomKey: (...a) => keyCtl.ensure(...a),
+}));
+
 import {
   detectRemoteVaultJoin,
   completeRemoteVaultJoin,
+  adoptActiveWorkspaceKeysFromVault,
 } from '../remote-vault-join.js';
 
 describe('remote vault onboarding', () => {
@@ -71,5 +90,58 @@ describe('remote vault onboarding', () => {
 
     expect(result).toEqual({ ok: true });
     expect(adopt).toHaveBeenCalledWith('correct', '{"version":3}');
+  });
+
+  it('adopts the active workspace key after an account-scope join and registers the meta room', async () => {
+    const cloud = {
+      workspaces: {
+        value: [{ id: 'ws-active', vaultWrappedKeys: 'good-envelope' }],
+      },
+    };
+
+    const ok = await adoptActiveWorkspaceKeysFromVault({
+      cloud,
+      activeId: 'ws-active',
+    });
+
+    expect(ok).toBe(true);
+    expect(keyCtl.setCached).toHaveBeenCalledWith('ws-active', 'ab'.repeat(32));
+    expect(keyCtl.ensure).toHaveBeenCalledWith('ws-active');
+  });
+
+  it('falls back to a workspace with a vault-wrapped key when the active id is local', async () => {
+    const cloud = {
+      workspaces: {
+        value: [
+          { id: 'local', vaultWrappedKeys: null },
+          { id: 'ws-cloud', vaultWrappedKeys: 'good-envelope' },
+        ],
+      },
+    };
+
+    const ok = await adoptActiveWorkspaceKeysFromVault({
+      cloud,
+      activeId: 'default',
+    });
+
+    expect(ok).toBe(true);
+    expect(keyCtl.setCached).toHaveBeenCalledWith('ws-cloud', 'ab'.repeat(32));
+    expect(keyCtl.ensure).toHaveBeenCalledWith('ws-cloud');
+  });
+
+  it('is a no-op when no workspace has a vault-wrapped envelope', async () => {
+    const cloud = {
+      workspaces: {
+        value: [{ id: 'ws-active', vaultWrappedKeys: null }],
+      },
+    };
+
+    const ok = await adoptActiveWorkspaceKeysFromVault({
+      cloud,
+      activeId: 'ws-active',
+    });
+
+    expect(ok).toBe(false);
+    expect(keyCtl.ensure).not.toHaveBeenCalled();
   });
 });

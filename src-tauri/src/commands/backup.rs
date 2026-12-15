@@ -17,7 +17,130 @@ pub(crate) const BACKUP_MANIFEST: &str = "manifest.v2.json";
 pub(crate) const BACKUP_WORKSPACES_DIR: &str = "workspaces";
 /// Rows sampled per table when probing whether a backup decrypts with a key.
 const KEY_PROBE_ROWS: i64 = 50;
+/// Journal of an import that has not finished. Each workspace's DB is its own
+/// file, so no transaction spans them: without it a failure part way leaves some
+/// workspaces restored and the rest not (IR-02).
+pub(crate) const IMPORT_JOURNAL: &str = ".import-journal.json";
 
+/// One staged workspace as the journal records it: its id (`None` for the legacy
+/// single-workspace layout) and the staged folder holding both DBs.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct JournalWorkspace {
+    id: Option<String>,
+    dir: String,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct ImportJournal {
+    /// Canonical bundle path this journal belongs to.
+    bundle: String,
+    /// Staging directory holding the (re-encrypted when needed) copies.
+    staging: String,
+    workspaces: Vec<JournalWorkspace>,
+    /// Staged workspaces already applied to live state.
+    completed: Vec<Option<String>>,
+    /// Whether the staging still holds an assets tree to swap (always last).
+    has_assets: bool,
+}
+
+impl ImportJournal {
+    fn new(bundle: &str, staging: &Path, staged: &StagedImport) -> Self {
+        ImportJournal {
+            bundle: bundle.to_string(),
+            staging: staging.to_string_lossy().into_owned(),
+            workspaces: staged
+                .workspaces
+                .iter()
+                .map(|workspace| JournalWorkspace {
+                    id: workspace.id.clone(),
+                    dir: workspace
+                        .data_db
+                        .parent()
+                        .unwrap_or(staging)
+                        .to_string_lossy()
+                        .into_owned(),
+                })
+                .collect(),
+            completed: Vec::new(),
+            has_assets: staged.assets.is_some(),
+        }
+    }
+
+    /// Rebuild the staged set from the journal. `None` when a staged DB the
+    /// resume needs is gone: the journal is then unusable and the import has to
+    /// stage the bundle again.
+    fn staged_from_journal(&self) -> Option<StagedImport> {
+        let staging = PathBuf::from(&self.staging);
+        let mut workspaces = Vec::with_capacity(self.workspaces.len());
+        for workspace in &self.workspaces {
+            let dir = PathBuf::from(&workspace.dir);
+            let data_db = dir.join("data.db");
+            let settings_db = dir.join("settings.db");
+            if !data_db.is_file() || !settings_db.is_file() {
+                return None;
+            }
+            workspaces.push(StagedWorkspace {
+                id: workspace.id.clone(),
+                data_db,
+                settings_db,
+            });
+        }
+        let assets = staging.join("assets");
+        Some(StagedImport {
+            workspaces,
+            assets: if self.has_assets && assets.is_dir() {
+                Some(assets)
+            } else {
+                None
+            },
+        })
+    }
+}
+
+fn import_journal_path(app: &AppHandle, state: &AppState) -> Result<PathBuf, AppError> {
+    Ok(app_storage_dir(app, state)?.join(IMPORT_JOURNAL))
+}
+
+fn read_import_journal(path: &Path) -> Option<ImportJournal> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn write_import_journal(path: &Path, journal: &ImportJournal) -> Result<(), AppError> {
+    let raw = serde_json::to_string_pretty(journal)?;
+    crate::shared::write_file_atomically(path, format!("{raw}\n").as_bytes())
+}
+
+/// Apply the staged workspaces the journal has not recorded yet, then the assets
+/// tree (always last), recording each one before the next starts. A failure
+/// leaves the journal exactly at the last completed workspace, so the next import
+/// resumes there instead of re-applying — or skipping — a workspace (IR-02).
+fn apply_staged_import<A, B>(
+    staged: &StagedImport,
+    journal: &mut ImportJournal,
+    journal_path: &Path,
+    mut apply_workspace: A,
+    mut swap_assets: B,
+) -> Result<(), AppError>
+where
+    A: FnMut(&StagedWorkspace) -> Result<(), AppError>,
+    B: FnMut(&Path) -> Result<(), AppError>,
+{
+    for workspace in &staged.workspaces {
+        if journal.completed.contains(&workspace.id) {
+            continue;
+        }
+        apply_workspace(workspace)?;
+        journal.completed.push(workspace.id.clone());
+        write_import_journal(journal_path, journal)?;
+    }
+    if let Some(assets) = &staged.assets {
+        swap_assets(assets)?;
+        journal.has_assets = false;
+        write_import_journal(journal_path, journal)?;
+    }
+    Ok(())
+}
 
 /// Byte-for-byte recursive copy (no re-encryption): assets are already
 /// encrypted-at-rest where applicable, so the archive mirrors disk.
@@ -113,8 +236,7 @@ fn export_workspace_dbs(sources: &[ExportSource], dest: &Path) -> Result<(), App
         std::fs::rename(tmp, target)?;
     }
 
-    let selected: std::collections::HashSet<&str> =
-        sources.iter().map(|s| s.id.as_str()).collect();
+    let selected: std::collections::HashSet<&str> = sources.iter().map(|s| s.id.as_str()).collect();
     if let Ok(entries) = std::fs::read_dir(&workspaces_root) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
@@ -284,9 +406,7 @@ fn import_db(pool: &crate::db::DbPool, src: &Path) -> Result<(), AppError> {
                 .query_row(
                     "SELECT value FROM main.kv WHERE key = ?1",
                     params![key],
-                    |row| {
-                        Ok(String::from_utf8_lossy(&crate::db::kv_bytes(row, 0)?).into_owned())
-                    },
+                    |row| Ok(String::from_utf8_lossy(&crate::db::kv_bytes(row, 0)?).into_owned()),
                 )
                 .optional()
                 .map_err(|e| AppError::Other(e.to_string()))?;
@@ -327,8 +447,9 @@ pub(crate) enum BundleKeyMatch {
 /// Read a bounded sample of payload blobs from the tables that carry encrypted
 /// at-rest data, tolerating TEXT (`kv`) and BLOB columns alike.
 fn sample_db_payloads(db: &Path) -> Result<Vec<Vec<u8>>, AppError> {
-    let conn = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|e| AppError::Other(e.to_string()))?;
+    let conn =
+        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| AppError::Other(e.to_string()))?;
     let mut out = Vec::new();
     for (table, column) in [
         ("kv", "value"),
@@ -586,12 +707,8 @@ fn stage_import(
         }
     }
 
-    Ok(StagedImport {
-        workspaces,
-        assets,
-    })
+    Ok(StagedImport { workspaces, assets })
 }
-
 
 /// Swap `staging` into `dest` (same parent). Any existing `dest` is moved
 /// aside first and restored if the rename fails, so `dest` is never missing and
@@ -646,7 +763,9 @@ pub(crate) async fn backup_export(
         let mut sources = Vec::with_capacity(selected.len());
         for id in selected {
             if !is_safe_bundle_workspace_id(&id) {
-                return Err(AppError::Other(format!("[backup] invalid workspace id: {id}")));
+                return Err(AppError::Other(format!(
+                    "[backup] invalid workspace id: {id}"
+                )));
             }
             let data = workspace_data_path(&app, &state, &id)?;
             let settings = workspace_settings_path(&app, &state, &id)?;
@@ -672,18 +791,16 @@ pub(crate) async fn backup_export(
 
         // Carry the manifest so the bundle is self-describing: a restore into a
         // vault with a different key can derive the source key from it.
-        let manifest = match stage_bundle_manifest(
-            &app_encryption_manifest_path(&app, &state)?,
-            &dest,
-        ) {
-            Ok(pair) => pair,
-            Err(e) => {
-                if has_assets {
-                    let _ = std::fs::remove_dir_all(&assets_tmp);
+        let manifest =
+            match stage_bundle_manifest(&app_encryption_manifest_path(&app, &state)?, &dest) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    if has_assets {
+                        let _ = std::fs::remove_dir_all(&assets_tmp);
+                    }
+                    return Err(e);
                 }
-                return Err(e);
-            }
-        };
+            };
 
         // Stage + commit the workspace DBs (read-only source, atomic renames).
         if let Err(e) = export_workspace_dbs(&sources, &dest) {
@@ -722,13 +839,15 @@ fn begin_backup_import() -> Result<crate::sync::scheduler::CycleGuard, AppError>
 
 /// Import a backup folder from `backup_export`: every workspace in the bundle
 /// has its live rows replaced (legacy root-level DBs restore into the active
-/// workspace) and the assets directory is swapped atomically. The bundled payloads are
+/// workspace) and the assets directory is swapped last. The bundled payloads are
 /// first probed against the current vault key; when they belong to a different
 /// vault, `vault_key` (the source vault key) derives the source items key from
 /// the bundle's manifest and the staged copies are re-encrypted to the current
 /// key before anything live is touched. Returns `VaultKeyRequired` when a
-/// different key is needed but none was supplied. Caller must relaunch
-/// afterwards so cached state rehydrates.
+/// different key is needed but none was supplied. Every workspace applied is
+/// recorded in `IMPORT_JOURNAL` as it lands, so an interrupted import resumes
+/// with the workspaces that are left instead of leaving a mixed vault (IR-02).
+/// Caller must relaunch afterwards so cached state rehydrates.
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn backup_import(
@@ -743,36 +862,69 @@ pub(crate) async fn backup_import(
         assert_path_access(&app, &state, &src, "backup source")?;
 
         let target_key = current_app_key(&state)?;
-        let staging_dir = app_storage_dir(&app, &state)?
-            .join(format!(".backup-import-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&staging_dir);
+        let journal_path = import_journal_path(&app, &state)?;
+        let bundle_id = std::fs::canonicalize(&src)
+            .unwrap_or_else(|_| src.clone())
+            .to_string_lossy()
+            .into_owned();
 
-        let staged = match stage_import(
-            &src,
-            &staging_dir,
-            target_key.as_ref(),
-            vault_key.as_deref(),
-        ) {
-            Ok(staged) => staged,
-            Err(e) => {
+        // A journal for another bundle, or one whose staged copies are gone,
+        // cannot be resumed: drop it and stage this bundle from scratch.
+        let existing = read_import_journal(&journal_path);
+        if let Some(stale) = &existing {
+            if stale.bundle != bundle_id || stale.staged_from_journal().is_none() {
+                let _ = std::fs::remove_dir_all(&stale.staging);
+                let _ = std::fs::remove_file(&journal_path);
+            }
+        }
+
+        let (staged, mut journal) = match existing
+            .filter(|j| j.bundle == bundle_id)
+            .and_then(|j| j.staged_from_journal().map(|staged| (staged, j)))
+        {
+            // Resume: the staged copies are still on disk and the journal names
+            // the workspaces already applied, so only the rest is applied.
+            Some(pair) => pair,
+            None => {
+                let staging_dir = app_storage_dir(&app, &state)?
+                    .join(format!(".backup-import-{}", std::process::id()));
                 let _ = std::fs::remove_dir_all(&staging_dir);
-                return Err(e);
+                let staged = match stage_import(
+                    &src,
+                    &staging_dir,
+                    target_key.as_ref(),
+                    vault_key.as_deref(),
+                ) {
+                    Ok(staged) => staged,
+                    Err(e) => {
+                        let _ = std::fs::remove_dir_all(&staging_dir);
+                        return Err(e);
+                    }
+                };
+                let journal = ImportJournal::new(&bundle_id, &staging_dir, &staged);
+                // Recorded before the first live write: from here on a failure
+                // resumes instead of leaving live state mixed with no record.
+                write_import_journal(&journal_path, &journal)?;
+                (staged, journal)
             }
         };
 
-        let result = (|| {
-            // Everything is validated and re-encrypted in staging first: only now
-            // do we touch live state, so a failed import leaves it untouched.
-            for workspace in &staged.workspaces {
-                import_staged_workspace(&app, &state, workspace)?;
-            }
-            if let Some(assets) = staged.assets {
+        let result = apply_staged_import(
+            &staged,
+            &mut journal,
+            &journal_path,
+            |workspace| import_staged_workspace(&app, &state, workspace),
+            |assets| {
                 let assets_dest = app_storage_dir(&app, &state)?.join("assets");
-                swap_dir_into(&assets, &assets_dest)?;
-            }
-            Ok(())
-        })();
-        let _ = std::fs::remove_dir_all(&staging_dir);
+                swap_dir_into(assets, &assets_dest)
+            },
+        );
+        if result.is_ok() {
+            // Everything landed: the journal and the staged copies have done
+            // their job. On a failure both stay, so the next import resumes.
+            let _ = std::fs::remove_file(&journal_path);
+            let _ = std::fs::remove_dir_all(&journal.staging);
+        }
         result
     })
     .await
@@ -808,18 +960,18 @@ fn import_staged_workspace(
 }
 
 /// Make sure a workspace directory + DBs exist and the registry lists it.
-fn ensure_workspace_ready(
-    app: &AppHandle,
-    state: &AppState,
-    id: &str,
-) -> Result<(), AppError> {
+fn ensure_workspace_ready(app: &AppHandle, state: &AppState, id: &str) -> Result<(), AppError> {
     if !is_safe_bundle_workspace_id(id) {
-        return Err(AppError::Other(format!("[backup] invalid workspace id: {id}")));
+        return Err(AppError::Other(format!(
+            "[backup] invalid workspace id: {id}"
+        )));
     }
     let root = workspace_root(app, state)?;
     let dir = root.join(id);
     if !is_path_inside(&root, &dir) {
-        return Err(AppError::Other(format!("[backup] invalid workspace id: {id}")));
+        return Err(AppError::Other(format!(
+            "[backup] invalid workspace id: {id}"
+        )));
     }
     if !dir.exists() {
         std::fs::create_dir_all(&dir)?;
@@ -879,7 +1031,10 @@ mod tests {
         let dest = root.join("staged-assets");
         let err = copy_dir_raw(&bundle_assets, &dest)
             .expect_err("symlinked bundle contents must be refused");
-        assert!(err.to_string().contains("refusing symlink"), "unexpected: {err}");
+        assert!(
+            err.to_string().contains("refusing symlink"),
+            "unexpected: {err}"
+        );
         // Nothing may have been harvested through either link.
         assert!(!dest.join("secret.lnk").exists());
         assert!(!dest.join("docs-dir.lnk").exists());
@@ -969,7 +1124,8 @@ mod tests {
         let (manifest, source_key, _) =
             create_encryption_manifest(APP_ENCRYPTION_SCOPE, APP_PASSWORD_CHECK, passphrase)
                 .expect("manifest");
-        write_encryption_manifest(&bundle.join(BACKUP_MANIFEST), &manifest).expect("write manifest");
+        write_encryption_manifest(&bundle.join(BACKUP_MANIFEST), &manifest)
+            .expect("write manifest");
         seed_note(&bundle.join("data.db"), "n1", &source_key);
         seed_note(&bundle.join("settings.db"), "unused", &source_key);
 
@@ -977,7 +1133,8 @@ mod tests {
         std::fs::write(&plain, b"asset-bytes").expect("plain asset");
         let assets = bundle.join("assets");
         std::fs::create_dir_all(&assets).expect("assets");
-        encrypt_asset_streaming(&plain, &assets.join("pic.bin"), &source_key).expect("encrypt asset");
+        encrypt_asset_streaming(&plain, &assets.join("pic.bin"), &source_key)
+            .expect("encrypt asset");
         (bundle, source_key)
     }
 
@@ -999,7 +1156,10 @@ mod tests {
             .expect("manifest present");
         std::fs::rename(&tmp, &target).expect("commit");
         assert_eq!(target.file_name().unwrap(), BACKUP_MANIFEST);
-        assert!(bundle.join(BACKUP_MANIFEST).is_file(), "manifest is in the bundle");
+        assert!(
+            bundle.join(BACKUP_MANIFEST).is_file(),
+            "manifest is in the bundle"
+        );
 
         let loaded = load_encryption_manifest(&bundle.join(BACKUP_MANIFEST))
             .expect("load")
@@ -1096,10 +1256,13 @@ mod tests {
         let (bundle, _) = build_encrypted_bundle(&root, "source-pass");
         let staging = root.join("staging");
 
-        let err = stage_import(&bundle, &staging, Some(&[7u8; 32]), None)
-            .expect_err("no key must fail");
+        let err =
+            stage_import(&bundle, &staging, Some(&[7u8; 32]), None).expect_err("no key must fail");
         assert!(matches!(err, AppError::VaultKeyRequired), "got {err:?}");
-        assert!(!staging.exists(), "no staging is created before a key is known");
+        assert!(
+            !staging.exists(),
+            "no staging is created before a key is known"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1179,7 +1342,9 @@ mod tests {
         let pool = crate::db::open_pool(&live).expect("pool");
         import_db(&pool, &staged.workspaces[0].data_db).expect("import");
         assert_eq!(
-            crate::db::db_get(&pool, "hello", None).expect("get").as_deref(),
+            crate::db::db_get(&pool, "hello", None)
+                .expect("get")
+                .as_deref(),
             Some("\"world\"")
         );
 
@@ -1226,7 +1391,9 @@ mod tests {
             let pool = crate::db::open_pool(&exported).expect("pool");
             let expected = format!("\"{id}\"");
             assert_eq!(
-                crate::db::db_get(&pool, "note", None).expect("get").as_deref(),
+                crate::db::db_get(&pool, "note", None)
+                    .expect("get")
+                    .as_deref(),
                 Some(expected.as_str()),
                 "exported {id} data.db must carry its own rows"
             );
@@ -1272,8 +1439,7 @@ mod tests {
     }
 
     /// Requirement 1b/2: staging discovers every workspace in the bundle and
-    /// the staged DBs restore their own rows into separate live databases.
-    #[test]
+    /// the staged DBs restore their own rows into separate live databases.    #[test]
     fn multi_workspace_import_restores_each_workspace() {
         let root = unique_dir("beaver-notes-backup-multi-import");
         let bundle = root.join("bundle");
@@ -1304,7 +1470,9 @@ mod tests {
             import_db(&pool, &ws.data_db).expect("import");
             let expected = if id == "alpha" { "\"a\"" } else { "\"b\"" };
             assert_eq!(
-                crate::db::db_get(&pool, "note", None).expect("get").as_deref(),
+                crate::db::db_get(&pool, "note", None)
+                    .expect("get")
+                    .as_deref(),
                 Some(expected),
                 "workspace {id} must restore its own rows"
             );
@@ -1393,7 +1561,9 @@ mod tests {
             "stale owner bindings must not survive the restore"
         );
         assert_eq!(
-            crate::db::db_get(&pool, "note", None).expect("get").as_deref(),
+            crate::db::db_get(&pool, "note", None)
+                .expect("get")
+                .as_deref(),
             Some("\"restored\""),
             "the imported rows still arrive"
         );
@@ -1441,12 +1611,98 @@ mod tests {
         let pool = crate::db::open_pool(&live).expect("pool");
         import_db(&pool, &staged.workspaces[0].data_db).expect("import");
         assert_eq!(
-            crate::db::db_get(&pool, "note", None).expect("get").as_deref(),
+            crate::db::db_get(&pool, "note", None)
+                .expect("get")
+                .as_deref(),
             Some("\"old\""),
             "rows from the old schema must arrive"
         );
 
         drop(pool);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// IR-02: a restore replaces live state one workspace at a time, so a
+    /// failure part way must leave the journal exactly at the last workspace
+    /// applied — the next import resumes there instead of re-applying or
+    /// skipping one, and the staged copies it needs are still on disk.
+    #[test]
+    fn interrupted_multi_workspace_import_resumes_where_it_stopped() {
+        let root = unique_dir("beaver-notes-backup-journal");
+        let staging = root.join("staging");
+        let mut workspaces = Vec::new();
+        for (index, id) in [(0usize, "alpha"), (1, "beta")] {
+            let dir = staging.join(format!("ws-{index}"));
+            std::fs::create_dir_all(&dir).expect("staged dir");
+            seed_kv(&dir.join("data.db"), "note", &format!("\"{id}\""));
+            seed_kv(&dir.join("settings.db"), "theme", "\"dark\"");
+            workspaces.push(StagedWorkspace {
+                id: Some(id.to_string()),
+                data_db: dir.join("data.db"),
+                settings_db: dir.join("settings.db"),
+            });
+        }
+        let staged = StagedImport {
+            workspaces,
+            assets: None,
+        };
+        let journal_path = root.join(IMPORT_JOURNAL);
+        let mut journal = ImportJournal::new("bundle", &staging, &staged);
+        write_import_journal(&journal_path, &journal).expect("journal");
+
+        // First run: `alpha` lands, `beta` fails.
+        let mut applied: Vec<Option<String>> = Vec::new();
+        let err = apply_staged_import(
+            &staged,
+            &mut journal,
+            &journal_path,
+            |workspace| {
+                if workspace.id.as_deref() == Some("beta") {
+                    return Err(AppError::Other("disk full".into()));
+                }
+                applied.push(workspace.id.clone());
+                Ok(())
+            },
+            |_| Ok(()),
+        )
+        .expect_err("beta fails");
+        assert!(
+            err.to_string().contains("disk full"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(applied, vec![Some("alpha".to_string())]);
+
+        // The journal survived the failure, records `alpha` as done, and the
+        // staged copies a resume needs are still on disk.
+        let resumed = read_import_journal(&journal_path).expect("journal survives");
+        assert_eq!(resumed.completed, vec![Some("alpha".to_string())]);
+        assert!(
+            resumed.staged_from_journal().is_some(),
+            "a resume must still find the staged DBs"
+        );
+
+        // Second run applies only `beta`, and the journal then holds both.
+        let mut applied: Vec<Option<String>> = Vec::new();
+        apply_staged_import(
+            &staged,
+            &mut journal,
+            &journal_path,
+            |workspace| {
+                applied.push(workspace.id.clone());
+                Ok(())
+            },
+            |_| Ok(()),
+        )
+        .expect("resume completes");
+        assert_eq!(applied, vec![Some("beta".to_string())]);
+        assert_eq!(
+            read_import_journal(&journal_path)
+                .expect("journal")
+                .completed
+                .len(),
+            2
+        );
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

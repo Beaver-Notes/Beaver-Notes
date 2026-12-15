@@ -76,6 +76,32 @@ export function clearPendingRemote() {
 }
 
 // Notified after a remote update actually changed an active doc.
+//
+// A pull is the only way some devices ever see content change: they never run a
+// local flush, so anything hung off the local persist path (the chunk-index
+// rebuild) never fires there. Without this hook such a device keeps the index it
+// built once and pays the whole-document snapshot decode on every open —
+// measured on a 1.1 MB note whose index sat at `contentVersion 57` while the
+// note was at 179, 3.2 s per open instead of the chunk path.
+const remoteAppliedListeners = new Set();
+
+export function onRemoteApplied(listener) {
+  if (typeof listener !== 'function') return () => {};
+  remoteAppliedListeners.add(listener);
+  return () => remoteAppliedListeners.delete(listener);
+}
+
+function notifyRemoteApplied(noteId) {
+  for (const listener of remoteAppliedListeners) {
+    try {
+      listener(noteId);
+    } catch (err) {
+      // A listener is bookkeeping; it must never break an apply.
+      console.warn('[yjs] remote-applied listener failed:', err?.message);
+    }
+  }
+}
+
 export function applyRemote(noteId, update) {
   const doc = getActiveDoc(noteId);
   if (!doc) {
@@ -94,7 +120,9 @@ export function applyRemote(noteId, update) {
     }
     return false;
   }
-  return applyToDoc(noteId, doc, update);
+  const applied = applyToDoc(noteId, doc, update);
+  if (applied) notifyRemoteApplied(noteId);
+  return applied;
 }
 
 // Content-loss guard for remote batches: a pull that would erase the
@@ -145,5 +173,14 @@ function replayPendingRemote(noteId, doc) {
   if (!queued?.length) return;
   pendingRemote.delete(noteId);
   missingDocLogged.delete(noteId);
-  for (const update of queued) applyToDoc(noteId, doc, update);
+  // Per-update guard: the queue is already dropped at this point, so one
+  // payload `Y.applyUpdate` rejects would take the rest of the batch with it —
+  // the note would open missing every update queued after the bad one.
+  for (const update of queued) {
+    try {
+      applyToDoc(noteId, doc, update);
+    } catch (err) {
+      console.warn('[yjs] skipping undecodable queued update:', err?.message);
+    }
+  }
 }

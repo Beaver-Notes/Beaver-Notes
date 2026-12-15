@@ -142,6 +142,7 @@ vi.mock('@/utils/onboarding/remote-vault-join.js', () => ({
   detectRemoteVaultJoin: (...a) => vaultJoinCtl.detect(...a),
   completeRemoteVaultJoin: vi.fn(async () => ({ ok: true })),
   adoptWorkspaceKeysFromVault: vi.fn(async () => {}),
+  adoptActiveWorkspaceKeysFromVault: vi.fn(async () => false),
 }));
 
 vi.mock('@/store/workspace.ts', () => ({
@@ -315,6 +316,23 @@ describe('completeAccountStep', () => {
     flow.goToStep('account');
     await flow.completeAccountStep();
 
+    expect(setSettingCtl.sets).toContainEqual(['syncTransport', 'remote']);
+    expect(flow.step.value).toBe('password');
+  });
+
+  // "Skip for now" on the folder-sync screen must still commit the connect
+  // step: it skipped it, and a signed-in user left onboarding on folder
+  // transport with no account key params published, so a second device minted
+  // a vault of its own instead of joining this one.
+  it('commits the remote transport when the folder sync is skipped', async () => {
+    accountCtl.authed = true;
+    accountCtl.paid = true;
+    const flow = makeFlow();
+    flow.goToStep('account');
+    flow.fresh.syncPath = '/tmp/stale';
+    await flow.skipFolderSync();
+
+    expect(syncPrefs.calls[0]).toMatchObject({ syncPath: '' });
     expect(setSettingCtl.sets).toContainEqual(['syncTransport', 'remote']);
     expect(flow.step.value).toBe('password');
   });

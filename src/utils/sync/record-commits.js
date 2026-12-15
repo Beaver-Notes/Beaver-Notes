@@ -1,8 +1,14 @@
 import { captureNoteSnapshot, captureNoteSnapshotFromBytes } from './commit-snapshot.js';
 import { getSnapshot } from '@/lib/native/yjs.js';
 import { toUint8Array } from '@/lib/yjs/helpers.js';
+import { baseNoteId, isChunkSlot, isManifestSlot } from '@/lib/yjs/chunking.js';
 import { createCommit } from '@/lib/api/history.js';
 import { logger } from '@/utils/logger';
+import {
+  clearLocalEdit,
+  hasLocalEdit,
+  _resetLocalEdits,
+} from './history-edits.js';
 
 const MAX_NOTES = 30;
 const CONCURRENCY = 4;
@@ -14,7 +20,11 @@ const CONCURRENCY = 4;
 // `title\Ncontent`, never the text itself: localStorage is plaintext.
 const FINGERPRINTS_KEY = 'beaver:history-commit-fingerprints';
 const FINGERPRINTS_PER_NOTE = 4;
-
+// A version is a record of an edit, so a push alone is not enough: the sync
+// engine also pushes chunk re-seeds, manifest bumps and echoes, and each of
+// those used to append a history entry the user never made. Only a note the
+// user actually changed since its last version is committed (history-edits.js
+// owns that marker; the note persist path sets it).
 const inFlight = new Set();
 const lastCommitted = loadFingerprints();
 
@@ -48,10 +58,11 @@ function rememberFingerprint(noteId, fingerprint) {
   }
 }
 
-/// Test seam: the cache persists across cases in one module graph, so a spec
-/// that reuses a note id would see its second push silently skipped.
+/// Test seam: the fingerprint cache persists across cases in one module graph,
+/// so a spec that reuses a note id would see its second push silently skipped.
 export function _resetCommitCache() {
   lastCommitted.clear();
+  _resetLocalEdits();
   try {
     localStorage.removeItem(FINGERPRINTS_KEY);
   } catch {
@@ -82,19 +93,31 @@ async function runWorker(queue) {
       }
       if (!snapshot) continue;
       const fingerprint = await fingerprintOf(snapshot.title, snapshot.content);
-      if ((lastCommitted.get(noteId) || []).includes(fingerprint)) continue;
+      if ((lastCommitted.get(noteId) || []).includes(fingerprint)) {
+        // The content is already a version: the edit (if any) is covered.
+        clearLocalEdit(noteId);
+        continue;
+      }
       await createCommit(noteId, snapshot);
       rememberFingerprint(noteId, fingerprint);
+      clearLocalEdit(noteId);
     } catch (err) {
       logger.warn(`[sync] failed to record history commit for ${noteId}:`, err?.message);
     }
   }
 }
 
-/** Record version-history commits for notes Rust pushed. Fire-and-forget; never rejects. */
+/** Record version-history commits for notes the user edited and Rust pushed. Fire-and-forget; never rejects. */
 export async function recordPushedCommits(noteIds) {
-  const ids = [...new Set(noteIds || [])]
-    .filter((id) => id && !inFlight.has(id))
+  // Chunk slots and the chunk manifest are derived storage for one note, not
+  // notes of their own: committing them wrote history entries nobody made
+  // (and bumped their note_versions rows like real notes).
+  const ids = [...new Set(
+    (noteIds || [])
+      .map((id) => (id ? baseNoteId(id) : ''))
+      .filter((id) => id && !isChunkSlot(id) && !isManifestSlot(id)),
+  )]
+    .filter((id) => !inFlight.has(id) && hasLocalEdit(id))
     .slice(0, MAX_NOTES);
   if (!ids.length) return;
 

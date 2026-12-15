@@ -203,7 +203,11 @@ function ensureSystemThemeSync() {
   };
 }
 
-function setTheme(name, isSystem = false) {
+// Apply a theme to the document. It never persists: the boot path runs before
+// the settings store is hydrated, so it can only see the default (or a
+// pre-namespace leftover), and writing that back here overwrote the user's real
+// choice before hydration could read it — the choice was lost on every launch.
+function applyTheme(name, isSystem = false) {
   clearSystemThemeSync();
 
   currentTheme.value = isSystem ? 'system' : name;
@@ -215,15 +219,22 @@ function setTheme(name, isSystem = false) {
   } else {
     applyResolvedTheme(currentTheme.value === 'dark');
   }
+}
+
+// A user choice: apply it and remember it.
+function setTheme(name, isSystem = false) {
+  applyTheme(name, isSystem);
 
   void setSetting('theme', currentTheme.value).catch((err) =>
     console.warn('[theme] write failed:', err?.message || err),
   );
 }
 
+// Boot: apply what is already stored. `applyHydratedSettings` calls this again
+// once the settings store is authoritative, so this read stays write-free.
 function loadTheme() {
   const themeName = getSettingSync('theme') || 'system';
-  setTheme(themeName, themeName === 'system');
+  applyTheme(themeName, themeName === 'system');
 }
 
 export function useTheme() {

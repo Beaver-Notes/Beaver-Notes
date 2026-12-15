@@ -13,6 +13,18 @@ describe('mergeNoteEntry', () => {
     expect(merged).toMatchObject({ id: '1', title: 'new', updatedAt: 2 });
   });
 
+  // The workspace doc can carry these in seconds: read as milliseconds they
+  // land in 1970 and every such note reads "57 years ago" (C-63).
+  it('normalizes seconds timestamps to milliseconds', () => {
+    const { note } = mergeNoteEntry(
+      { id: '1' },
+      { createdAt: 1531324678, updatedAt: 1796911317373 },
+    );
+    expect(note.createdAt).toBe(1531324678000);
+    expect(note.updatedAt).toBe(1796911317373);
+    expect(new Date(note.createdAt).getUTCFullYear()).toBe(2018);
+  });
+
   it('keeps an existing cardPreview without rebuilding it', () => {
     const existing = { id: '1', title: 'x', cardPreview: { blocks: [{ type: 'p' }] } };
     const { note: merged } = mergeNoteEntry(existing, {});

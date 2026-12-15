@@ -8,9 +8,9 @@ use super::local::{get_or_create_device_id, parse_commit_filename};
 use super::merge::{covered_by_vector, load_vector, refresh_vector};
 use crate::db::{self, DbPool};
 use crate::shared::{
-    SyncEnvelope, PROTOCOL_VERSION, SHARED_PAYLOAD_VERSION, SYNC_PAYLOAD_VERSION, aead_decrypt_bytes,
-    aead_decrypt_json, aead_encrypt_bytes, current_app_key, data_pool, decrypt_yjs_blob, write_barrier,
-    AppError, AppState,
+    aead_decrypt_bytes, aead_decrypt_json, aead_encrypt_bytes, current_app_key, data_pool,
+    decrypt_yjs_blob, write_barrier, AppError, AppState, SyncEnvelope, PROTOCOL_VERSION,
+    SHARED_PAYLOAD_VERSION, SYNC_PAYLOAD_VERSION,
 };
 
 /// Server caps mirrored from the JS cloud path (`remote-yjs.js`):
@@ -52,6 +52,11 @@ pub(crate) enum SyncError {
     /// their plan. Retrying can never succeed, so this must not become a
     /// throttle loop; the user has to upgrade.
     PlanUpgradeRequired,
+    /// The server answered 507: the workspace (or account) is over its storage
+    /// quota. It is a 5xx, so the catch-all read it as a throttle and told the
+    /// user "Server is busy — retrying shortly" while retrying forever; the
+    /// owner has to free space or upgrade.
+    StorageFull,
 }
 
 impl SyncError {
@@ -65,6 +70,7 @@ impl SyncError {
             SyncError::ItemTooLarge => "item-too-large",
             SyncError::Forbidden => "forbidden",
             SyncError::PlanUpgradeRequired => "plan-upgrade-required",
+            SyncError::StorageFull => "storage-full",
         }
     }
 }
@@ -292,8 +298,8 @@ pub(crate) fn reset_checkpoint_on_ring_change(
         // skipped them permanently). Capped by the ringfired tombstone so a
         // still-undecryptable breach cannot re-arm this on every sweep.
         let breached = db::db_get(pool, &breach_key(note), None)?.is_some();
-        let already_fired = db::db_get(pool, &fired_key(note), None)?.as_deref()
-            == Some(fingerprint.as_str());
+        let already_fired =
+            db::db_get(pool, &fired_key(note), None)?.as_deref() == Some(fingerprint.as_str());
         if !breached || already_fired {
             return Ok(());
         }
@@ -586,12 +592,9 @@ pub(crate) fn shared_workspace_flag(
     // readable after the same decrypt the storage command performs. Comparing
     // the raw row made this silently false, which let shared workspaces seal
     // v5 (items-key) payloads no other member can open.
-    let plain = crate::commands::storage::decrypt_store_row_with_key(
-        &row_key,
-        envelope,
-        &Some(*app_key),
-    )
-    .unwrap_or(serde_json::Value::Null);
+    let plain =
+        crate::commands::storage::decrypt_store_row_with_key(&row_key, envelope, &Some(*app_key))
+            .unwrap_or(serde_json::Value::Null);
     Ok(matches!(plain, serde_json::Value::Bool(true)))
 }
 
@@ -670,7 +673,9 @@ fn collect_dirty_filtered(
         // cursor stays behind them and `sync_register_shared_key`'s kick
         // re-attempts the push once the key lands. Personal (unmarked) notes
         // keep the exact v5 items-key behaviour.
-        let shared = shared_keys.get(&note).and_then(|keys| keys.first().copied());
+        let shared = shared_keys
+            .get(&note)
+            .and_then(|keys| keys.first().copied());
         // Meta's ring head *is* this workspace's key. A note in a shared
         // workspace that never had a per-note ring registered (created while
         // the JS key cache was still empty, say) must still sync: sealing it
@@ -681,9 +686,7 @@ fn collect_dirty_filtered(
             .and_then(|keys| keys.first().copied());
         let seal = shared.or(workspace_key);
         if seal.is_none() && (expected_shared.contains(&note) || shared_workspace) {
-            crate::rs_log!(
-                "[sync::cloud] deferring shared note with no registered key: {note}"
-            );
+            crate::rs_log!("[sync::cloud] deferring shared note with no registered key: {note}");
             continue;
         }
         let wseq: u64 = db::db_get(pool, &wseq_key(&note), None)?
@@ -691,7 +694,13 @@ fn collect_dirty_filtered(
             .unwrap_or(0);
         // Highest sequence that will exist after this push; persisted on ack
         // so replays reuse the same (device, sequence) idempotency keys.
-        attempted.insert(note.clone(), (rows.last().map(|r| r.0).unwrap_or(since), wseq.wrapping_add(rows.len() as u64)));
+        attempted.insert(
+            note.clone(),
+            (
+                rows.last().map(|r| r.0).unwrap_or(since),
+                wseq.wrapping_add(rows.len() as u64),
+            ),
+        );
         // Shared notes (collaboration note key / workspace meta key) seal with
         // the collaborator-shared key and v6; personal notes keep the items key
         // and v5. Only the *server* envelope changes; rows stay items-key at rest.
@@ -702,7 +711,12 @@ fn collect_dirty_filtered(
         };
         // Remember the key these rows were sealed with: a later ring whose head
         // differs makes them unreadable for peers and must trigger a re-push.
-        let _ = db::db_set(pool, &sealkey_key(&note), &seal_key_fingerprint(&seal_key), None);
+        let _ = db::db_set(
+            pool,
+            &sealkey_key(&note),
+            &seal_key_fingerprint(&seal_key),
+            None,
+        );
         for (idx, (_, stored, row_device)) in rows.iter().enumerate() {
             // A row a pull wrote carries the authoring device behind this prefix.
             // Re-sealing it under our own device id with a fresh sequence would
@@ -967,7 +981,11 @@ async fn push_items(
         // Real device model from JS when available (e.g. "Pixel 9 · Android");
         // empty before sync_start runs or on the script-driven test paths.
         let label = super::scheduler::active_device_label();
-        let label = if label.is_empty() { DEVICE_LABEL } else { label.as_str() };
+        let label = if label.is_empty() {
+            DEVICE_LABEL
+        } else {
+            label.as_str()
+        };
         let resp = client
             .post(&url)
             .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
@@ -989,8 +1007,7 @@ async fn push_items(
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
             return Err(CloudFail::Typed(SyncError::Throttled));
         }
-        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN
-        {
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
             report.unauthorized = true;
             // Persist only what earlier chunks actually acked; this chunk and
             // every later one are left for the next tick.
@@ -1033,10 +1050,11 @@ async fn push_items(
         if !status.is_success() {
             return Err(CloudFail::Fatal(AppError::Other(status_snapshot(status))));
         }
-        let parsed: PushResp = serde_json::from_str(&resp.text().await.map_err(|e| {
-            CloudFail::Fatal(AppError::Other(format!("sync: push response: {e}")))
-        })?)
-        .map_err(|e| CloudFail::Fatal(AppError::Other(format!("sync: push decode: {e}"))))?;
+        let parsed: PushResp =
+            serde_json::from_str(&resp.text().await.map_err(|e| {
+                CloudFail::Fatal(AppError::Other(format!("sync: push response: {e}")))
+            })?)
+            .map_err(|e| CloudFail::Fatal(AppError::Other(format!("sync: push decode: {e}"))))?;
         report.pushed += (parsed.accepted.max(0) + parsed.duplicate.max(0)) as u64;
         let acked = chunk_acks(&order, chunk.len(), &parsed);
         record_pushed_ids(&mut report.note_ids, &accepted_chunk_ids(&order, &acked));
@@ -1049,10 +1067,7 @@ async fn push_items(
 /// Persist the per-note `(row id, wseq)` cursors produced by `acked_cursors`.
 /// Only rows covered by an accepted chunk are included, so a rejected chunk's
 /// rows replay next tick and the server dedupes on `(device, sequence)`.
-fn store_push_acks(
-    pool: &DbPool,
-    attempted: &HashMap<String, (i64, u64)>,
-) -> Result<(), AppError> {
+fn store_push_acks(pool: &DbPool, attempted: &HashMap<String, (i64, u64)>) -> Result<(), AppError> {
     for (note, (max_row, max_seq)) in attempted {
         db::db_set(pool, &pushed_key(note), &max_row.to_string(), None)?;
         db::db_set(pool, &wseq_key(note), &max_seq.to_string(), None)?;
@@ -1156,7 +1171,11 @@ async fn pull_all(
         let state: SyncStateResp = serde_json::from_str(&resp.text().await.map_err(|e| {
             CloudFail::Fatal(AppError::Other(format!("sync: state response: {e}")))
         })?)
-        .map_err(|_| CloudFail::Fatal(AppError::Other("sync: remote sync state payload is malformed".into())))?;
+        .map_err(|_| {
+            CloudFail::Fatal(AppError::Other(
+                "sync: remote sync state payload is malformed".into(),
+            ))
+        })?;
         if !["empty", "initializing", "initialized", "recovering"].contains(&state.status.as_str())
             || state.documents.is_none()
         {
@@ -1240,9 +1259,7 @@ async fn pull_all(
             let parsed: PullResp = serde_json::from_str(&resp.text().await.map_err(|e| {
                 CloudFail::Fatal(AppError::Other(format!("sync: pull response: {e}")))
             })?)
-            .map_err(|e| {
-                CloudFail::Fatal(AppError::Other(format!("sync: pull decode: {e}")))
-            })?;
+            .map_err(|e| CloudFail::Fatal(AppError::Other(format!("sync: pull decode: {e}"))))?;
             let notes_map = parsed.notes.unwrap_or_default();
             for note in group {
                 if let Some(page) = notes_map.get(note) {
@@ -1316,11 +1333,14 @@ fn fully_decoded_counts(
 /// The guard fails open: an unmeasurable state is never blocked here.
 const GUARD_MIN_CONTENT_NODES: u32 = 300;
 
+/// Decoded pull rows and the note ids dropped as destructive.
+type DestructivePull = (Vec<(String, Vec<u8>, String)>, HashSet<String>);
+
 fn filter_destructive_pull(
     pool: &DbPool,
     decoded: &[(String, Vec<u8>, String)],
     app_key: &[u8; 32],
-) -> (Vec<(String, Vec<u8>, String)>, HashSet<String>) {
+) -> DestructivePull {
     use yrs::{
         updates::decoder::Decode as _, Doc as YrsDoc, Transact as _, Update as YrsUpdate,
         XmlFragment as _,
@@ -1491,9 +1511,8 @@ fn decode_append_store(
             );
         }
     }
-    let fully_decoded = |note: &str| -> bool {
-        fully_decoded_counts(&raw_count, &decoded_count, note)
-    };
+    let fully_decoded =
+        |note: &str| -> bool { fully_decoded_counts(&raw_count, &decoded_count, note) };
     if decoded.is_empty() {
         // Nothing decoded this cycle: advance checkpoints only for fully
         // decoded notes, or for notes held past the limit so a device whose
@@ -1711,7 +1730,16 @@ pub(crate) async fn sync_cloud_pull_with_keys(
     server_url: &str,
     token: &str,
 ) -> Result<PullOutcome, CloudFail> {
-    sync_cloud_pull_impl(pool, key, shared_keys, workspace_id, None, server_url, token).await
+    sync_cloud_pull_impl(
+        pool,
+        key,
+        shared_keys,
+        workspace_id,
+        None,
+        server_url,
+        token,
+    )
+    .await
 }
 
 /// Single-note pull for the shared-with-me path: exactly one note under the
@@ -1726,8 +1754,16 @@ pub(crate) async fn sync_cloud_pull_note_with_keys(
     server_url: &str,
     token: &str,
 ) -> Result<PullOutcome, CloudFail> {
-    sync_cloud_pull_impl(pool, key, shared_keys, workspace_id, Some(note_id), server_url, token)
-        .await
+    sync_cloud_pull_impl(
+        pool,
+        key,
+        shared_keys,
+        workspace_id,
+        Some(note_id),
+        server_url,
+        token,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1748,7 +1784,8 @@ async fn sync_cloud_pull_impl(
     }
     let client = http_client().map_err(CloudFail::Fatal)?;
     let base = server_url.trim_end_matches('/');
-    let (raw, pending, stale) = pull_all(&client, base, workspace_id, token, pool, only_note).await?;
+    let (raw, pending, stale) =
+        pull_all(&client, base, workspace_id, token, pool, only_note).await?;
     let pool2 = pool.clone();
     let shared = shared_keys.clone();
     let (applied, pulled) = tokio::task::spawn_blocking(move || {
@@ -1922,7 +1959,16 @@ async fn sync_cloud_push_impl(
     };
     let client = http_client().map_err(CloudFail::Fatal)?;
     let base = server_url.trim_end_matches('/').to_string();
-    let report = push_items(&client, &base, workspace_id, token, device, &items, &attempted).await?;
+    let report = push_items(
+        &client,
+        &base,
+        workspace_id,
+        token,
+        device,
+        &items,
+        &attempted,
+    )
+    .await?;
     if !report.attempted.is_empty() {
         let attempted = report.attempted;
         let pool = pool.clone();
@@ -1954,7 +2000,8 @@ fn push_skip_set(
     pool: &crate::db::DbPool,
     workspace_id: &str,
 ) -> Result<HashSet<String>, CloudFail> {
-    let mut owners = crate::db::foreign_note_owners(pool, workspace_id).map_err(CloudFail::Fatal)?;
+    let mut owners =
+        crate::db::foreign_note_owners(pool, workspace_id).map_err(CloudFail::Fatal)?;
     owners.extend(
         crate::shared::foreign_shared_notes(state)
             .map_err(CloudFail::Fatal)?
@@ -1996,11 +2043,7 @@ pub(crate) async fn sync_cloud_push(
     let shared = crate::shared::shared_note_keys(app.state::<AppState>().inner())
         .map_err(CloudFail::Fatal)?;
     let expected = expected_shared_set(app.state::<AppState>().inner(), &pool)?;
-    let skip = push_skip_set(
-        app.state::<AppState>().inner(),
-        &pool,
-        workspace_id,
-    )?;
+    let skip = push_skip_set(app.state::<AppState>().inner(), &pool, workspace_id)?;
     let device = blocking({
         let pool = pool.clone();
         move || get_or_create_device_id(&pool)
@@ -2129,14 +2172,10 @@ mod tests {
             // Bigger than the 5 MB body cap, so chunking isolates it alone.
             size: 6 * 1024 * 1024,
         }];
-        let global: HashMap<String, (i64, u64)> = [("big".to_string(), (77, 5))]
-            .into_iter()
-            .collect();
+        let global: HashMap<String, (i64, u64)> =
+            [("big".to_string(), (77, 5))].into_iter().collect();
 
-        let result = super::push_items(
-            &client, &base, "ws", "tok", "dev", &items, &global,
-        )
-        .await;
+        let result = super::push_items(&client, &base, "ws", "tok", "dev", &items, &global).await;
         let _ = server.join();
 
         // CloudFail has no Debug, so match rather than unwrap_or_default.
@@ -2155,8 +2194,8 @@ mod tests {
     fn chunk_caps_match_server_limits() {
         assert_eq!(super::chunk_sizes(&[1024; 101]).len(), 3); // 50-item cap
         assert_eq!(super::chunk_sizes(&[3 * 1024 * 1024; 2]).len(), 2); // 5MB cap
-        // A single >5MB item is isolated so a 413 can be reported for that one
-        // item instead of wedging the whole push (finding C6).
+                                                                        // A single >5MB item is isolated so a 413 can be reported for that one
+                                                                        // item instead of wedging the whole push (finding C6).
         assert_eq!(
             super::chunk_sizes(&[6 * 1024 * 1024, 1024]),
             vec![(0, 1), (1, 2)]
@@ -2280,9 +2319,15 @@ mod tests {
         // Row encrypted under a key this push cannot open: collect_dirty skips
         // it but records the note's high-water mark in `attempted`.
         crate::db::yjs_append(&pool, "bad", b"bytes", "dev", Some(foreign)).expect("append");
-        let (items, attempted) =
-            super::collect_dirty(&pool, &app_key, &HashMap::new(), &HashSet::new(), "dev", 5000)
-                .expect("collect");
+        let (items, attempted) = super::collect_dirty(
+            &pool,
+            &app_key,
+            &HashMap::new(),
+            &HashSet::new(),
+            "dev",
+            5000,
+        )
+        .expect("collect");
         assert!(items.is_empty(), "no pushable items expected");
         assert!(attempted.contains_key("bad"), "high-water recorded");
         let cursors = super::acked_cursors(&items, &attempted, &[]);
@@ -2374,12 +2419,7 @@ mod tests {
         }
 
         // `encryption_lock`.
-        state
-            .crypto
-            .session
-            .write()
-            .unwrap()
-            .reset();
+        state.crypto.session.write().unwrap().reset();
 
         let skip = super::push_skip_set(&state, &pool, "ws-mine").unwrap_or_default();
         let (items, _) = super::collect_dirty_filtered(
@@ -2497,12 +2537,17 @@ mod tests {
             "bad".to_string(),
             serde_json::json!({"d": {"ts": 1000, "sequence": 1}}),
         );
-        let (applied, pulled) =
-            match super::decode_append_store(&pool, &key, &HashMap::new(), raw, pending, Vec::new())
-            {
-                Ok(v) => v,
-                Err(_) => panic!("one bad row must not fail the whole pull (finding C5)"),
-            };
+        let (applied, pulled) = match super::decode_append_store(
+            &pool,
+            &key,
+            &HashMap::new(),
+            raw,
+            pending,
+            Vec::new(),
+        ) {
+            Ok(v) => v,
+            Err(_) => panic!("one bad row must not fail the whole pull (finding C5)"),
+        };
         assert!(applied.contains(&"good".to_string()));
         assert_eq!(pulled, 1);
         assert_eq!(
@@ -2746,11 +2791,10 @@ mod tests {
         );
         // Dropping the previous generation makes the old row unreadable: the
         // fail-closed property is real, not a fallback to the items key.
+        assert!(super::decrypt_remote_update(&app, &[new], &old_raw, note, "d", 1000, 1).is_none());
         assert!(
-            super::decrypt_remote_update(&app, &[new], &old_raw, note, "d", 1000, 1).is_none()
-        );
-        assert!(
-            super::decrypt_remote_update(&app, &[[9u8; 32]], &new_raw, note, "d", 1001, 1).is_none()
+            super::decrypt_remote_update(&app, &[[9u8; 32]], &new_raw, note, "d", 1001, 1)
+                .is_none()
         );
     }
 
@@ -2777,7 +2821,8 @@ mod tests {
             .duration_since(SystemTime::UNIX_EPOCH)
             .expect("clock ok")
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("beaver-shared-seal-{ts}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("beaver-shared-seal-{ts}-{}", std::process::id()));
         let _ = fs::create_dir_all(&root);
         let pool = crate::db::open_pool(&root.join("data.db")).expect("pool");
 
@@ -2789,7 +2834,9 @@ mod tests {
             .expect("append personal");
 
         let shared_keys: std::collections::HashMap<String, Vec<[u8; 32]>> =
-            [("shared-note".to_string(), vec![shared])].into_iter().collect();
+            [("shared-note".to_string(), vec![shared])]
+                .into_iter()
+                .collect();
         let (items, _) = super::collect_dirty(
             &pool,
             &app_key,
@@ -2809,14 +2856,22 @@ mod tests {
             let env: serde_json::Value = serde_json::from_slice(&raw).expect("json");
             env.get("v").and_then(|v| v.as_u64()).expect("v") as u8
         };
-        assert_eq!(version_for("shared-note"), crate::shared::SHARED_PAYLOAD_VERSION);
-        assert_eq!(version_for("personal-note"), crate::shared::SYNC_PAYLOAD_VERSION);
+        assert_eq!(
+            version_for("shared-note"),
+            crate::shared::SHARED_PAYLOAD_VERSION
+        );
+        assert_eq!(
+            version_for("personal-note"),
+            crate::shared::SYNC_PAYLOAD_VERSION
+        );
 
         // The shared-note envelope opens with the shared key, not the app key.
         let item = items.iter().find(|i| i.note_id == "shared-note").unwrap();
         let raw = decode(&item.data);
         let note = "shared-note";
-        assert!(super::decrypt_remote_update(&app_key, &[shared], &raw, note, "dev", 5000, 1).is_some());
+        assert!(
+            super::decrypt_remote_update(&app_key, &[shared], &raw, note, "dev", 5000, 1).is_some()
+        );
         assert!(super::decrypt_remote_update(&app_key, &[], &raw, note, "dev", 5000, 1).is_none());
 
         let _ = fs::remove_dir_all(&root);
@@ -2835,18 +2890,15 @@ mod tests {
         crate::db::yjs_append(&pool, "shared-note", b"update-a", "dev", Some(app_key))
             .expect("append shared");
 
-        let ring: HashMap<String, Vec<[u8; 32]>> =
-            [("shared-note".to_string(), vec![new, old])].into_iter().collect();
-        let (items, _) = super::collect_dirty(
-            &pool,
-            &app_key,
-            &ring,
-            &HashSet::new(),
-            "dev",
-            6000,
-        )
-        .expect("collect");
-        let item = items.iter().find(|i| i.note_id == "shared-note").expect("item");
+        let ring: HashMap<String, Vec<[u8; 32]>> = [("shared-note".to_string(), vec![new, old])]
+            .into_iter()
+            .collect();
+        let (items, _) = super::collect_dirty(&pool, &app_key, &ring, &HashSet::new(), "dev", 6000)
+            .expect("collect");
+        let item = items
+            .iter()
+            .find(|i| i.note_id == "shared-note")
+            .expect("item");
         let raw = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &item.data)
             .expect("b64");
         let note = "shared-note";
@@ -2877,17 +2929,9 @@ mod tests {
     fn seed_held_state(pool: &crate::db::DbPool, note: &str) {
         // Simulate a wedge: a hold marker the pull left behind, a checkpoint
         // PR-3 already advanced, and a live breach marker.
-        crate::db::db_set(
-            pool,
-            &super::ckpt_key(note),
-            &"12345".to_string(),
-            None,
-        )
-        .expect("seed ckpt");
-        crate::db::db_set(pool, &super::hold_key(note), &"1".to_string(), None)
-            .expect("seed hold");
-        crate::db::db_set(pool, &super::breach_key(note), &"1".to_string(), None)
-            .expect("seed breach");
+        crate::db::db_set(pool, &super::ckpt_key(note), "12345", None).expect("seed ckpt");
+        crate::db::db_set(pool, &super::hold_key(note), "1", None).expect("seed hold");
+        crate::db::db_set(pool, &super::breach_key(note), "1", None).expect("seed breach");
     }
 
     fn ring_reset_fired(pool: &crate::db::DbPool, note: &str) -> bool {
@@ -2907,7 +2951,10 @@ mod tests {
         seed_held_state(&pool, note);
 
         super::reset_checkpoint_on_ring_change(&pool, note, &[key]).expect("register");
-        assert!(ring_reset_fired(&pool, note), "first key after breach must rewind checkpoints");
+        assert!(
+            ring_reset_fired(&pool, note),
+            "first key after breach must rewind checkpoints"
+        );
         assert!(
             crate::db::db_get(&pool, &super::breach_key(note), None)
                 .expect("breach get")
@@ -2918,8 +2965,7 @@ mod tests {
         // The tombstone must cap recovery: re-plant a checkpoint and re-register
         // the SAME ring — the wedged note still has undecryptable rows, but the
         // recovery must not re-arm on every sweep.
-        crate::db::db_set(&pool, &super::ckpt_key(note), &"67890".to_string(), None)
-            .expect("re-seed ckpt");
+        crate::db::db_set(&pool, &super::ckpt_key(note), "67890", None).expect("re-seed ckpt");
         super::reset_checkpoint_on_ring_change(&pool, note, &[key]).expect("re-register");
         assert!(
             crate::db::db_get(&pool, &super::ckpt_key(note), None)
@@ -2936,8 +2982,7 @@ mod tests {
         let note = "calm-note";
         let key: [u8; 32] = [7u8; 32];
         // Held state without a breach marker: routine boot registration.
-        crate::db::db_set(&pool, &super::ckpt_key(note), &"12345".to_string(), None)
-            .expect("seed ckpt");
+        crate::db::db_set(&pool, &super::ckpt_key(note), "12345", None).expect("seed ckpt");
 
         super::reset_checkpoint_on_ring_change(&pool, note, &[key]).expect("register");
         assert!(
@@ -2955,10 +3000,7 @@ mod tests {
         let app_key: [u8; 32] = [3u8; 32];
         let seed = |key: &str, value: serde_json::Value| {
             let envelope = crate::commands::storage::encrypt_store_row_with_key(
-                key,
-                value,
-                &app_key,
-                "test-key",
+                key, value, &app_key, "test-key",
             )
             .expect("seal flag");
             crate::db::db_set(&pool, key, &envelope.to_string(), Some(app_key)).expect("seed flag");
@@ -2968,8 +3010,7 @@ mod tests {
         // A plaintext row is not what the data store writes, and it must not
         // read as a shared mark: accepting it was the bug that let shared
         // workspaces seal items-key payloads.
-        crate::db::db_set(&pool, "wsShared:ws-c", &"\"true\"".to_string(), Some(app_key))
-            .expect("seed raw");
+        crate::db::db_set(&pool, "wsShared:ws-c", "\"true\"", Some(app_key)).expect("seed raw");
 
         assert!(super::shared_workspace_flag(&pool, &app_key, Some("ws-a")).expect("read"));
         assert!(!super::shared_workspace_flag(&pool, &app_key, Some("ws-b")).expect("read"));
@@ -2992,19 +3033,19 @@ mod tests {
         super::reset_checkpoint_on_ring_change(&pool, note, &[old_key]).expect("register old");
         assert!(ring_reset_fired(&pool, note));
 
-        crate::db::db_set(&pool, &super::ckpt_key(note), &"999".to_string(), None)
-            .expect("re-seed ckpt");
+        crate::db::db_set(&pool, &super::ckpt_key(note), "999", None).expect("re-seed ckpt");
         super::reset_checkpoint_on_ring_change(&pool, note, &[new_key]).expect("register new");
-        assert!(ring_reset_fired(&pool, note), "a real ring change must rewind");
+        assert!(
+            ring_reset_fired(&pool, note),
+            "a real ring change must rewind"
+        );
 
         // A ring change also rewinds the push cursor so rows sealed under the
         // replaced ring are re-sealed and re-uploaded for peers. The write
         // sequence must survive: identities are (note, device, clock), so reset
         // it and the re-upload would collide with the existing rows and vanish.
-        crate::db::db_set(&pool, &super::pushed_key(note), &"42".to_string(), None)
-            .expect("seed pushed");
-        crate::db::db_set(&pool, &super::wseq_key(note), &"7".to_string(), None)
-            .expect("seed wseq");
+        crate::db::db_set(&pool, &super::pushed_key(note), "42", None).expect("seed pushed");
+        crate::db::db_set(&pool, &super::wseq_key(note), "7", None).expect("seed wseq");
         super::reset_checkpoint_on_ring_change(&pool, note, &[newer_key]).expect("register newer");
         assert!(
             crate::db::db_get(&pool, &super::pushed_key(note), None)
@@ -3021,8 +3062,7 @@ mod tests {
         );
 
         // Same ring again: stable, no further rewinds.
-        crate::db::db_set(&pool, &super::ckpt_key(note), &"999".to_string(), None)
-            .expect("re-seed ckpt");
+        crate::db::db_set(&pool, &super::ckpt_key(note), "999", None).expect("re-seed ckpt");
         super::reset_checkpoint_on_ring_change(&pool, note, &[newer_key]).expect("re-register");
         assert!(
             crate::db::db_get(&pool, &super::ckpt_key(note), None)
@@ -3054,7 +3094,8 @@ mod tests {
 
         // Marked shared, no key registered: the note is deferred entirely.
         let (items, attempted) =
-            super::collect_dirty(&pool, &app_key, &no_keys, &expected, "dev", 5000).expect("collect");
+            super::collect_dirty(&pool, &app_key, &no_keys, &expected, "dev", 5000)
+                .expect("collect");
         assert!(
             !items.iter().any(|i| i.note_id == "shared-note"),
             "expected-shared note with no key must not be sealed"
@@ -3068,9 +3109,11 @@ mod tests {
             .iter()
             .find(|i| i.note_id == "personal-note")
             .expect("personal note still pushed");
-        let decode =
-            |s: &str| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, s).unwrap();
-        let personal_env: serde_json::Value = serde_json::from_slice(&decode(&personal.data)).unwrap();
+        let decode = |s: &str| {
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, s).unwrap()
+        };
+        let personal_env: serde_json::Value =
+            serde_json::from_slice(&decode(&personal.data)).unwrap();
         assert_eq!(
             personal_env["v"].as_u64().unwrap(),
             crate::shared::SYNC_PAYLOAD_VERSION as u64
@@ -3080,16 +3123,21 @@ mod tests {
         let all: HashSet<String> = items.iter().map(|i| i.note_id.clone()).collect();
         let cursors = super::acked_cursors(&items, &attempted, &[(0..items.len(), all)]);
         super::store_push_acks(&pool, &cursors).expect("acks");
-        assert!(crate::db::db_get(&pool, &super::pushed_key("personal-note"), None)
-            .unwrap()
-            .is_some());
-        assert!(crate::db::db_get(&pool, &super::pushed_key("shared-note"), None)
-            .unwrap()
-            .is_none());
+        assert!(
+            crate::db::db_get(&pool, &super::pushed_key("personal-note"), None)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            crate::db::db_get(&pool, &super::pushed_key("shared-note"), None)
+                .unwrap()
+                .is_none()
+        );
 
         // Registration resumes the push: now the note seals v6 and is eligible.
-        let keys: HashMap<String, Vec<[u8; 32]>> =
-            [("shared-note".to_string(), vec![shared])].into_iter().collect();
+        let keys: HashMap<String, Vec<[u8; 32]>> = [("shared-note".to_string(), vec![shared])]
+            .into_iter()
+            .collect();
         let (items2, attempted2) =
             super::collect_dirty(&pool, &app_key, &keys, &expected, "dev", 5001).expect("collect");
         let item = items2
@@ -3143,10 +3191,16 @@ mod tests {
             super::decrypt_remote_update(&app_key, &[], &raw, "personal-note", "dev", 7000, 1)
                 .expect("items key opens v5");
         assert_eq!(bytes, update);
-        assert!(
-            super::decrypt_remote_update(&[9u8; 32], &[], &raw, "personal-note", "dev", 7000, 1)
-                .is_none()
-        );
+        assert!(super::decrypt_remote_update(
+            &[9u8; 32],
+            &[],
+            &raw,
+            "personal-note",
+            "dev",
+            7000,
+            1
+        )
+        .is_none());
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3214,11 +3268,11 @@ mod tests {
     /// they also self-skip without env). Run via scripts/cloud-live/engine.sh:
     /// `cargo test -- --ignored live_`.
     mod live {
-        use yrs::{updates::decoder::Decode, Doc, GetString, ReadTxn, StateVector, Text, Transact, Update};
-
-        use crate::sync::cloud::{
-            sync_cloud_pull_with, sync_cloud_push_with, CloudFail,
+        use yrs::{
+            updates::decoder::Decode, Doc, GetString, ReadTxn, StateVector, Text, Transact, Update,
         };
+
+        use crate::sync::cloud::{sync_cloud_pull_with, sync_cloud_push_with, CloudFail};
         use crate::sync::local::get_or_create_device_id;
 
         fn unwrap<T>(r: Result<T, CloudFail>, what: &str) -> T {
@@ -3266,8 +3320,7 @@ mod tests {
         fn read_text(pool: &crate::db::DbPool, key: &[u8; 32], note: &str) -> String {
             let doc = Doc::new();
             let t = doc.get_or_insert_text("content");
-            let rows =
-                crate::db::yjs_get_updates(pool, note, Some(*key)).expect("read rows");
+            let rows = crate::db::yjs_get_updates(pool, note, Some(*key)).expect("read rows");
             assert!(!rows.is_empty(), "expected rows for {note}");
             for (_, blob) in rows {
                 let update = Update::decode_v1(&blob).expect("decode update");
@@ -3290,6 +3343,10 @@ mod tests {
             };
             // Same vault key on both sides = two vault-joined devices.
             let key = [7u8; 32];
+            // Unique per run: the workspace is reused, so a fixed note id
+            // made every run pull the rows of the previous runs (measured:
+            // "hello from ahello from a + bhello from ahello from a").
+            let note = format!("liveprobe-{}", now_ms());
             let (pool_a, dir_a) = pool("a");
             let (pool_b, dir_b) = pool("b");
             let dev_a = unwrap(
@@ -3302,34 +3359,28 @@ mod tests {
             );
             assert_ne!(dev_a, dev_b);
 
-            crate::db::yjs_append(&pool_a, "liveprobe", &update("hello from a"), "t", Some(key))
+            crate::db::yjs_append(&pool_a, &note, &update("hello from a"), "t", Some(key))
                 .expect("append a");
             let push = unwrap(
-                sync_cloud_push_with(
-                    &pool_a, &key, &dev_a, now_ms(), &ws, &url, &token,
-                )
-                .await,
+                sync_cloud_push_with(&pool_a, &key, &dev_a, now_ms(), &ws, &url, &token).await,
                 "push a",
             );
             assert!(push.pushed >= 1, "nothing pushed");
-            assert!(push.note_ids.contains(&"liveprobe".to_string()));
+            assert!(push.note_ids.contains(&note));
 
             let pull = unwrap(
                 sync_cloud_pull_with(&pool_b, &key, &ws, &url, &token).await,
                 "pull b",
             );
-            assert!(pull.applied.contains(&"liveprobe".to_string()));
-            assert_eq!(read_text(&pool_b, &key, "liveprobe"), "hello from a");
+            assert!(pull.applied.contains(&note));
+            assert_eq!(read_text(&pool_b, &key, &note), "hello from a");
 
             // And back: B's edit must reach A.
-            crate::db::yjs_append(&pool_b, "liveprobe", &update("hello from a + b"), "t", Some(key))
+            crate::db::yjs_append(&pool_b, &note, &update("hello from a + b"), "t", Some(key))
                 .expect("append b");
             // NOTE: appending a full-state update supersedes; text converges to latest writer.
             let push_b = unwrap(
-                sync_cloud_push_with(
-                    &pool_b, &key, &dev_b, now_ms(), &ws, &url, &token,
-                )
-                .await,
+                sync_cloud_push_with(&pool_b, &key, &dev_b, now_ms(), &ws, &url, &token).await,
                 "push b",
             );
             assert!(push_b.pushed >= 1);
@@ -3337,60 +3388,48 @@ mod tests {
                 sync_cloud_pull_with(&pool_a, &key, &ws, &url, &token).await,
                 "pull a",
             );
-            assert!(pull_a.applied.contains(&"liveprobe".to_string()));
+            assert!(pull_a.applied.contains(&note));
 
-            // Echo dynamics (same as folder transport): rows that arrived via
-            // pull are new local rows, so the next push relays them once.
-            // First relay round: B's vector predates its own local append, so
-            // the relay of B's own update looks new and lands as one duplicate
-            // row (idempotent bytes, vector then catches up). Second round
-            // must be fully quiet — this locks termination, not silence.
+            // Echo dynamics (same as folder transport): a row a pull wrote is
+            // tagged `remote:<device>` and is never re-pushed, so the relay
+            // cannot echo forever. The contract is quiescence, not per-round
+            // emptiness: a device may re-receive its own row once (idempotent),
+            // and the next pull stores the checkpoint that covers it.
             let echo = unwrap(
-                sync_cloud_push_with(
-                    &pool_a, &key, &dev_a, now_ms(), &ws, &url, &token,
-                )
-                .await,
+                sync_cloud_push_with(&pool_a, &key, &dev_a, now_ms(), &ws, &url, &token).await,
                 "echo push",
             );
-            assert!(echo.pushed >= 1);
-            let pull_b2 = unwrap(
+            assert_eq!(echo.pushed, 0, "a row a pull wrote must not be re-pushed");
+            let _ = unwrap(
                 sync_cloud_pull_with(&pool_b, &key, &ws, &url, &token).await,
                 "pull b2",
             );
-            // Duplicate row is dirty on B: one more relay, then coverage holds.
-            let echo2 = unwrap(
-                sync_cloud_push_with(
-                    &pool_b, &key, &dev_b, now_ms(), &ws, &url, &token,
-                )
-                .await,
-                "echo push 2",
-            );
-            let _ = (pull_b2, echo2);
-            let pull_a2 = unwrap(
+            let _ = unwrap(
                 sync_cloud_pull_with(&pool_a, &key, &ws, &url, &token).await,
                 "pull a2",
             );
-            assert!(
-                pull_a2.applied.is_empty(),
-                "second relay round must be covered-skipped, applied={:?}",
-                pull_a2.applied
-            );
             let quiet_a = unwrap(
-                sync_cloud_push_with(
-                    &pool_a, &key, &dev_a, now_ms(), &ws, &url, &token,
-                )
-                .await,
+                sync_cloud_push_with(&pool_a, &key, &dev_a, now_ms(), &ws, &url, &token).await,
                 "quiet push a",
             );
             assert_eq!(quiet_a.pushed, 0);
             let quiet_b = unwrap(
-                sync_cloud_push_with(
-                    &pool_b, &key, &dev_b, now_ms(), &ws, &url, &token,
-                )
-                .await,
+                sync_cloud_push_with(&pool_b, &key, &dev_b, now_ms(), &ws, &url, &token).await,
                 "quiet push b",
             );
             assert_eq!(quiet_b.pushed, 0);
+            // Quiescence: both sides now pull nothing and push nothing, which
+            // is the property that matters (no infinite relay).
+            let final_a = unwrap(
+                sync_cloud_pull_with(&pool_a, &key, &ws, &url, &token).await,
+                "final pull a",
+            );
+            assert!(final_a.applied.is_empty(), "A must be quiet");
+            let final_b = unwrap(
+                sync_cloud_pull_with(&pool_b, &key, &ws, &url, &token).await,
+                "final pull b",
+            );
+            assert!(final_b.applied.is_empty(), "B must be quiet");
 
             let _ = std::fs::remove_dir_all(&dir_a);
             let _ = std::fs::remove_dir_all(&dir_b);
@@ -3404,20 +3443,25 @@ mod tests {
                 return;
             };
             let key = [7u8; 32];
+            let note = format!("liveprobe2-{}", now_ms());
             let (pool_a, dir_a) = pool("c");
             let dev_a = unwrap(
                 get_or_create_device_id(&pool_a).map_err(CloudFail::from),
                 "device",
             );
-            crate::db::yjs_append(&pool_a, "liveprobe2", &update("unauthorized first"), "t", Some(key))
-                .expect("append");
+            crate::db::yjs_append(
+                &pool_a,
+                &note,
+                &update("unauthorized first"),
+                "t",
+                Some(key),
+            )
+            .expect("append");
 
             // Bad token: server 401/403 → unauthorized flag, cursor NOT advanced.
             let bad = unwrap(
-                sync_cloud_push_with(
-                    &pool_a, &key, &dev_a, now_ms(), &ws, &url, "bogus-token",
-                )
-                .await,
+                sync_cloud_push_with(&pool_a, &key, &dev_a, now_ms(), &ws, &url, "bogus-token")
+                    .await,
                 "bad-token push returns report",
             );
             assert!(bad.unauthorized, "expected unauthorized flag");
@@ -3425,14 +3469,11 @@ mod tests {
 
             // Good token replays the same rows (idempotent device+sequence keys).
             let good = unwrap(
-                sync_cloud_push_with(
-                    &pool_a, &key, &dev_a, now_ms(), &ws, &url, &token,
-                )
-                .await,
+                sync_cloud_push_with(&pool_a, &key, &dev_a, now_ms(), &ws, &url, &token).await,
                 "good push",
             );
             assert!(good.pushed >= 1);
-            assert!(good.note_ids.contains(&"liveprobe2".to_string()));
+            assert!(good.note_ids.contains(&note));
 
             let _ = std::fs::remove_dir_all(&dir_a);
         }

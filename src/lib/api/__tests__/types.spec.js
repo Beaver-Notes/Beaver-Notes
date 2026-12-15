@@ -4,6 +4,7 @@ import {
   normalizeSubscription,
   normalizeAccountResponse,
   normalizeSyncTransport,
+  resolveSyncTransport,
   canUseCloudSync,
   isPaidPlan,
   PLAN_NAMES,
@@ -27,6 +28,19 @@ describe('normalizeProfile', () => {
   it('defaults kemPublicKey to null when absent', () => {
     const profile = normalizeProfile({ id: 'u_123' });
     expect(profile.kemPublicKey).toBeNull();
+  });
+});
+
+describe('resolveSyncTransport', () => {
+  // A stored choice the plan cannot run must fall back: after a plan ended, a
+  // stored "remote" left the caller with no transport at all and pointed the
+  // engine at a cloud transport the server refuses with a 402 (SY-15).
+  it('runs folder sync on a free plan whatever was stored', () => {
+    expect(resolveSyncTransport(false)).toBe(SYNC_TRANSPORT.FOLDER);
+  });
+
+  it('runs cloud sync on a paid plan', () => {
+    expect(resolveSyncTransport(true)).toBe(SYNC_TRANSPORT.REMOTE);
   });
 });
 

@@ -35,23 +35,55 @@ async function resolveCommitKey(noteId) {
   }
 }
 
-export async function listCommits(noteId) {
-  const client = getClient();
-  const response = await client.get('/commits/history', {
-    query: { noteId },
-  });
-  // listHistory returns `commitId`; expose it as `hash` too since the
-  // history UI and sync restore look up snapshots by `hash`.
+// History pages are newest-first, exactly as `/commits/history` orders them:
+// `limit` caps the page (the server clamps it to 200) and the pair
+// `before`/`beforeId` is the keyset cursor of the oldest row already shown, so
+// two rows sharing a millisecond cannot be skipped or repeated.
+export const COMMIT_PAGE_SIZE = 50;
+
+function normalizeCommit(c) {
+  // listHistory returns `commitId`; expose it as `hash` too since the history
+  // UI and sync restore look up snapshots by `hash`.
   // The server selects unquoted `AS commitId` / `AS createdAt` aliases, which
   // Postgres folds to lowercase on the wire (`commitid`, `createdat`, ...),
   // so accept both shapes here.
-  return (response?.commits || []).map((c) => ({
+  return {
     ...c,
     hash: c.hash ?? c.commitId ?? c.commitid ?? c.id ?? c.commitHash,
     createdAt: c.createdAt ?? c.createdat ?? c.ts ?? c.clock,
     authorName: c.authorName ?? c.authorname,
     deviceLabel: c.deviceLabel ?? c.devicelabel,
-  }));
+  };
+}
+
+/**
+ * One page of a note's history. The first call has no cursor; every later call
+ * passes the oldest row it already has, so the page continues below it.
+ *
+ * `hasMore` is what makes the page cap visible: it was returned by the server
+ * and dropped by the client, so the panel showed the newest rows with nothing
+ * saying older versions existed (HI-2).
+ */
+export async function listCommitPage(
+  noteId,
+  { limit = COMMIT_PAGE_SIZE, before, beforeId, signal } = {}
+) {
+  const client = getClient();
+  const query = { noteId, limit };
+  if (Number.isFinite(before)) query.before = before;
+  if (beforeId) query.beforeId = beforeId;
+  const response = await client.get('/commits/history', { query, signal });
+  return {
+    commits: (response?.commits || []).map(normalizeCommit),
+    hasMore: response?.hasMore === true,
+    historyLimited: response?.historyLimited === true,
+    trustedAuthors: response?.trustedAuthors || [],
+  };
+}
+
+export async function listCommits(noteId) {
+  const page = await listCommitPage(noteId, { limit: COMMIT_PAGE_SIZE });
+  return page.commits;
 }
 
 // The commit payload exactly as sealed, parsed but NOT decrypted. SC-1-04
@@ -171,6 +203,32 @@ export async function createCommit(noteId, snapshot) {
 
   const commitId = `${clock}-${deviceId}-${clock}`;
 
+  // A note in a cloud workspace carries its workspace id in the meta doc.
+  // Without it the server files this commit as account-scoped (workspace_id
+  // NULL) and meters the snapshot against the account instead of the
+  // workspace. Local notes have no workspace id and stay account-scoped.
+  let workspaceId = null;
+  try {
+    const { useNoteStore } = await import('@/store/note');
+    workspaceId = useNoteStore().data?.[noteId]?.workspaceId || null;
+  } catch (err) {
+    console.warn('[history] workspace lookup failed:', err?.message || err);
+  }
+  if (!workspaceId) {
+    // Notes created before the meta doc tagged them carry no workspace id, but
+    // a version-history save always runs in the note's active workspace: the
+    // fallback keeps the commit bound to that workspace instead of filing it
+    // account-scoped (workspace_id NULL, snapshot metered to the account).
+    try {
+      const { useWorkspaceStore } = await import('@/store/workspace');
+      const active = useWorkspaceStore().activeId;
+      if (active && active !== 'default') workspaceId = active;
+    } catch (err) {
+      console.warn('[history] active workspace lookup failed:', err?.message || err);
+    }
+  }
+  if (workspaceId === 'default') workspaceId = null;
+
   await client.post('/commits', {
     id: commitId,
     deviceId,
@@ -181,6 +239,7 @@ export async function createCommit(noteId, snapshot) {
     headers: {
       'X-Device-Id': deviceId,
       'X-Note-Id': noteId,
+      ...(workspaceId ? { 'X-Workspace-Id': workspaceId } : {}),
     },
   });
 }

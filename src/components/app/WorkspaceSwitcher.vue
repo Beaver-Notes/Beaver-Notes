@@ -150,38 +150,6 @@
                   {{ ws.name }}
                 </span>
 
-                <!-- Customize + team settings are always visible: on phones
-                     there is no hover, and hiding management behind one made
-                     them undiscoverable. -->
-                <span
-                  v-if="canCustomizeWorkspace(ws)"
-                  class="shrink-0 -mr-1 flex items-center gap-0.5"
-                >
-                  <button
-                    class="p-1.5 rounded-lg hover:bg-neutral-200 dark:hover:bg-neutral-700 motion-press"
-                    :aria-label="`Customize ${ws.name}`"
-                    @click.stop="promptRename(ws)"
-                  >
-                    <v-remixicon
-                      name="riEditLine"
-                      size="14"
-                      class="text-neutral-400"
-                    />
-                  </button>
-                  <button
-                    v-if="canManageWorkspace(ws)"
-                    class="p-1.5 rounded-lg hover:bg-neutral-200 dark:hover:bg-neutral-700 motion-press"
-                    :aria-label="`Team settings for ${ws.name}`"
-                    @click.stop="goToTeamSettings(ws)"
-                  >
-                    <v-remixicon
-                      name="riSettingsLine"
-                      size="14"
-                      class="text-neutral-400"
-                    />
-                  </button>
-                </span>
-
                 <span
                   v-if="ws.local"
                   class="shrink-0 text-xs leading-none px-1.5 py-1 rounded-full bg-neutral-200 dark:bg-neutral-700 text-neutral-500 dark:text-neutral-400 font-medium"
@@ -309,8 +277,7 @@
 
     <WorkspaceFormDialog
       v-model:show="formDialogShow"
-      :mode="formDialogMode"
-      :workspace="formDialogWorkspace"
+      mode="create"
       :submit-handler="handleFormConfirm"
       @close="() => (formDialogShow = false)"
     />
@@ -363,8 +330,6 @@ export default {
     // button is a phone interaction on what may be a 951px canvas.
     const sheetMode = isPhoneRuntime() && !foldState.isFoldable;
     const formDialogShow = ref(false);
-    const formDialogMode = ref('create');
-    const formDialogWorkspace = ref(null);
     const archived = ref([]);
 
     const workspaces = computed(() => workspaceStore.workspaces);
@@ -413,14 +378,6 @@ export default {
       const plan = acct?.subscription?.plan || acct?.planLimits?.plan;
       return typeof plan === 'string' ? plan : '';
     }
-
-    const canManageWorkspace = (ws) =>
-      paidFeaturesEnabled &&
-      accountStore.planLimits?.flags?.dashboard === true &&
-      (ws.role === 'owner' || ws.role === 'admin');
-    const canCustomizeWorkspace = (ws) =>
-      ws.local ||
-      (paidFeaturesEnabled && (ws.role === 'owner' || ws.role === 'admin'));
 
     // Deleted local workspaces whose files are still kept: restoring is just a
     // move back, so the list is read on every open instead of being cached.
@@ -508,8 +465,6 @@ export default {
     function promptCreate() {
       // Stops a stale render from opening the dialog on a plan that cannot create workspaces.
       if (!canCreateWorkspace.value) return;
-      formDialogMode.value = 'create';
-      formDialogWorkspace.value = null;
       formDialogShow.value = true;
     }
 
@@ -518,45 +473,11 @@ export default {
     // propagate instead of swallowing them into a separate alert.
     async function handleFormConfirm({ name, emoji, color }) {
       if (!name.trim()) throw new Error('Workspace name is required.');
-      const wasCreate = formDialogMode.value === 'create';
-      let created = null;
-      if (wasCreate) {
-        created = await workspaceStore.create(name.trim(), {
-          copySettings: true,
-          emoji,
-          color,
-        });
-      } else {
-        const wsId = formDialogWorkspace.value?.id;
-        if (wsId) {
-          if (formDialogWorkspace.value.local) {
-            // Local workspaces live in the Rust registry, which has no
-            // emoji/color fields — keep those in the local decoration store.
-            await renameLocalWorkspace(wsId, name.trim());
-            saveLocalWorkspaceDecoration(wsId, { emoji, color });
-            const ws = workspaceStore.workspaces.find((w) => w.id === wsId);
-            if (ws) {
-              ws.name = name.trim();
-              ws.emoji = emoji;
-              ws.color = color;
-            }
-          } else {
-            const cloud = await import('@/composable/useCloudWorkspaces');
-            await cloud
-              .useCloudWorkspaces()
-              .updateWorkspaceDecoration(wsId, { emoji, color });
-            if (name !== formDialogWorkspace.value.name) {
-              await workspaceStore.rename(wsId, name);
-            } else {
-              const ws = workspaceStore.workspaces.find((w) => w.id === wsId);
-              if (ws) {
-                ws.emoji = emoji;
-                ws.color = color;
-              }
-            }
-          }
-        }
-      }
+      const created = await workspaceStore.create(name.trim(), {
+        copySettings: true,
+        emoji,
+        color,
+      });
       // A new workspace is switched to in place and lands on its notes list.
       // Forcing the settings page here stranded mobile users in Settings with
       // no way back to the workspace they had just created (F25).
@@ -566,27 +487,6 @@ export default {
           workspaceId: created.id,
         });
       }
-    }
-
-    function promptRename(ws) {
-      formDialogMode.value = 'edit';
-      formDialogWorkspace.value = ws;
-      formDialogShow.value = true;
-    }
-
-    // Team settings manages the workspace it was opened for: if that isn't the
-    // active one, switch first so the settings page shows the right team.
-    async function goToTeamSettings(ws) {
-      if (!paidFeaturesEnabled) return;
-      if (ws && ws.id !== activeId.value) {
-        await switchAccount({
-          accountId: activeAccountId.value,
-          workspaceId: ws.id,
-        });
-      } else {
-        popoverOpen.value = false;
-      }
-      router.push('/settings/workspace');
     }
 
     function promptJoin() {
@@ -647,8 +547,6 @@ export default {
       accountInitial,
       accountPlan,
       canCreateWorkspace,
-      canManageWorkspace,
-      canCustomizeWorkspace,
       archivedUntil,
       restoreArchived,
       switchWorkspace,
@@ -656,12 +554,8 @@ export default {
       addAccount,
       promptSignOut,
       promptCreate,
-      promptRename,
-      goToTeamSettings,
       promptJoin,
       formDialogShow,
-      formDialogMode,
-      formDialogWorkspace,
       handleFormConfirm,
     };
   },

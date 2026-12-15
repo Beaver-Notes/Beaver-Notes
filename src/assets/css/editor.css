@@ -38,6 +38,123 @@
   tab-size: 2;
   font-variant-ligatures: normal;
 }
+
+/* Code block rail: the plain node view in ext code-block/index.js builds a
+   <pre><span.codeblock-gutter><code>, so the gutter rules live here rather
+   than in a scoped component style. */
+.ProseMirror pre.codeblock-pre {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  /* No padding here: the rail and the code carry it, so the rail's background
+     reaches the block's top and bottom edges instead of stopping above line 1. */
+  padding: 0;
+  border-radius: 0.75rem;
+  /* prosemirror-view's own stylesheet makes every <pre> pre-wrap. A wrapped
+     line covers several rows while its number covers one, so every number below
+     it drifts; long lines scroll sideways instead and the rail stays pinned. */
+  white-space: pre;
+}
+
+.codeblock-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  /* Stretch to the full block height, otherwise wrapped or short blocks leave
+     the rail visibly short. */
+  align-self: stretch;
+  user-select: none;
+  -webkit-user-select: none;
+  font-size: 0.8rem;
+  line-height: inherit;
+  text-align: right;
+  /* Same vertical padding as the code, so line 1 sits on the first number.
+     The top clears the language/copy bar (top 8px + ~32px tall), not just
+     its first pixels: at 1.5rem line 1 sat under the select (E-4). */
+  padding: 2.75rem 0.75rem 0.75rem;
+  margin-right: 0.75rem;
+  border-right: 1px solid rgb(127 127 127 / 0.25);
+  @apply bg-neutral-100 dark:bg-neutral-800 text-neutral-400 dark:text-neutral-500;
+}
+
+/* One number per line: without this the spans run together on one row. */
+.codeblock-gutter > span {
+  display: block;
+}
+
+/* Out-ranks `.tiptap pre code` below, which zeroes the padding. */
+.ProseMirror pre.codeblock-pre > code {
+  min-width: 0;
+  /* Top padding keeps line 1 clear of the floating language/copy bar; it
+     matches the gutter's so the first line stays aligned with number 1. */
+  padding: 2.75rem 1rem 0.75rem 0;
+}
+
+/* Tokens rendered by the highlight plugin as decorations, one class per
+   @speed-highlight/core token type. */
+.shj-syn-cmnt {
+  color: #6a737d;
+  font-style: italic;
+}
+.shj-syn-err,
+.shj-syn-kwd {
+  color: #d73a49;
+}
+.shj-syn-num,
+.shj-syn-class {
+  color: #b76b01;
+}
+.shj-syn-insert,
+.shj-syn-str {
+  color: #22863a;
+}
+.shj-syn-bool {
+  color: #005cc5;
+}
+.shj-syn-type,
+.shj-syn-oper {
+  color: #005cc5;
+}
+.shj-syn-section,
+.shj-syn-func {
+  color: #6f42c1;
+}
+.shj-syn-deleted,
+.shj-syn-var {
+  color: #b31d28;
+}
+
+.dark {
+  .shj-syn-cmnt {
+    color: #76839a;
+  }
+  .shj-syn-deleted,
+  .shj-syn-err,
+  .shj-syn-var {
+    color: #e06c75;
+  }
+  .shj-syn-section,
+  .shj-syn-oper,
+  .shj-syn-kwd {
+    color: #c678dd;
+  }
+  .shj-syn-class {
+    color: #e5c07b;
+  }
+  .shj-syn-insert {
+    color: #98c379;
+  }
+  .shj-syn-type {
+    color: #56b6c2;
+  }
+  .shj-syn-num,
+  .shj-syn-bool {
+    color: #d19a66;
+  }
+  .shj-syn-str,
+  .shj-syn-func {
+    color: #61afef;
+  }
+}
 .ProseMirror {
   font-size: 1.065rem;
   line-height: 1.5;

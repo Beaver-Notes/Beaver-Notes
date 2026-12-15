@@ -198,6 +198,8 @@ vi.mock('@/lib/yjs/meta-doc.js', () => ({
 // test (a listening server does not imply a cloud-capable account).
 const NO_BACKEND_REASON = `skipping: no sync backend at ${API}`;
 const NO_CLOUD_PLAN_REASON = 'skipping: account has no cloud plan';
+const NO_KEM_KEY_REASON =
+  'skipping: set VITE_TEST_KEM_PUBLIC_KEY (the API rejects a registration without it)';
 
 function isNoCloudPlanError(err) {
   if (!err) return false;
@@ -208,18 +210,27 @@ function isNoCloudPlanError(err) {
   );
 }
 
+// Opt-in: a unit run must never depend on a listening server, and this file
+// registers a real account. `VITE_TEST_BACKEND_LIVE=1` plus a reachable backend
+// (and the ML-KEM public key the API now requires, `VITE_TEST_KEM_PUBLIC_KEY`)
+// is what turns it on.
+const LIVE = process.env.VITE_TEST_BACKEND_LIVE === '1';
+const KEM_PUBLIC_KEY = process.env.VITE_TEST_KEM_PUBLIC_KEY || '';
+
 let reachable = false;
-try {
-  const r = await fetch(`${API}/health`);
-  reachable = r.ok;
-} catch {
-  reachable = false;
+if (LIVE) {
+  try {
+    const r = await fetch(`${API}/health`);
+    reachable = r.ok;
+  } catch {
+    reachable = false;
+  }
 }
 
-describe('cross-device decrypt through the real sync path (live backend)', () => {
+describe.runIf(LIVE)('cross-device decrypt through the real sync path (live backend)', () => {
   const report = {
     fetchKeyParams: null,
-    skipReason: reachable ? null : NO_BACKEND_REASON,
+    skipReason: !reachable ? NO_BACKEND_REASON : KEM_PUBLIC_KEY ? null : NO_KEM_KEY_REASON,
   };
 
   beforeAll(async () => {
@@ -227,7 +238,10 @@ describe('cross-device decrypt through the real sync path (live backend)', () =>
 
     const auth = await import('@/lib/api/auth.js');
     const email = `cross-${Date.now()}-${Math.floor(Math.random() * 1e6)}@test.local`;
-    const reg = await auth.passwordRegister(email, 'password123456', { baseUrl: API });
+    const reg = await auth.passwordRegister(email, 'password123456', {
+      baseUrl: API,
+      kemPublicKey: KEM_PUBLIC_KEY,
+    });
     const login = await auth.passwordLogin(email, 'password123456', { baseUrl: API });
     ctx.token = login.token;
     ctx.userId = login.user?.id || reg.user?.id;

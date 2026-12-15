@@ -29,8 +29,13 @@ import { getSnapshot } from '@/lib/native/yjs.js';
 import { createCommit } from '@/lib/api/history.js';
 import { logger } from '@/utils/logger';
 import { recordPushedCommits, _resetCommitCache } from '../record-commits.js';
+import { markNoteEdited } from '../history-edits.js';
 
 const snapshot = { content: '<p>hi</p>', title: 'hi' };
+// A version is recorded only for a note the user edited: the sync engine also
+// pushes chunk re-seeds, manifest bumps and echoes, and committing those filled
+// history with entries nobody made.
+const edited = (...ids) => ids.forEach((id) => markNoteEdited(id));
 
 describe('recordPushedCommits', () => {
   beforeEach(() => {
@@ -47,6 +52,7 @@ describe('recordPushedCommits', () => {
     // its history. Without this path background notes never get a commit.
     captureNoteSnapshot.mockResolvedValue(null);
     getSnapshot.mockResolvedValue('stored-bytes');
+    edited('bg');
 
     await recordPushedCommits(['bg']);
 
@@ -55,6 +61,7 @@ describe('recordPushedCommits', () => {
   });
 
   it('creates exactly one commit per pushed note', async () => {
+    edited('a', 'b');
     await recordPushedCommits(['a', 'b']);
 
     expect(createCommit).toHaveBeenCalledTimes(2);
@@ -64,6 +71,7 @@ describe('recordPushedCommits', () => {
 
   it('skips notes whose snapshot is unavailable', async () => {
     captureNoteSnapshot.mockResolvedValue(null);
+    edited('a');
 
     await recordPushedCommits(['a']);
 
@@ -76,6 +84,7 @@ describe('recordPushedCommits', () => {
       () => new Promise((resolve) => { release = resolve; }),
     );
 
+    edited('a');
     const first = recordPushedCommits(['a']);
     await vi.waitFor(() => expect(createCommit).toHaveBeenCalledTimes(1));
     const second = recordPushedCommits(['a']);
@@ -88,6 +97,7 @@ describe('recordPushedCommits', () => {
 
   it('caps work at 30 notes per event', async () => {
     const ids = Array.from({ length: 31 }, (_, i) => `n${i}`);
+    edited(...ids);
 
     await recordPushedCommits(ids);
 
@@ -104,13 +114,39 @@ describe('recordPushedCommits', () => {
       active -= 1;
     });
 
-    await recordPushedCommits(Array.from({ length: 8 }, (_, i) => `n${i}`));
+    const ids = Array.from({ length: 8 }, (_, i) => `n${i}`);
+    edited(...ids);
+    await recordPushedCommits(ids);
 
     expect(peak).toBe(4);
   });
 
+  it('records nothing for a push the user did not edit (echo, merge, chunk re-seed)', async () => {
+    await recordPushedCommits(['untouched']);
+
+    expect(createCommit).not.toHaveBeenCalled();
+  });
+
+  it('commits a chunked note once, under its own id, not once per chunk slot', async () => {
+    edited('big');
+    await recordPushedCommits(['big_c0', 'big_c1', 'big_manifest', 'big']);
+
+    expect(createCommit).toHaveBeenCalledTimes(1);
+    expect(createCommit).toHaveBeenCalledWith('big', snapshot);
+  });
+
+  it('clears the edit mark once the version is recorded', async () => {
+    edited('a');
+    await recordPushedCommits(['a']);
+    await recordPushedCommits(['a']);
+
+    // The second push has nothing new to version.
+    expect(createCommit).toHaveBeenCalledTimes(1);
+  });
+
   it('logs commit failures and does not reject', async () => {
     createCommit.mockRejectedValue(new Error('boom'));
+    edited('a');
 
     await expect(recordPushedCommits(['a'])).resolves.toBeUndefined();
 

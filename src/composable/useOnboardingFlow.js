@@ -13,6 +13,7 @@ import { setSetting } from '@/lib/settings';
 import { useAccountStore } from '@/store/account';
 import { useDialog } from '@/lib/dialog';
 import { localNoteCount } from '@/utils/notes/local-note-count.js';
+import { PAID_FEATURES_ENABLED } from '@/utils/paid-features';
 import {
   applyOnboardingSyncPreferences,
   getOnboardingMigrationStatus,
@@ -68,7 +69,7 @@ import {
 import {
   detectRemoteVaultJoin,
   completeRemoteVaultJoin,
-  adoptWorkspaceKeysFromVault,
+  adoptActiveWorkspaceKeysFromVault,
 } from '@/utils/onboarding/remote-vault-join.js';
 import { useWorkspaceStore } from '@/store/workspace.ts';
 import { useCloudWorkspaces } from '@/composable/useCloudWorkspaces';
@@ -76,7 +77,11 @@ import { getApiClient } from '@/lib/api/client';
 import { loadSessionToken } from '@/lib/account-storage';
 import { writeStoresFromWorkspace } from '@/lib/yjs/meta-store.js';
 
-const WIZARD_STEPS = ['account', 'password', 'import'];
+// A release build has no account step: welcome → vault key → import. Dev and
+// duo builds keep it (see paid-features.js).
+const WIZARD_STEPS = PAID_FEATURES_ENABLED
+  ? ['account', 'password', 'import']
+  : ['password', 'import'];
 
 export function useOnboardingFlow({ router, clipboard, runImportSource }) {
   const { translations } = useTranslations();
@@ -144,13 +149,18 @@ export function useOnboardingFlow({ router, clipboard, runImportSource }) {
 
         const workspaceStore = useWorkspaceStore();
         if (!workspaceStore.activeId) {
-          try {
-            await workspaceStore.retrieve();
-          } catch (e) {
-            logger.warn(
-              '[onboarding] workspace retrieve during vault detect failed:',
-              e,
-            );
+          // The vault is still locked here, and `retrieve()` loads the meta
+          // snapshot, which retried five times and held this step for minutes.
+          // The main screen fetches workspaces after the unlock.
+          if (isKeyLoaded()) {
+            try {
+              await workspaceStore.retrieve();
+            } catch (e) {
+              logger.warn(
+                '[onboarding] workspace retrieve during vault detect failed:',
+                e,
+              );
+            }
           }
         }
         detected = await detectRemoteVaultJoin({
@@ -259,10 +269,10 @@ export function useOnboardingFlow({ router, clipboard, runImportSource }) {
 
         try {
           const cloud = useCloudWorkspaces();
-          const joined = cloud.workspaces.value.find(
-            (w) => w.id === workspaceId,
-          );
-          await adoptWorkspaceKeysFromVault(joined);
+          await adoptActiveWorkspaceKeysFromVault({
+            cloud,
+            activeId: workspaceId,
+          });
         } catch (recoverErr) {
           logger.warn(
             '[onboarding][vault-adopt] workspace key recovery skipped:',
@@ -277,6 +287,24 @@ export function useOnboardingFlow({ router, clipboard, runImportSource }) {
         encryptionPasswordError.value =
           result.error || 'Failed to join this vault.';
         return;
+      }
+      // An account-scope vault carries no workspace-scope proof, so each
+      // workspace key travels only in its vault-wrapped envelope. Seed it and
+      // register it with the sync engine now; without this a fresh device's
+      // bootstrap downloads the meta/note snapshots but waits on their key
+      // forever, because no workspace page has opened yet to register it.
+      try {
+        const cloud = useCloudWorkspaces();
+        await cloud.fetchWorkspaces();
+        await adoptActiveWorkspaceKeysFromVault({
+          cloud,
+          activeId: useWorkspaceStore().activeId,
+        });
+      } catch (recoverErr) {
+        logger.warn(
+          '[onboarding][vault-adopt] workspace key adoption skipped:',
+          recoverErr?.message || recoverErr,
+        );
       }
       goToNextStep();
     } catch (e) {
@@ -386,13 +414,11 @@ export function useOnboardingFlow({ router, clipboard, runImportSource }) {
     () => accountStore.isAuthenticated || !!fresh.syncPath,
   );
 
-  const activeFlow = computed(() => [
-    'welcome',
-    'account',
-    'password',
-    'import',
-    'finish',
-  ]);
+  const activeFlow = computed(() =>
+    PAID_FEATURES_ENABLED
+      ? ['welcome', 'account', 'password', 'import', 'finish']
+      : ['welcome', 'password', 'import', 'finish'],
+  );
 
   const isCardStep = computed(() => WIZARD_STEPS.includes(step.value));
 
@@ -524,8 +550,19 @@ export function useOnboardingFlow({ router, clipboard, runImportSource }) {
     }
   }
 
+  // "Skip for now" on the folder-sync screen means "no folder", not "skip the
+  // Connect step": the transport, and the vault-join detection that follows it,
+  // still have to be committed. Advancing straight to the next step left a
+  // signed-in user on folder transport with no account key params published,
+  // so the account's next device minted a second vault instead of joining this
+  // one (and no workspace ever got its vault-wrapped key from this device).
+  async function skipFolderSync() {
+    fresh.syncPath = '';
+    await completeAccountStep();
+  }
+
   const handlePrimaryContinue = () => {
-    goToStep('account');
+    goToNextStep();
   };
 
   const resetImport = () => {
@@ -1108,6 +1145,7 @@ export function useOnboardingFlow({ router, clipboard, runImportSource }) {
     goToNextStep,
     accountStepHasSyncChoice,
     completeAccountStep,
+    skipFolderSync,
     syncLocationCopy,
     handlePrimaryContinue,
     skipImport,

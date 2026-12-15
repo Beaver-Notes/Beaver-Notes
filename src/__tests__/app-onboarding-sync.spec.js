@@ -7,11 +7,11 @@ function appSource() {
 }
 
 describe('App onboarding flag', () => {
-  it('re-reads the native onboarding setting once the shell is ready', () => {
+  it('re-reads the onboarding state, vault-aware, once the shell is ready', () => {
     const source = appSource();
-    expect(source).toContain('getSetting,');
+    expect(source).toContain('hasCompletedOnboarding');
     expect(source).toMatch(/watch\(\s*shell\.retrieved/);
-    expect(source).toContain("await getSetting('onboardingCompleted')");
+    expect(source).toContain('await hasCompletedOnboarding()');
   });
 
   it('uses the async setting read on route changes', () => {

@@ -12,15 +12,13 @@ use crate::shared::*;
 /// payload shrinks proportionally). The JS side detects the gzip magic and
 /// decompresses natively (DecompressionStream), falling back to raw bytes for
 /// older builds.
-fn gzip_snapshot(data: &[u8]) -> Result<Vec<u8>, AppError> {
+pub(crate) fn gzip_snapshot(data: &[u8]) -> Result<Vec<u8>, AppError> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     use std::io::Write as _;
     encoder
         .write_all(data)
         .map_err(|e| AppError::Other(e.to_string()))?;
-    encoder
-        .finish()
-        .map_err(|e| AppError::Other(e.to_string()))
+    encoder.finish().map_err(|e| AppError::Other(e.to_string()))
 }
 
 /// No key (plaintext) only when encryption not configured. When locked, fail closed with EncryptionLocked:

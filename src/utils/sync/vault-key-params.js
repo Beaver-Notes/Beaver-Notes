@@ -1,6 +1,6 @@
 import { getSyncPath } from './path.js';
 import { path, backend } from '@/lib/tauri-bridge';
-import { ensureDir, writeFile } from '@/lib/native/fs';
+import { ensureDir, pathExists, writeFile } from '@/lib/native/fs';
 import { getAppDirectory } from '@/lib/native/app';
 import { getSettingSync } from '@/lib/settings';
 import { useAccountStore } from '@/store/account';
@@ -70,13 +70,19 @@ export function cloudKeyParamsReachable({ force = false } = {}) {
   );
 }
 
-export async function fetchCloudKeyParams({ force = false, timeoutMs } = {}) {
+export async function fetchCloudKeyParams({
+  force = false,
+  timeoutMs,
+  write = false,
+} = {}) {
   fetchedCloudKeyParams = null;
   cloudKeyParamsMissing = false;
   if (!cloudKeyParamsReachable({ force })) return null;
   const workspaceStore = useWorkspaceStore();
+  // The account-scope row needs no workspace, and onboarding reads it before
+  // any workspace is active. Only the legacy per-workspace fallback needs one:
+  // an early return here hid an existing vault and minted a second (C-34).
   const workspaceId = workspaceStore.activeId;
-  if (!workspaceId) return null;
 
   // Ensure session token is available before making authenticated requests
   const { loadSessionToken } = await import('@/lib/account-storage');
@@ -121,10 +127,20 @@ export async function fetchCloudKeyParams({ force = false, timeoutMs } = {}) {
 
   const p = await localKeyParamsPath();
   if (!p) return null;
-  await ensureDir(p.slice(0, p.lastIndexOf('/'))).catch(() => {});
   const decoded = decodeKeyParams(raw);
   if (!decoded || !isValidKeyParamsShape(decoded)) return null;
-  await writeFile(p, decoded);
+  // Never replace this device's key params with the account's copy by
+  // default: the account copy can be older than this device's key (a change
+  // whose publish failed), and overwriting would strand the device on the old
+  // key. A joining device has no local copy and writes it; an explicit
+  // `write` opts in.
+  // An error here is not an absence: when the check itself fails, keep the
+  // local file rather than overwrite one that may exist.
+  const exists = await pathExists(p).catch(() => true);
+  if (write || !exists) {
+    await ensureDir(p.slice(0, p.lastIndexOf('/'))).catch(() => {});
+    await writeFile(p, decoded);
+  }
   fetchedCloudKeyParams = { proofBlob: raw, paramsBlob: decoded };
   return true;
 }
@@ -145,15 +161,31 @@ export function cloudKeyParamsAbsent() {
  * path published, so a brand-new workspace with no notes never propagated its
  * password. Call only after {@link cloudKeyParamsAbsent} confirmed a 404.
  */
-export async function publishCloudKeyParams() {
-  if (!cloudKeyParamsReachable()) return false;
+export async function publishCloudKeyParams({ force = false } = {}) {
+  // `force` skips the transport half of the gate only: the account copy is what
+  // lets this account's next device join the vault at all, and it is published
+  // under the caller's own row, so a paid account on folder transport still
+  // has to publish it (the server keeps an existing copy, 409).
+  if (!cloudKeyParamsReachable({ force })) {
+    // Silent no-ops here hid C-44 for a whole session: the account copy is the
+    // one a fresh device joins from, so never skip it without a trace.
+    console.warn(
+      '[vault-key-params] account key params not published: cloud sync is not reachable (auth, plan or transport)'
+    );
+    return false;
+  }
 
   const [{ localKeyParamsJson }, { getApiClient }] = await Promise.all([
     import('@/lib/native/security.js'),
     import('@/lib/api/client'),
   ]);
   const json = await localKeyParamsJson().catch(() => null);
-  if (!json) return false;
+  if (!json) {
+    console.warn(
+      '[vault-key-params] account key params not published: no local key params to send'
+    );
+    return false;
+  }
 
   // Account scope: the row is the caller's own and the blob is opaque, so no
   // workspace challenge/proof is needed (the server refuses to rewrite an

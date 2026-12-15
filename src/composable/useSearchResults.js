@@ -1,5 +1,6 @@
 import { ref, watch } from 'vue';
 import { useNoteStore } from '@/store/note';
+import { notesListRevision } from '@/store/note/index';
 import { runNoteQuery } from '@/utils/note/note-query.js';
 
 /**
@@ -44,6 +45,18 @@ export function useSearchResults(queryRef, optionsRef) {
       schedule();
     },
     { immediate: true },
+  );
+
+  // A note's own flags are not part of `data`'s key set, and `patchLocal`
+  // replaces the note object: the results held the old reference, so archiving a
+  // note left it on the list until the next query. The store bumps a revision
+  // for exactly the fields the lists are built from.
+  watch(
+    () => {
+      void noteStore.data;
+      return notesListRevision();
+    },
+    () => schedule(),
   );
 
   return { results };

@@ -269,11 +269,15 @@ export async function passwordLogin(email, password, { baseUrl, signal } = {}) {
 export async function passwordRegister(
   email,
   password,
-  { baseUrl, signal, kemPublicKey, username } = {}
+  { baseUrl, signal, kemPublicKey, username, workspaceId } = {}
 ) {
   const client = getClient(baseUrl);
   const payload = { email, password, kemPublicKey };
   if (typeof username === 'string' && username.trim()) payload.username = username.trim().slice(0, 50);
+  // A client may hand the account the workspace it already holds instead of
+  // letting the server mint one to be copied into; the id is the local
+  // workspace's own, renamed to this value on the device once the account exists.
+  if (typeof workspaceId === 'string' && workspaceId) payload.workspaceId = workspaceId;
   return client.post(
     '/auth/register',
     payload,

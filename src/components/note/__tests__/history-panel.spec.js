@@ -1,6 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
+import { setActivePinia, createPinia } from 'pinia';
 import HistoryPanel from '@/components/note/HistoryPanel.vue';
+import { useToastStore } from '@/store/ui-toast';
+
+// The panel reports a version it cannot open through the toast store.
+beforeAll(() => {
+  setActivePinia(createPinia());
+});
 
 vi.mock('@/composable/useNoteHistory', async () => {
   const { ref } = await import('vue');
@@ -23,12 +30,16 @@ vi.mock('@/composable/useNoteHistory', async () => {
   const api = {
     commits: ref(commits),
     loading: ref(false),
+    loadingMore: ref(false),
+    hasMore: ref(false),
+    historyLimited: ref(false),
     error: ref(null),
     selectedCommit: ref(null),
     selectedCommitIndex: ref(-1),
     timeFilter: ref('all'),
     filteredCommits: ref(commits),
     loadCommits: vi.fn(),
+    loadMoreCommits: vi.fn(async () => {}),
     loadSnapshot: vi.fn(async () => {
       api.selectedCommit.value = { content: '<p>preview body</p>' };
     }),
@@ -157,6 +168,26 @@ describe('history preview gating', () => {
     wrapper.unmount();
   });
 
+  it('reports a version it cannot open instead of doing nothing', async () => {
+    const wrapper = mountPanel();
+    const toast = useToastStore();
+    historyMock.loadSnapshot.mockImplementationOnce(async () => {
+      historyMock.selectedCommit.value = null;
+    });
+
+    historyMock.selectCommit(1);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(160);
+    await flushPromises();
+
+    expect(wrapper.emitted('preview')).toBeUndefined();
+    expect(toast.toasts.map((t) => t.title)).toContain(
+      'This version could not be opened',
+    );
+
+    wrapper.unmount();
+  });
+
   it('Back to current emits null', async () => {
     const wrapper = mountPanel();
 
@@ -172,6 +203,26 @@ describe('history preview gating', () => {
     const emitted = wrapper.emitted('preview');
     expect(emitted[emitted.length - 1]).toEqual([null]);
 
+    wrapper.unmount();
+  });
+
+  it('offers older versions only when the server has more, and pages on click', async () => {
+    historyMock.hasMore.value = false;
+    const wrapper = mountPanel();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="history-load-more"]').exists()).toBe(false);
+
+    historyMock.hasMore.value = true;
+    await flushPromises();
+    const button = wrapper.find('[data-testid="history-load-more"]');
+    expect(button.exists()).toBe(true);
+    expect(button.text()).toContain('Show older versions');
+
+    await button.trigger('click');
+    expect(historyMock.loadMoreCommits).toHaveBeenCalledWith('n1');
+
+    historyMock.hasMore.value = false;
+    historyMock.loadMoreCommits.mockClear();
     wrapper.unmount();
   });
 

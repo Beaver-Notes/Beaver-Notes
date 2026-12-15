@@ -94,8 +94,24 @@ describe('changePassphrase', () => {
       'new-pass',
       'encryption'
     );
-    await vi.waitFor(() => expect(publishCloudKeyParams).toHaveBeenCalled());
+    await vi.waitFor(() =>
+      expect(publishCloudKeyParams).toHaveBeenCalledWith({ force: true })
+    );
     expect(res.ok).toBe(true);
+    expect(res.cloudKeyPublished).toBe(true);
+  });
+
+  it('still succeeds when the account copy could not be published', async () => {
+    changeEncryptionPassphrase.mockResolvedValue({
+      ok: true,
+      state: { enabled: true, unlocked: true },
+    });
+    publishCloudKeyParams.mockResolvedValueOnce(false);
+
+    const res = await changePassphrase('old-pass', 'new-pass');
+
+    expect(res.ok).toBe(true);
+    expect(res.cloudKeyPublished).toBe(false);
   });
 
   it('surfaces backend errors without persisting the new passphrase', async () => {

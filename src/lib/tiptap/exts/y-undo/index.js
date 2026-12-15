@@ -57,6 +57,17 @@ const YUndo = Extension.create({
 
     return [];
   },
+
+  // The manager is this extension's, and y-tiptap no longer retires a manager it did not create
+  // (`patches/@tiptap+y-tiptap+3.3.0.patch`): ProseMirror rebuilds every plugin view whenever the
+  // plugin set is reconfigured, and the manager has to outlive that, or it removes itself from
+  // `trackedOrigins` and its own undo transaction stops being tracked — the redo stack then never
+  // fills again. So the teardown that used to happen there happens once, here.
+  onDestroy() {
+    const manager = this.storage.undoManager;
+    this.storage.undoManager = null;
+    manager?.destroy?.();
+  },
 });
 
 export default YUndo;

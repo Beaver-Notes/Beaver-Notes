@@ -15,6 +15,7 @@ import { useStorage } from '@/lib/storage';
 import {
   getSetting,
   getSettingSync,
+  hasCompletedOnboarding,
   hydrateSettingsStore,
   setSetting,
 } from '@/lib/settings';
@@ -24,7 +25,9 @@ import { useTranslations } from '@/composable/useTranslations';
 import Mousetrap from '@/lib/mousetrap';
 import emitter from 'tiny-emitter/instance';
 import { useAppStore } from '@/store/app';
+import { useI18nStore } from '@/store/i18n';
 import { useAccountStore } from '@/store/account';
+import { repairAccountKeyParams } from '@/lib/sync/repair-account-key-params.js';
 import { useStore } from '@/store';
 
 import { importBEA } from '@/utils/share/BEA';
@@ -32,9 +35,13 @@ import { useDialog } from '@/lib/dialog';
 import { errorMessage } from '@/lib/tauri/errors';
 import { logger } from '@/utils/logger';
 import { backend, onFileOpened } from '@/lib/tauri-bridge';
+import { writeFile } from '@/lib/native/fs';
 import {
   appReady,
+  getAppDirectory,
+  getMigrationStatus,
   initNotificationClicks,
+  readLegacyData,
   setMenuVisibility,
   setZoomLevel,
 } from '@/lib/native/app';
@@ -61,6 +68,10 @@ import {
   writeStoresFromWorkspace,
   backfillNotePreviews,
   repairStrandedNotes,
+  repairLegacyTimestamps,
+  repairImportedTimestamps,
+  repairUndatedTimestamps,
+  hasImplausibleNoteTimestamps,
 } from '@/lib/yjs/workspace-doc';
 import { initAppSync } from '@/utils/sync/app-sync.js';
 import { kickRustSync, kickRustDirty } from '@/utils/sync/rust-shim.js';
@@ -73,6 +84,10 @@ import { useSidebar } from '@/composable/useSidebar';
 export { buildMenuContext };
 
 const ONBOARDING_ROUTE_NAME = 'Onboarding';
+// The landing route the startup restore may take over. A late init (auth
+// workspace handover, profile fetch) used to push the last note over whatever
+// page the user had already opened — `#/settings/account` included (C-42).
+const HOME_ROUTE_NAME = 'Home';
 const SETTINGS_ROUTE_PREFIX = '/settings';
 
 function logStartupTiming() {
@@ -109,6 +124,18 @@ function logStartupTiming() {
   }
 }
 
+// Accent classes the document may carry; `dark` is the dark-mode class and
+// `light`/`dark` were once accent names, so they are never applied here.
+const ACCENT_COLOR_CLASSES = [
+  'red',
+  'amber',
+  'green',
+  'blue',
+  'purple',
+  'pink',
+  'neutral',
+];
+
 function applyDocumentSettings() {
   document.documentElement.style.setProperty(
     '--selected-font',
@@ -122,18 +149,36 @@ function applyDocumentSettings() {
     '--selected-dark-text',
     getSettingSync('selectedDarkText'),
   );
-  document.documentElement.classList.add(getSettingSync('colorScheme'));
+  for (const cls of ACCENT_COLOR_CLASSES) {
+    document.documentElement.classList.remove(cls);
+  }
+  const accent = getSettingSync('colorScheme');
+  document.documentElement.classList.add(
+    ACCENT_COLOR_CLASSES.includes(accent) ? accent : 'amber',
+  );
 }
 
-// Boot-time sync reads happen before the settings namespace resolves, so they
-// only see defaults. Hydration is authoritative: re-apply it to state that
-// already captured the early values.
+// Everything the shell reads synchronously happens before the settings
+// namespace resolves, so those reads can only see the defaults (or a
+// pre-namespace leftover) and the user's choice looks lost on every restart.
+// Hydration is authoritative, so re-apply it to the state that already
+// captured the early values.
 function applyHydratedSettings(appStore, theme, hydrated) {
   for (const key of Object.keys(appStore.setting)) {
     if (key in hydrated) appStore.setting[key] = hydrated[key];
   }
   applyDocumentSettings();
   theme.loadTheme();
+  // The language has the same boot-read problem as the theme and the zoom: the
+  // i18n store is created before the settings namespace resolves, so it starts
+  // from the mirror's default. Apply the hydrated value (never write it).
+  if (hydrated.selectedLanguage) {
+    void useI18nStore()
+      .applyLanguage(hydrated.selectedLanguage)
+      .catch((err) =>
+        logger.warn('[i18n] re-apply failed:', err?.message || err),
+      );
+  }
 }
 
 // App.vue mounts one shell; it owns the live workspace init (the encryption
@@ -491,6 +536,8 @@ export function useAppShell(onboardingCompleted = true) {
     primaryText: '',
     secondaryText: '',
     version: '',
+    // 0–100 while the update downloads; null once it is ready to install.
+    progress: null,
   });
   const appEncryptionMigrationBanner = reactive({
     show: false,
@@ -509,6 +556,44 @@ export function useAppShell(onboardingCompleted = true) {
     primaryText: translations.value.app?.openSettings || 'Open Settings',
     secondaryText: translations.value.app?.dismiss || 'Dismiss',
   }));
+
+  // A key change whose account-scope publish failed leaves the account copy
+  // on the old key: this device opens, but any device that joins from the
+  // account gets the old key. Never republish silently — the device that made
+  // the change is the only safe source, and the user confirms.
+  const accountKeyCopyBanner = reactive({ show: false });
+  const accountKeyCopyBannerCopy = computed(() => ({
+    content:
+      translations.value.app?.vaultKeyCopyStale ||
+      "This account's vault-key copy is out of date. Your other devices may still get the old key.",
+    primaryText:
+      translations.value.app?.publishKeyCopy || 'Publish from this device',
+    secondaryText: translations.value.app?.dismiss || 'Dismiss',
+  }));
+  const dismissAccountKeyCopyBanner = () => {
+    accountKeyCopyBanner.show = false;
+  };
+  const onVaultKeyCopyStale = () => {
+    accountKeyCopyBanner.show = true;
+  };
+  emitter.on('vault-key-copy-stale', onVaultKeyCopyStale);
+  const publishAccountKeyCopy = async () => {
+    const [{ useDialog }, { publishCloudKeyParams }, { promptPublishAccountKeyCopy }] =
+      await Promise.all([
+        import('@/lib/dialog'),
+        import('@/utils/sync/vault-key-params.js'),
+        import('@/lib/sync/account-key-copy-prompt.js'),
+      ]);
+    promptPublishAccountKeyCopy({
+      copy: accountKeyCopyBannerCopy.value,
+      translations: translations.value,
+      dialog: useDialog(),
+      publish: () => publishCloudKeyParams({ force: true }),
+      onSettled: () => {
+        accountKeyCopyBanner.show = false;
+      },
+    });
+  };
 
   const handleUpdateInstall = (installUpdate) => {
     installUpdate();
@@ -576,12 +661,19 @@ export function useAppShell(onboardingCompleted = true) {
     // are legacy, never written post-migration); KV is only a fallback for
     // not-yet-migrated users.
     try {
+      // `yjs:getSnapshot` answers base64(gzip(yjs bytes)) — a string, with no
+      // `.data`. Reading `snap.data.length` off it was always undefined, so a
+      // vault holding Yjs data but no legacy KV read as "no data" and a user
+      // whose `onboardingCompleted` was lost would be sent to onboarding over
+      // an existing vault (C-49). Go through the inflating helper and test the
+      // decoded byte length.
+      const { getSnapshot } = await import('@/lib/native/yjs.js');
       const snap = await withTimeout(
-        backend.invoke('yjs:getSnapshot', { noteId: 'meta' }),
+        getSnapshot('meta'),
         2000,
         'yjs:getSnapshot',
       );
-      if (snap?.data?.length) return true;
+      if (snap?.length) return true;
     } catch (e) {
       if (isLocked(e)) return true;
     }
@@ -607,16 +699,14 @@ export function useAppShell(onboardingCompleted = true) {
     performance.mark('init:start');
     uiState.workspaceReady = false;
 
-    // Paint before any credential read. On Linux the first keyring access
-    // goes over D-Bus and a blocked bus never answers, leaving #471 blank.
     retrieved.value = true;
 
     // Credentials became per-account slots; a pre-existing single-account install
     // is adopted into the account index before anything reads a credential, and
-    // the store then hydrates from that index.
+    // the store then hydrates from that index. Bounded, so a stalled keystore
+    // cannot hold the workspace init open.
     try {
       const { migrateSingleAccountToIndex } = await import('@/lib/accounts-migrate');
-      // Bounded, so a stalled keystore cannot hold workspace init open.
       await Promise.race([
         (async () => {
           await migrateSingleAccountToIndex();
@@ -638,9 +728,12 @@ export function useAppShell(onboardingCompleted = true) {
     );
     performance.mark('init:settings');
 
+    // A corrupt settings store or a lost marker must not open the wizard over
+    // an existing vault (C-65, C-49): `hasCompletedOnboarding` also accepts a
+    // configured vault as proof that setup already ran.
     const [hasData, onboardingCompleted] = await Promise.all([
       hasExistingWorkspaceData(),
-      getSetting('onboardingCompleted'),
+      hasCompletedOnboarding(),
     ]);
 
     if (!hasData && !onboardingCompleted) {
@@ -686,8 +779,102 @@ export function useAppShell(onboardingCompleted = true) {
     window.removeEventListener('focus', refreshPlanQuietly);
   };
 
+  // A settings store the backend cannot open rejects every read (AP-10/C-65), and
+  // the one-time flags these blocks gate on live in it. A failure here must never
+  // throw: everything below — the workspace projection that fills the note list —
+  // would be skipped, and the user would see an empty library over intact data
+  // (measured: 23 notes → 0). `undefined` also means "do not run the one-time
+  // repair", since a run that cannot record its flag would repeat on every launch.
+  // One file path inside this app's own data directory, for a one-time marker.
+  const appMarkerPath = async (name) => {
+    try {
+      const dir = await getAppDirectory();
+      return dir ? `${dir}/${name}` : null;
+    } catch (err) {
+      console.warn('[app] app directory unavailable:', err?.message || err);
+      return null;
+    }
+  };
+
+  // The legacy (version 4) store still carries the real dates for the notes the
+  // import wrote wrong. Read-only: this never writes to the legacy directory.
+  const readImportedNoteDates = async () => {
+    try {
+      const status = await getMigrationStatus().catch(() => null);
+      const dir = status?.legacyDir;
+      if (!dir) return null;
+      const raw = await readLegacyData(dir).catch(() => null);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      const notes = parsed?.notes;
+      if (!notes || typeof notes !== 'object') return null;
+      const dates = {};
+      for (const [id, note] of Object.entries(notes)) {
+        if (!note || typeof note !== 'object') continue;
+        dates[id] = {
+          createdAt: note.createdAt,
+          updatedAt: note.updatedAt,
+        };
+      }
+      return Object.keys(dates).length > 0 ? dates : null;
+    } catch (err) {
+      console.warn('[app] legacy note dates unavailable:', err?.message || err);
+      return null;
+    }
+  };
+
+  // A one-time repair's marker goes through the typed settings path: a read
+  // falls back to the mirror when the store refuses, and the write is validated.
+  // Written raw, a marker a corrupt store had lost read back as "not done" and
+  // the repair repeated on every launch (C-83).
+  const readOneTimeFlag = async (key) => {
+    try {
+      return (await getSetting(key)) === true;
+    } catch (err) {
+      console.warn('[app] one-time flag unreadable:', err?.message || err);
+      return false;
+    }
+  };
+
+  const writeOneTimeFlag = async (key) => {
+    try {
+      await setSetting(key, true);
+    } catch (err) {
+      console.warn('[app] one-time flag write failed:', err?.message || err);
+    }
+  };
+
+  const readSettingOrUndefined = async (key, def) => {
+    try {
+      return await settingsStorage.get(key, def);
+    } catch (err) {
+      logger.warn('[app] settings unavailable:', err?.message || err);
+      return undefined;
+    }
+  };
+
+  // A workspace copied into an account by an older build (or by a move the user
+  // confirmed) is still on this device next to the account's copy. Neither side
+  // is authoritative: the local one may hold notes the copy never carried, and
+  // the account's one may hold notes made since. `resolveWorkspaceTwins` shows
+  // what differs, once per workspace, and lets the user decide.
+  //
+  // Called after the workspace list is loaded and again once auth has hydrated:
+  // the first call may arrive before the account's workspaces do, and it returns
+  // without recording anything, so the second one still asks. The question is
+  // the same from either entry point, and a pair that was answered is never
+  // asked again.
+  const resolveTwins = async (reason) => {
+    try {
+      const { resolveWorkspaceTwins } = await import('@/lib/workspace-twins');
+      await resolveWorkspaceTwins({ reason });
+    } catch (err) {
+      logger.warn('[app] workspace twin resolution failed:', err?.message || err);
+    }
+  };
+
   const finishWorkspaceInit = async () => {
-    const migrationStatus = await settingsStorage.get(
+    const migrationStatus = await readSettingOrUndefined(
       'app_encryption_migration',
       null,
     );
@@ -702,14 +889,57 @@ export function useAppShell(onboardingCompleted = true) {
     // One-time repair for legacy imports that seeded meta without a Yjs doc
     // (unopenable, undeletable cards): titled notes get empty docs, untitled
     // and id-less notes are dropped. Awaited so drops land before hydration.
-    if (!(await settingsStorage.get('stranded_repair_done', false))) {
+    if ((await readOneTimeFlag('stranded_repair_done')) === false) {
       try {
         const result = await repairStrandedNotes();
         if (!result.failed) {
-          await settingsStorage.set('stranded_repair_done', true);
+          await writeOneTimeFlag('stranded_repair_done');
         }
       } catch (err) {
         console.warn('[app] stranded repair failed:', err?.message || err);
+      }
+    }
+
+    // One-time repair for meta written in seconds by an older build: reading is
+    // normalized anyway (C-63), but only a write-back fixes the stored value
+    // for every other build and device. Runs before the projection below, so
+    // the store's first paint already has the corrected dates.
+    if ((await readOneTimeFlag('legacy_timestamps_repair_done')) === false) {
+      try {
+        const result = await repairLegacyTimestamps();
+        if (!result.failed) {
+          await writeOneTimeFlag('legacy_timestamps_repair_done');
+        }
+      } catch (err) {
+        console.warn('[app] timestamp repair failed:', err?.message || err);
+      }
+    }
+
+    // C-76: the version 4 → 5 import wrote dates that are not a unit mistake
+    // (1914–2033, many negative, none matching the legacy store even permuted).
+    // They cannot be normalized, only replaced from the legacy store, which still
+    // has the real millisecond dates for the same note ids.
+    // A marker file, not a settings key: the key this used to set never landed
+    // in the store, so the repair repeated on every start, and each run copied
+    // the older version 4 date back over a good newer one (C-79). Every other
+    // one-time step in this app records itself as a file beside
+    // `.workspace-migrated` for the same reason.
+    const importedDatesMarker = await appMarkerPath('.imported-dates-repaired');
+    // The marker records that a pass ran; it must not block a later pass: a
+    // backup restore or an older peer can bring implausible dates back after
+    // the marker was written. The repair is idempotent and only touches values
+    // outside 2000–2100, so run it whenever any remain.
+    if (importedDatesMarker && (await hasImplausibleNoteTimestamps())) {
+      try {
+        const legacyNotes = await readImportedNoteDates();
+        if (legacyNotes) {
+          const result = await repairImportedTimestamps(legacyNotes);
+          if (!result.failed) {
+            await writeFile(importedDatesMarker, 'ok');
+          }
+        }
+      } catch (err) {
+        console.warn('[app] imported timestamp repair failed:', err?.message || err);
       }
     }
 
@@ -720,6 +950,43 @@ export function useAppShell(onboardingCompleted = true) {
     // Stores now from Yjs: retrieve() must NOT read KV.
     await store.retrieve();
     performance.mark('init:retrieve');
+    // The workspace list is loaded here on every way in — a boot, a switch, an
+    // unlock — so this is the one place a leftover local copy is compared with
+    // the account's workspace. A run that finds no account workspace yet records
+    // nothing and is repeated after auth hydrates below.
+    void resolveTwins('init');
+    // A local-first account created before this build has no account-scope key
+    // params row (C-44): its next device has nothing to join from and Change
+    // vault key has nothing to rewrap. This device holds the key, so publish
+    // it once — absent-only and idempotent, so a second launch writes nothing.
+    void repairAccountKeyParams();
+    // A note an older 5.0 build created could land with a date below the
+    // seconds threshold (822106459, 1996): it reads as no date at all, while
+    // its activity log still holds the real creation and last-edit times. Run
+    // after the store is projected and the vault key is loaded (the activity
+    // log decrypts then), then refresh the projection; idempotent, so a failed
+    // run retries on the next launch and a repaired one stops asking.
+    const undatedMarker = await appMarkerPath('.undated-dates-repaired');
+    // Same rule as the imported-date repair: the marker is a record, not a
+    // gate. Writing it after a pass that repaired nothing (no activity entry
+    // yet) used to retire a still-undated note forever.
+    if (undatedMarker) {
+      void (async () => {
+        try {
+          const result = await repairUndatedTimestamps();
+          try { localStorage.setItem('debug:undated-repair', JSON.stringify({ step: 'result', result })); } catch {}
+          if (result.failed) {
+            console.warn('[app] undated timestamp repair failed:', result.failed);
+            return;
+          }
+          if (result.repaired > 0) await writeStoresFromWorkspace();
+          await writeFile(undatedMarker, 'ok');
+        } catch (err) {
+          try { localStorage.setItem('debug:undated-repair', JSON.stringify({ step: 'error', error: String(err?.message || err) })); } catch {}
+          console.warn('[app] undated timestamp repair failed:', err?.message || err);
+        }
+      })();
+    }
 
     // One-time idempotent re-encryption of legacy migration rows (plaintext
     // titles/folder metadata on disk).
@@ -738,13 +1005,13 @@ export function useAppShell(onboardingCompleted = true) {
     // One-time backfill of previews for notes predating persisted `cardPreview`.
     // Retries until every missing preview has its snapshot: a device that ran the
     // first pass before its pull finished would otherwise keep empty cards forever.
-    if (!(await settingsStorage.get('preview_backfill_done', false))) {
+    if ((await readOneTimeFlag('preview_backfill_done')) === false) {
       let backfillTries = 0;
       const runBackfill = () => {
         backfillNotePreviews()
           .then((state) => {
             if (state === 'complete') {
-              settingsStorage.set('preview_backfill_done', true);
+              writeOneTimeFlag('preview_backfill_done');
               return;
             }
             if (backfillTries++ < 20) setTimeout(runBackfill, 60 * 1000);
@@ -820,6 +1087,10 @@ export function useAppShell(onboardingCompleted = true) {
         }
         await useWorkspaceStore().retrieve();
 
+        // Auth is hydrated and the account's workspaces are known: the run that
+        // happened during workspace init may have been too early to see them.
+        void resolveTwins('hydrate');
+
         // Join meta room now activeId known (was null at loadWorkspaceDoc).
         const { getWsSync, retryParkedNoteJoins, fireAndLog } = await import(
           '@/lib/sync/ws-sync'
@@ -845,7 +1116,9 @@ export function useAppShell(onboardingCompleted = true) {
 
     // Restore the last note for local and authenticated users alike. This must
     // sit outside the auth branch above so local-only users get their note back.
-    if (appStore.setting.openLastEdited && route.name !== ONBOARDING_ROUTE_NAME) {
+    // Only from the landing route: init can finish long after the user opened a
+    // page, and a restore that ran anyway would navigate away from it (C-42).
+    if (appStore.setting.openLastEdited && route.name === HOME_ROUTE_NAME) {
       try {
         const { useWorkspaceStore: wsStore } = await import('@/store/workspace.ts');
         const lastNoteEdit = localStorage.getItem('lastNoteEdit');
@@ -984,7 +1257,31 @@ export function useAppShell(onboardingCompleted = true) {
         updateBanner.primaryText = bannerData.primaryText;
         updateBanner.secondaryText = bannerData.secondaryText;
         updateBanner.version = bannerData.version;
+        updateBanner.progress = null;
         updateBanner.show = true;
+      }),
+      // The updater pill tracks the download as a donut: show it from the first
+      // chunk, then swap to the ready banner's Install / Later actions.
+      backend.listenPayload('update-progress-changed', (payload = {}) => {
+        const raw = Number.isFinite(payload.percent) ? payload.percent : 0;
+        const percent = Math.max(0, Math.min(100, raw));
+        const label = translations.value.about?.downloading || 'Downloading…';
+        updateBanner.content = `${label} ${Math.round(percent)}%`;
+        updateBanner.progress = percent;
+        updateBanner.show = true;
+        return 'received';
+      }),
+      backend.listenPayload('update-status-changed', (payload = {}) => {
+        const failed = ['error', 'not-available', 'managed'].includes(
+          payload.type,
+        );
+        // Only clear the pill while it is tracking a download: a later check
+        // must not dismiss a ready update's Install / Later banner.
+        if (failed && updateBanner.progress !== null) {
+          updateBanner.progress = null;
+          updateBanner.show = false;
+        }
+        return 'received';
       }),
       backend.listen('spellcheck-changed', () => {}),
       backend.listen('deep-link://received', (_, payload) => {
@@ -1077,8 +1374,8 @@ export function useAppShell(onboardingCompleted = true) {
             'hasExistingWorkspaceData',
           ).catch(() => false),
           withTimeout(
-            getSetting('onboardingCompleted'),
-            1500,
+            hasCompletedOnboarding(),
+            2500,
             'onboardingCompleted',
           ).catch(() => false),
         ]);
@@ -1279,6 +1576,10 @@ export function useAppShell(onboardingCompleted = true) {
     appEncryptionMigrationBannerCopy,
     dismissAppEncryptionMigrationBanner,
     openAppEncryptionMigrationSettings,
+    accountKeyCopyBanner,
+    accountKeyCopyBannerCopy,
+    dismissAccountKeyCopyBanner,
+    publishAccountKeyCopy,
     showSafeAreaOverlay,
     uiState,
   };

@@ -1,45 +1,33 @@
+mod chunk;
 mod fts;
 mod model;
 mod snapshot;
 
-use std::collections::HashMap;
-
 use crate::shared::AppState;
 
+pub(crate) use chunk::{best_chunk, chunks as note_chunks};
 pub(crate) use fts::FtsIndex;
 pub(crate) use model::{SearchDoc, SearchQueryParams, SearchResult};
-pub(crate) use snapshot::{load_snapshot, save_snapshot};
+pub(crate) use snapshot::{delete_doc, load_snapshot, save_all, save_doc};
 
-/// In-memory search state: the live FTS index plus the doc and signature
-/// snapshots used to rebuild it. Cleared on lock so a locked vault can never
-/// serve search results.
+/// In-memory search state: the live FTS index, which is also what serves
+/// `get_note` and `get_chunks` (the body is read back from the FTS row). No
+/// second map of documents is kept: that would be another copy of every note.
+/// Cleared on lock so a locked vault can never serve search results.
+#[derive(Default)]
 pub(crate) struct RetrievalState {
     pub(crate) index: Option<FtsIndex>,
-    pub(crate) docs: HashMap<String, SearchDoc>,
-    pub(crate) signatures: HashMap<String, i64>,
 }
 
-impl Default for RetrievalState {
-    fn default() -> Self {
-        Self {
-            index: None,
-            docs: HashMap::new(),
-            signatures: HashMap::new(),
-        }
-    }
-}
-
-/// Drop the in-memory index, docs and signature cache so a locked vault can
-/// never serve search queries. The persistent KV snapshot is untouched; JS
-/// rebuilds from it after unlock.
+/// Drop the in-memory index so a locked vault can never serve search queries.
+/// The persisted rows are untouched; the index is rebuilt from them after
+/// unlock.
 pub(crate) fn retrieval_clear(state: &AppState) {
     let mut rs = state
         .retrieval
         .lock()
         .expect("retrieval state lock must not be poisoned");
     rs.index = None;
-    rs.docs.clear();
-    rs.signatures.clear();
 }
 
 #[cfg(test)]
@@ -48,7 +36,7 @@ mod tests {
     use crate::shared::AppState;
 
     #[test]
-    fn retrieval_clear_empties_index_docs_and_signatures() {
+    fn retrieval_clear_drops_the_index() {
         let state = AppState::new(
             std::env::temp_dir().join("beaver-retrieval-test-cache"),
             std::env::temp_dir().join("beaver-retrieval-test-open"),
@@ -59,10 +47,9 @@ mod tests {
                 .retrieval
                 .lock()
                 .expect("retrieval state lock must not be poisoned");
-            rs.index = Some(FtsIndex::new().expect("in-memory FTS index must open"));
-            rs.docs.insert(
-                "note-1".into(),
-                SearchDoc {
+            let mut index = FtsIndex::new().expect("in-memory FTS index must open");
+            index
+                .upsert(&SearchDoc {
                     id: "note-1".into(),
                     title: "Untitled".into(),
                     body: "hello world".into(),
@@ -70,18 +57,16 @@ mod tests {
                     folder_id: None,
                     updated_at: 1,
                     locked: false,
-                },
-            );
-            rs.signatures.insert("note-1".into(), 42);
+                })
+                .expect("index the note");
+            rs.index = Some(index);
         }
         retrieval_clear(&state);
 
-        let rs = state.retrieval.lock().expect("retrieval state lock must not be poisoned");
+        let rs = state
+            .retrieval
+            .lock()
+            .expect("retrieval state lock must not be poisoned");
         assert!(rs.index.is_none(), "locked vault must not retain an index");
-        assert!(rs.docs.is_empty(), "locked vault must not retain docs");
-        assert!(
-            rs.signatures.is_empty(),
-            "locked vault must not retain signatures"
-        );
     }
 }

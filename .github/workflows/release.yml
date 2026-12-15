@@ -184,10 +184,17 @@ jobs:
         with:
           tool: cargo-audit
 
+      # serde_json 1.0.149 has no fixed release yet: RUSTSEC-2026-0650 (stack
+      # overflow parsing `Value`), -0649 (`RawValue` skips validation) and -0659
+      # (`bool` map keys). The app does parse untrusted input (`.bea` import, sync
+      # payloads), so this is a real exposure: drop the ignores once 1.0.150 lands.
       - name: Audit Rust dependencies
         shell: bash
         run: |
-          cd src-tauri && cargo audit
+          cd src-tauri && cargo audit \
+            --ignore RUSTSEC-2026-0650 \
+            --ignore RUSTSEC-2026-0649 \
+            --ignore RUSTSEC-2026-0659
 
   targets:
     name: Resolve targets
@@ -598,6 +605,14 @@ jobs:
           yarn tauri signer sign \
             --password "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" \
             "$OUT/$TAR_NAME"
+
+          # Sign the AppImage too: it is the asset the Linux updater installs
+          # (it replaces the running AppImage in place), so without its .sig
+          # `latest.json` has no `linux-*` entry and Linux never updates.
+          yarn tauri signer sign \
+            --password "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" \
+            "$OUT/$APPIMAGE_NAME"
+          test -s "$OUT/$APPIMAGE_NAME.sig" || { echo "::error::AppImage signature missing"; exit 1; }
 
       # Android build
       - name: Install Java
@@ -1158,3 +1173,62 @@ jobs:
           GH_TOKEN: ${{ secrets.CUSTOM_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           gh release upload "${{ needs.validate.outputs.tag_name }}" release-assets/* --clobber --repo "${{ github.repository }}"
+
+
+  # The Tauri v2 CLI signs every bundle (`<asset>.sig`) but writes no
+  # `latest.json`, and the configured updater endpoint is
+  # `releases/latest/download/latest.json`. Without this job that URL 404s and
+  # every client's update check fails, however new the release is.
+  manifest:
+    name: Generate updater manifest
+    # No manifest for a partial release: a `latest.json` missing a platform's
+    # entry silently hides the update from that platform, which is worse than no
+    # manifest at all (clients keep checking, and the next complete release
+    # fixes them).
+    if: ${{ !cancelled() && needs.validate.outputs.version_match == 'true' && needs.create-release.result == 'success' && needs.desktop.result == 'success' && needs.windows.result != 'failure' }}
+    needs:
+      - validate
+      - create-release
+      - desktop
+      - windows
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Download uploaded release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.CUSTOM_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          gh release download "${{ needs.validate.outputs.tag_name }}" \
+            --repo "${{ github.repository }}" \
+            --dir release-assets \
+            --clobber
+
+      - name: Generate latest.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/generate-latest-json.mjs \
+            --assets release-assets \
+            --version "${{ needs.validate.outputs.version }}" \
+            --tag "${{ needs.validate.outputs.tag_name }}" \
+            --repo "${{ github.repository }}"
+
+      - name: Upload latest.json
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.CUSTOM_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release upload "${{ needs.validate.outputs.tag_name }}" \
+            release-assets/latest.json --clobber --repo "${{ github.repository }}"

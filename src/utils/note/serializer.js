@@ -11,6 +11,7 @@ import {
   decryptContent,
   isEncryptedContent,
 } from '@/utils/crypto/encryption.js';
+import { normalizeEpochTimestamp } from '@/utils/note/timestamps.js';
 
 export function yieldToUi() {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -62,6 +63,19 @@ export function hydrateNote(note) {
 
   const persisted = stripTransientFields(note);
   if (persisted.dir !== 'ltr' && persisted.dir !== 'rtl') persisted.dir = 'auto';
+
+  // Some sources hand over `createdAt`/`updatedAt` in seconds (the cloud meta
+  // path does, and older exports did): as milliseconds they land in 1970 and the
+  // list reads "57 years ago" (C-63). Normalize once, here, so every reader —
+  // the sort, the card, the history — sees milliseconds.
+  for (const key of ['createdAt', 'updatedAt']) {
+    const raw = persisted[key];
+    if (raw === undefined || raw === null) continue;
+    const normalized = normalizeEpochTimestamp(raw);
+    if (Number.isFinite(normalized) && normalized !== raw) {
+      persisted[key] = normalized;
+    }
+  }
   const hidden = persisted.isLocked || isEncryptedContent(persisted.content);
 
   // Fast path: both computed fields present, skip traversal.

@@ -30,7 +30,10 @@ use crate::secure_blob::SecureBlobCache;
 mod cache;
 pub(crate) use cache::*;
 
-mod crypto;
+// `security.rs` reads `crypto::keys::populate_key_ring_from_active` from another
+// module, so this has to be reachable crate-wide (it was private and the tree
+// stopped compiling).
+pub(crate) mod crypto;
 pub(crate) use crypto::*;
 
 mod error;
@@ -405,18 +408,27 @@ pub(crate) fn parse_data_dir_flag(args: &[String], base: &Path) -> Option<PathBu
 /// stays as a fallback for existing test/dev rigs.
 pub(crate) fn init_data_dir_override(args: &[String], exe_dir: &Path) {
     let resolved = parse_data_dir_flag(args, exe_dir).or_else(|| {
-        std::env::var("BEAVER_NOTES_DATA_DIR").ok().filter(|v| !v.is_empty()).map(|v| {
-            let p = PathBuf::from(v);
-            if p.is_relative() {
-                std::env::current_dir().map(|cwd| cwd.join(&p)).unwrap_or(p)
-            } else {
-                p
-            }
-        })
+        std::env::var("BEAVER_NOTES_DATA_DIR")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(|v| {
+                let p = PathBuf::from(v);
+                if p.is_relative() {
+                    std::env::current_dir().map(|cwd| cwd.join(&p)).unwrap_or(p)
+                } else {
+                    p
+                }
+            })
     });
     if let Some(p) = resolved {
-        let _ = fs::create_dir_all(&p);
-        let _ = DATA_DIR_OVERRIDE.set(p);
+        if let Err(err) = fs::create_dir_all(&p) {
+            crate::rs_log!("[data-dir] cannot create {}: {err}", p.display());
+        }
+        // Reported, not swallowed: a rejected override silently keeps the default
+        // directory, which looks exactly like the flag not being given at all.
+        if DATA_DIR_OVERRIDE.set(p).is_err() {
+            crate::rs_log!("[data-dir] override already set; a later --user-data-dir is ignored");
+        }
     }
 }
 
@@ -479,7 +491,15 @@ pub(crate) fn current_installation_source() -> InstallationSource {
 
     #[cfg(not(any(mobile, target_os = "macos", target_os = "windows")))]
     {
-        InstallationSource::Linux
+        // The AppImage runtime sets APPIMAGE to the file it was launched from.
+        // An AppImage is not owned by any package manager and the updater plugin
+        // can replace it in place, so it updates itself; deb/rpm/Flatpak installs
+        // are left to their package manager.
+        if std::env::var_os("APPIMAGE").is_some() {
+            InstallationSource::Standalone
+        } else {
+            InstallationSource::Linux
+        }
     }
 }
 
@@ -589,7 +609,10 @@ mod data_dir_override_tests {
     fn parses_separate_and_equals_flag_forms() {
         let base = PathBuf::from("/opt/beaver");
         assert_eq!(
-            parse_data_dir_flag(&["prog".into(), "--user-data-dir".into(), "./data".into()], &base),
+            parse_data_dir_flag(
+                &["prog".into(), "--user-data-dir".into(), "./data".into()],
+                &base
+            ),
             Some(base.join("data"))
         );
         assert_eq!(
@@ -597,7 +620,10 @@ mod data_dir_override_tests {
             Some(base.join("data"))
         );
         assert_eq!(parse_data_dir_flag(&["prog".into()], &base), None);
-        assert_eq!(parse_data_dir_flag(&["prog".into(), "--other".into()], &base), None);
+        assert_eq!(
+            parse_data_dir_flag(&["prog".into(), "--other".into()], &base),
+            None
+        );
     }
 
     #[test]
@@ -611,6 +637,30 @@ mod data_dir_override_tests {
             parse_data_dir_flag(&["prog".into(), "--user-data-dir".into()], &base),
             None
         );
+    }
+
+    /// IR-03: the registry is rewritten on every workspace switch, so a write
+    /// that cannot finish must leave the previous file byte-identical.
+    #[test]
+    fn atomic_write_keeps_the_previous_file_when_it_fails() {
+        let root = std::env::temp_dir().join(format!("beaver-notes-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("root");
+        let path = root.join("workspaces.json");
+        write_file_atomically(&path, b"{\"first\":1}").expect("first write");
+
+        // A directory where the temp file goes makes the write fail; the target
+        // is only replaced by the rename, so its previous bytes survive.
+        let staging = root.join(".workspaces.json.tmp");
+        fs::create_dir_all(&staging).expect("staging");
+        assert!(write_file_atomically(&path, b"{\"second\":2}").is_err());
+        assert_eq!(fs::read(&path).expect("read back"), b"{\"first\":1}");
+
+        fs::remove_dir_all(&staging).expect("clear staging");
+        write_file_atomically(&path, b"{\"second\":2}").expect("second write");
+        assert_eq!(fs::read(&path).expect("read back"), b"{\"second\":2}");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
 
@@ -722,46 +772,59 @@ mod path_access_tests {
 
     #[test]
     fn settings_path_gate_accepts_only_approved_roots() {
-        let granted = vec![
-            PathBuf::from("/Users/u/dialog-picked"),
-            PathBuf::from("/Users/u/granted-parent"),
-        ];
-        let app_dir = Some(Path::new("/Users/u/Library/Application Support/app"));
+        let root = if cfg!(windows) {
+            r"C:\Users\u"
+        } else {
+            "/Users/u"
+        };
+        let path = |rest: &str| PathBuf::from(root).join(rest);
+        let granted = vec![path("dialog-picked"), path("granted-parent")];
+        let app_dir = Some(path("Library").join("Application Support").join("app"));
 
         // Dialog-granted root and anything inside it pass.
         assert!(is_within_approved_roots(
             &granted,
-            app_dir,
-            Path::new("/Users/u/dialog-picked/vault")
+            app_dir.as_deref(),
+            &path("dialog-picked").join("vault")
         ));
         // The app's own storage passes.
         assert!(is_within_approved_roots(
             &granted,
-            app_dir,
-            Path::new("/Users/u/Library/Application Support/app/assets/a.png")
+            app_dir.as_deref(),
+            &path("Library")
+                .join("Application Support")
+                .join("app")
+                .join("assets")
+                .join("a.png")
         ));
-        // Home dir, /usr/local, anything ungranted is rejected.
+        // Home dir, unrelated system dirs and anything ungranted is rejected.
+        let usr_local = if cfg!(windows) {
+            r"C:\usr\local"
+        } else {
+            "/usr/local"
+        };
+        let etc = if cfg!(windows) { r"C:\etc" } else { "/etc" };
         assert!(!is_within_approved_roots(
             &granted,
-            app_dir,
-            Path::new("/Users/u")
+            app_dir.as_deref(),
+            &PathBuf::from(root)
         ));
         assert!(!is_within_approved_roots(
             &granted,
-            app_dir,
-            Path::new("/usr/local")
+            app_dir.as_deref(),
+            Path::new(usr_local)
         ));
         assert!(!is_within_approved_roots(
             &granted,
-            app_dir,
-            Path::new("/etc")
+            app_dir.as_deref(),
+            Path::new(etc)
         ));
-        // Prefix confusion must not grant: /Users/u/dialog-picked-evilsync is
+        // Prefix confusion must not grant: dialog-picked-evilsync is
         // a sibling, not a descendant.
         assert!(!is_within_approved_roots(
             &granted,
-            app_dir,
-            Path::new("/Users/u/dialog-picked-evilsync")
+            app_dir.as_deref(),
+            &path("dialog-picked-evilsync")
         ));
     }
 
@@ -845,7 +908,84 @@ pub(crate) fn swap_data_pool(
     Ok(())
 }
 
+/// Fresh-store marker written after a corrupt `settings.db` is quarantined.
+/// The renderer reads it once to restore its mirrored preferences (theme,
+/// language, zoom, onboarding flag…) into the new store instead of resetting
+/// them to defaults, then deletes it. A corrupt store is kept byte-for-byte
+/// beside the new one, never overwritten (C-65).
+pub(crate) const SETTINGS_RECOVERY_MARKER: &str = "__beaver_settings_recovered__";
+
+fn is_corrupt_settings_error(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    m.contains("file is not a database")
+        || m.contains("database disk image is malformed")
+        || m.contains("sqlite_corrupt")
+}
+
+fn quarantine_settings_store(path: &Path) -> Result<PathBuf, AppError> {
+    let stamp = now_millis();
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("settings.db");
+    let mut backup = path.with_file_name(format!("{name}.corrupt-{stamp}"));
+    let mut n = 1_u32;
+    while backup.exists() {
+        backup = path.with_file_name(format!("{name}.corrupt-{stamp}-{n}"));
+        n += 1;
+    }
+    fs::rename(path, &backup)?;
+    // Sidecars belong to the old database: leaving them next to the fresh
+    // file would make SQLite try to recover a WAL that belongs to other bytes.
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        let sidecar = PathBuf::from(sidecar);
+        if sidecar.exists() {
+            let mut kept = backup.as_os_str().to_os_string();
+            kept.push(suffix);
+            let _ = fs::rename(&sidecar, PathBuf::from(kept));
+        }
+    }
+    Ok(backup)
+}
+
+/// Open a settings store, replacing it only when SQLite says the file itself
+/// is corrupt. A healthy store is untouched; a store refused for another
+/// reason (newer schema, permissions, disk error) is returned as that error
+/// and left exactly where it is (AP-10/C-65).
+fn open_settings_pool_recovering_corruption(
+    path: &Path,
+) -> Result<(DbPool, Option<PathBuf>), AppError> {
+    match crate::db::open_pool(path) {
+        Ok(pool) => Ok((pool, None)),
+        Err(err) if is_corrupt_settings_error(&err.to_string()) => {
+            let backup = quarantine_settings_store(path)?;
+            let pool = crate::db::open_pool(path)?;
+            let backup_text = backup.to_string_lossy().to_string();
+            crate::db::db_set(
+                &pool,
+                SETTINGS_RECOVERY_MARKER,
+                &serde_json::to_string(&backup_text)?,
+                None,
+            )?;
+            crate::rs_log!(
+                "[storage] settings store was corrupt; kept the old file at {} and opened a fresh one",
+                backup.display()
+            );
+            Ok((pool, Some(backup)))
+        }
+        Err(err) => Err(err),
+    }
+}
+
 /// Owned clone of the active workspace settings pool (see `data_pool`).
+///
+/// A corrupt `settings.db` is quarantined and a fresh store opened; the old
+/// bytes stay beside it. Replacing the store alone lost `onboardingCompleted`
+/// and landed the user on onboarding over a working vault (AP-10), so the
+/// renderer restores its mirrored settings through `SETTINGS_RECOVERY_MARKER`
+/// and the vault/account/existing-notes proof keeps the boot on the app.
 pub(crate) fn settings_pool(app: &AppHandle, state: &AppState) -> Result<DbPool, AppError> {
     {
         let guard = state.db.settings.lock()?;
@@ -855,7 +995,7 @@ pub(crate) fn settings_pool(app: &AppHandle, state: &AppState) -> Result<DbPool,
     }
     let workspace_id = read_active_workspace_from_json(app, state)?;
     let path = workspace_settings_path(app, state, &workspace_id)?;
-    let pool = crate::db::open_pool(&path)?;
+    let (pool, _recovered) = open_settings_pool_recovering_corruption(&path)?;
     let mut guard = state.db.settings.lock()?;
     if let Some(v) = guard.as_ref() {
         return Ok(v.clone());
@@ -870,12 +1010,22 @@ pub(crate) fn swap_settings_pool(
     workspace_id: &str,
 ) -> Result<(), AppError> {
     let path = workspace_settings_path(app, state, workspace_id)?;
-    let pool = crate::db::open_pool(&path)?;
+    let (pool, _recovered) = open_settings_pool_recovering_corruption(&path)?;
     let mut guard = state.db.settings.lock()?;
     *guard = Some(pool);
     Ok(())
 }
 
+/// Drop this process's handles on the active workspace's pools. Their directory
+/// is about to be renamed (workspace adoption), and a moved directory with live
+/// handles is the one case where the pools would keep reading the old path.
+/// Other threads may still hold Arc clones; on the same filesystem their handles
+/// follow the inode, and every later `data_pool()` opens the new path.
+pub(crate) fn close_active_pools(state: &AppState) -> Result<(), AppError> {
+    *state.db.data.lock()? = None;
+    *state.db.settings.lock()? = None;
+    Ok(())
+}
 
 pub(crate) const DEFAULT_WORKSPACE_ID: &str = "default";
 pub(crate) const DEFAULT_WORKSPACE_NAME: &str = "Default";
@@ -933,6 +1083,13 @@ struct WorkspacesJson {
     /// settings store, so the marker has to live outside it.
     #[serde(default)]
     notes_copied: Vec<String>,
+    /// Local workspaces whose copy into an account was already repaired, or
+    /// offered once and answered. Per workspace id, not one flag for the
+    /// install: a device with two twins has to be able to repair the second
+    /// after the first, and a pair that was answered must never be asked again
+    /// (the merge runs once, then never).
+    #[serde(default)]
+    notes_merged: Vec<String>,
 }
 
 fn default_workspace_id() -> String {
@@ -978,6 +1135,7 @@ fn read_workspaces_json(app: &AppHandle, state: &AppState) -> Result<WorkspacesJ
             active_workspace: default_workspace_id(),
             workspaces: vec![],
             notes_copied: vec![],
+            notes_merged: vec![],
         });
     }
     let text = fs::read_to_string(&path)?;
@@ -992,7 +1150,28 @@ fn write_workspaces_json(
 ) -> Result<(), AppError> {
     let path = workspaces_json_path(app, state)?;
     let json = serde_json::to_string_pretty(data)?;
-    fs::write(&path, format!("{json}\n"))?;
+    // Temp file + rename: this file is the index every workspace is opened
+    // from and it is rewritten on every switch (`save_active_workspace_id`), so a
+    // truncating write that dies part way leaves the app with no workspace list
+    // to open at all (IR-03).
+    write_file_atomically(&path, format!("{json}\n").as_bytes())
+}
+
+/// Write `bytes` to `path` through a temp file in the same directory and a
+/// rename, so a crash mid-write leaves the previous file intact instead of a
+/// truncated one. Used for the two files the app cannot boot without: the
+/// workspace registry (`workspaces.json`) and the encryption manifest.
+pub(crate) fn write_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        fs::write(path, bytes)?;
+        return Ok(());
+    };
+    let tmp = path.with_file_name(format!(".{name}.tmp"));
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, path)?;
     Ok(())
 }
 
@@ -1047,6 +1226,32 @@ pub(crate) fn local_notes_copied(
         .notes_copied
         .iter()
         .any(|id| id == workspace_id))
+}
+
+/// Whether this local workspace's copy into an account was already repaired, or
+/// the repair offered and answered.
+pub(crate) fn local_notes_merged(
+    app: &AppHandle,
+    state: &AppState,
+    workspace_id: &str,
+) -> Result<bool, AppError> {
+    Ok(read_workspaces_json(app, state)?
+        .notes_merged
+        .iter()
+        .any(|id| id == workspace_id))
+}
+
+pub(crate) fn mark_local_notes_merged(
+    app: &AppHandle,
+    state: &AppState,
+    workspace_id: &str,
+) -> Result<(), AppError> {
+    let mut data = read_workspaces_json(app, state)?;
+    if data.notes_merged.iter().any(|id| id == workspace_id) {
+        return Ok(());
+    }
+    data.notes_merged.push(workspace_id.to_string());
+    write_workspaces_json(app, state, &data)
 }
 
 pub(crate) fn mark_local_notes_copied(
@@ -1158,19 +1363,23 @@ pub(crate) fn is_local_asset_path(app: &AppHandle, target_path: &Path) -> bool {
         .any(|root| is_path_inside(root, target_path))
 }
 
-pub(crate) fn resolve_asset_path_from_protocol_url(
-    app: &AppHandle,
-    url: &str,
-    scheme: &str,
-) -> Result<PathBuf, AppError> {
+/// Path part of a `{scheme}://…` asset URL, without the URL's authority.
+///
+/// macOS resolves `assets://<noteId>/<file>` with the note id as the authority,
+/// which is what a stored ref looks like. Windows and Android reach the same
+/// handler through `http://<scheme>.localhost/<path>`, which wry reverts to
+/// `{scheme}://localhost/<path>`. That synthetic `localhost` host must not
+/// become the first path segment, or every asset misses by one directory there
+/// (issue #479).
+pub(crate) fn asset_relative_path_from_url(url: &str, scheme: &str) -> Result<String, AppError> {
     let prefix = format!("{scheme}://");
-    if !url.starts_with(&prefix) {
+    let Some(rest) = url.strip_prefix(prefix.as_str()) else {
         return Err(AppError::Other(format!(
             "Invalid {scheme} protocol URL: {url}"
         )));
-    }
+    };
 
-    let relative = url[prefix.len()..]
+    let relative = rest
         .split('#')
         .next()
         .unwrap_or_default()
@@ -1181,6 +1390,22 @@ pub(crate) fn resolve_asset_path_from_protocol_url(
     let decoded = urlencoding::decode(relative)
         .map_err(|e| AppError::Other(e.to_string()))?
         .to_string();
+
+    if let Some(path) = decoded.strip_prefix("localhost/") {
+        return Ok(path.to_string());
+    }
+    if decoded == "localhost" {
+        return Ok(String::new());
+    }
+    Ok(decoded)
+}
+
+pub(crate) fn resolve_asset_path_from_protocol_url(
+    app: &AppHandle,
+    url: &str,
+    scheme: &str,
+) -> Result<PathBuf, AppError> {
+    let decoded = asset_relative_path_from_url(url, scheme)?;
 
     // Strict: decoded asset paths must be relative (no absolute paths).
     if Path::new(&decoded).is_absolute() {
@@ -1212,6 +1437,18 @@ pub(crate) fn resolve_asset_path_from_protocol_url(
         return Err(AppError::Other(format!(
             "Asset path escapes base directory: {url}"
         )));
+    }
+    // The check above is lexical, which blocks `..` but not a symlink planted
+    // inside `assets/` that points out of it. The real path is checked too when
+    // the file exists; a missing one is left to fail in `serve_asset`.
+    if resolved.exists() {
+        let real = fs::canonicalize(&resolved)?;
+        let base_real = fs::canonicalize(&base).unwrap_or_else(|_| base.clone());
+        if !is_path_inside(&base_real, &real) {
+            return Err(AppError::Other(format!(
+                "Asset path escapes base directory: {url}"
+            )));
+        }
     }
     Ok(resolved)
 }
@@ -1339,11 +1576,7 @@ pub(crate) fn is_within_approved_roots(
     granted.iter().any(|root| is_path_inside(root, candidate))
 }
 
-pub(crate) fn is_approved_root_path(
-    app: &AppHandle,
-    state: &AppState,
-    candidate: &Path,
-) -> bool {
+pub(crate) fn is_approved_root_path(app: &AppHandle, state: &AppState, candidate: &Path) -> bool {
     let app_dir = app_storage_dir(app, state).ok();
     let granted = state
         .security
@@ -1386,7 +1619,7 @@ pub(crate) fn assert_asset_store_path(
     let assets = app_storage_dir(app, state)?.join("assets");
     let canonical = fs::canonicalize(input)
         .map_err(|e| AppError::Other(format!("[assets] {operation}: cannot canonicalize: {e}")))?;
-    let assets_canonical = fs::canonicalize(&assets).unwrap_or_else(|_| assets);
+    let assets_canonical = fs::canonicalize(&assets).unwrap_or(assets);
     if !is_path_inside(&assets_canonical, &canonical) {
         return Err(AppError::Other(format!(
             "[assets] Blocked {operation}: path is outside the app asset store"
@@ -1693,4 +1926,176 @@ pub(crate) fn protocol_response_with_range(
         *r.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
         r
     })
+}
+
+#[cfg(test)]
+mod asset_protocol_url_tests {
+    use super::asset_relative_path_from_url;
+
+    #[test]
+    fn keeps_the_note_id_authority_of_a_stored_ref() {
+        assert_eq!(
+            asset_relative_path_from_url("assets://note-abc/photo%20one.png", "assets").unwrap(),
+            "note-abc/photo one.png"
+        );
+        assert_eq!(
+            asset_relative_path_from_url("file-assets://note-abc/paper.pdf#page=2", "file-assets")
+                .unwrap(),
+            "note-abc/paper.pdf"
+        );
+    }
+
+    #[test]
+    fn drops_the_synthetic_localhost_host_of_the_http_form() {
+        // wry reverts http://assets.localhost/<path> to assets://localhost/<path>
+        // on Windows and Android (issue #479).
+        assert_eq!(
+            asset_relative_path_from_url("assets://localhost/note-abc/photo.png", "assets")
+                .unwrap(),
+            "note-abc/photo.png"
+        );
+        assert_eq!(
+            asset_relative_path_from_url(
+                "file-assets://localhost/note-abc/a.pdf?v=1",
+                "file-assets"
+            )
+            .unwrap(),
+            "note-abc/a.pdf"
+        );
+        assert_eq!(
+            asset_relative_path_from_url("assets://localhost", "assets").unwrap(),
+            ""
+        );
+    }
+
+    #[test]
+    fn rejects_another_scheme() {
+        assert!(asset_relative_path_from_url("file-assets://n/a.png", "assets").is_err());
+    }
+}
+
+#[cfg(test)]
+mod settings_recovery_tests {
+    use super::{open_settings_pool_recovering_corruption, SETTINGS_RECOVERY_MARKER};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(prefix: &str) -> PathBuf {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock ok")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("{prefix}-{ts}-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn a_corrupt_settings_store_is_quarantined_kept_and_replaced() {
+        let root = unique_temp_dir("beaver-settings-corrupt");
+        let path = root.join("settings.db");
+        let garbage = b"not a sqlite database at all\x00\x01\x02";
+        fs::write(&path, garbage).expect("seed corrupt store");
+
+        let (pool, backup) =
+            open_settings_pool_recovering_corruption(&path).expect("recovery must succeed");
+        let backup = backup.expect("a corrupt store must be quarantined");
+        assert_eq!(fs::read(&backup).expect("kept bytes"), garbage);
+        let marker = crate::db::db_get(&pool, SETTINGS_RECOVERY_MARKER, None)
+            .expect("read marker")
+            .expect("marker present");
+        let recovered: String = serde_json::from_str(&marker).expect("json string");
+        assert_eq!(recovered, backup.to_string_lossy());
+
+        crate::db::db_set(&pool, "theme", "\"dark\"", None).expect("fresh store writable");
+        assert_eq!(
+            crate::db::db_get(&pool, "theme", None).expect("read"),
+            Some("\"dark\"".to_string())
+        );
+        drop(pool);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_healthy_settings_store_is_never_quarantined() {
+        let root = unique_temp_dir("beaver-settings-healthy");
+        let path = root.join("settings.db");
+        {
+            let pool = crate::db::open_pool(&path).expect("open");
+            crate::db::db_set(&pool, "theme", "\"dark\"", None).expect("seed");
+        }
+
+        let (pool, backup) =
+            open_settings_pool_recovering_corruption(&path).expect("healthy store opens");
+        assert!(backup.is_none());
+        assert_eq!(
+            crate::db::db_get(&pool, "theme", None).expect("read"),
+            Some("\"dark\"".to_string())
+        );
+        assert_eq!(
+            crate::db::db_get(&pool, SETTINGS_RECOVERY_MARKER, None).expect("read marker"),
+            None
+        );
+        drop(pool);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_newer_schema_is_refused_and_left_in_place() {
+        let root = unique_temp_dir("beaver-settings-newer");
+        let path = root.join("settings.db");
+        {
+            let conn = rusqlite::Connection::open(&path).expect("raw open");
+            conn.execute_batch(
+                "CREATE TABLE kv (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+                 PRAGMA user_version = 999;",
+            )
+            .expect("seed newer");
+        }
+        let err = open_settings_pool_recovering_corruption(&path)
+            .expect_err("a newer store must not be replaced");
+        assert!(err.to_string().contains("newer Beaver Notes"), "{err}");
+        for entry in fs::read_dir(&root).expect("read dir") {
+            let name = entry.expect("entry").file_name();
+            assert!(
+                !name.to_string_lossy().contains(".corrupt-"),
+                "newer store was quarantined: {name:?}"
+            );
+        }
+        let conn = rusqlite::Connection::open(&path).expect("still there");
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("version");
+        assert_eq!(version, 999);
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod workspace_registry_tests {
+    use super::WorkspacesJson;
+
+    #[test]
+    fn merge_marker_is_per_workspace() {
+        // A device with two twins must be able to repair the second after the
+        // first, and a pair that was answered must never be asked again: the
+        // marker is a list of ids, not one install-wide flag.
+        let data: WorkspacesJson = serde_json::from_str(
+            r#"{"activeWorkspace":"default","workspaces":[],"notesMerged":["a"]}"#,
+        )
+        .expect("shape");
+        assert_eq!(data.notes_merged, vec!["a".to_string()]);
+        assert!(!data.notes_merged.iter().any(|id| id == "b"));
+    }
+
+    #[test]
+    fn a_registry_without_the_marker_reads_as_nothing_merged() {
+        // A registry written by an older build must not be "already merged",
+        // or the repair would never run for it.
+        let data: WorkspacesJson =
+            serde_json::from_str(r#"{"activeWorkspace":"default","workspaces":[]}"#)
+                .expect("shape");
+        assert!(data.notes_merged.is_empty());
+    }
 }

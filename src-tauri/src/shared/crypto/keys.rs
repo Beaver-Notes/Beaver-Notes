@@ -26,9 +26,7 @@ use serde_json::Value;
 use sha2::Sha256;
 use tauri::AppHandle;
 
-use super::super::{
-    app_encryption_manifest_path, get_settings_value, AppError, AppState,
-};
+use super::super::{app_encryption_manifest_path, get_settings_value, AppError, AppState};
 
 pub(crate) const PBKDF2_ITERATIONS: u32 = 100_000;
 pub(crate) const ARGON2_MEMORY_KIB: u32 = 131_072; // 128 MiB (Amendment 1)
@@ -74,8 +72,25 @@ pub(crate) struct WrappedKeyEnvelope {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PreviousWrappedKey {
     pub(crate) id: String,
+    /// Wrapped under the KEK, for the passphrase unlock.
     pub(crate) nonce: String,
     pub(crate) cipher: String,
+    /// Same key wrapped under the active items key, so a recovery-code
+    /// unlock can fill the ring too. Absent in manifests written before
+    /// this change; the passphrase unlock adds it on the next rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recovery_nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recovery_cipher: Option<String>,
+    /// The key that replaced this one, wrapped under this archived key. A
+    /// recovery code minted before a rotation yields the retired key; this
+    /// link lets the unlock walk forward to the active key (C-04). Absent in
+    /// manifests written before the link existed; the next passphrase unlock
+    /// adds it with `ensure_previous_keys_recoverable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) next_nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) next_cipher: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -484,9 +499,7 @@ pub(crate) fn key_params_from_manifest(
             .unwrap_or(manifest.salt_hex.clone()),
         argon2_memory_kib: manifest.argon2_memory_kib.unwrap_or(ARGON2_MEMORY_KIB),
         argon2_iterations: manifest.argon2_iterations.unwrap_or(ARGON2_ITERATIONS),
-        argon2_parallelism: manifest
-            .argon2_parallelism
-            .unwrap_or(ARGON2_PARALLELISM),
+        argon2_parallelism: manifest.argon2_parallelism.unwrap_or(ARGON2_PARALLELISM),
         wrapped_items_key: manifest.wrapped_key.clone(),
     })
 }
@@ -564,6 +577,38 @@ pub(crate) fn write_rewrapped_key_params(
         let old_key = decrypt_bytes_with_key(&kek, &existing.wrapped_items_key)
             .map_err(|_| AppError::Crypto(KEY_PARAMS_DIFFERENT_VAULT.into()))?;
         if old_key != data_key {
+            return Err(AppError::Crypto(KEY_PARAMS_DIFFERENT_VAULT.into()));
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&path, serde_json::to_string_pretty(params)?)?;
+    Ok(())
+}
+
+/// Publish key params after an items-key rotation. The existing file must
+/// unwrap under this vault's cached KEK to the key being retired; otherwise it
+/// belongs to another vault and is never clobbered. Unlike a passphrase change
+/// the passphrase is not available here, only the KEK already unlocked for the
+/// rotation.
+fn write_rotated_key_params(
+    app: &AppHandle,
+    state: &AppState,
+    params: &KeyParams,
+    retired_key: &[u8; 32],
+    kek: &[u8; 32],
+) -> Result<(), AppError> {
+    let Some(path) = sync_key_params_path(app, state)? else {
+        return Ok(());
+    };
+    if path.to_string_lossy().starts_with("scoped:") {
+        return Ok(());
+    }
+    if let Some(existing) = read_key_params(app, state)? {
+        let old_key = decrypt_wrapped_key(kek, &existing.wrapped_items_key, "Existing key params")
+            .map_err(|_| AppError::Crypto(KEY_PARAMS_DIFFERENT_VAULT.into()))?;
+        if old_key != *retired_key {
             return Err(AppError::Crypto(KEY_PARAMS_DIFFERENT_VAULT.into()));
         }
     }
@@ -695,14 +740,10 @@ pub(crate) fn adopt_key_params(
     let mut backups: Vec<std::path::PathBuf> = Vec::new();
     match old_key {
         Some(old) if old != key => {
-            let (_, created) = super::migrate_app_data_key(
-                app,
-                state,
-                &old,
-                &key,
-                &manifest,
-                |session| set_adopted_key(session, key, &key_id),
-            )?;
+            let (_, created) =
+                super::migrate_app_data_key(app, state, &old, &key, &manifest, |session| {
+                    set_adopted_key(session, key, &key_id)
+                })?;
             backups = created;
         }
         _ => {
@@ -736,12 +777,13 @@ pub(crate) fn write_encryption_manifest(
     path: &Path,
     manifest: &EncryptionManifest,
 ) -> Result<(), AppError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     let raw = serde_json::to_string_pretty(manifest)?;
-    fs::write(path, raw)?;
-    Ok(())
+    // Temp file in the same directory + rename: this file is the only copy of
+    // the salt, the wrapped items key and the recovery wrap, and it is rewritten
+    // on every passphrase change, rotation and recovery-code mint. A truncating
+    // write that dies part way leaves invalid JSON, and the vault cannot be
+    // unlocked again even with the correct passphrase (IR-03).
+    crate::shared::write_file_atomically(path, raw.as_bytes())
 }
 
 /// Create a fresh encryption manifest for a scope, returning the KEK alongside
@@ -842,7 +884,9 @@ pub(crate) fn rewrap_encryption_manifest(
         };
         let raw = decrypt_bytes_with_key(&old_kek, &envelope)?;
         if raw.len() != 32 {
-            return Err(AppError::Crypto("Wrapped previous key is corrupted.".into()));
+            return Err(AppError::Crypto(
+                "Wrapped previous key is corrupted.".into(),
+            ));
         }
         let mut key = [0_u8; 32];
         key.copy_from_slice(&raw[..32]);
@@ -958,9 +1002,7 @@ pub(crate) fn expected_shared_notes(state: &AppState) -> Result<HashSet<String>,
 /// Notes invited to in a workspace the caller is not a member of, mapped to the
 /// note's owning workspace id. The active-workspace push skips these so a
 /// shared-with-me note is never copied into the caller's own workspace.
-pub(crate) fn foreign_shared_notes(
-    state: &AppState,
-) -> Result<HashMap<String, String>, AppError> {
+pub(crate) fn foreign_shared_notes(state: &AppState) -> Result<HashMap<String, String>, AppError> {
     Ok(state
         .crypto
         .session
@@ -998,6 +1040,174 @@ pub(crate) fn key_for_id(state: &AppState, kid: &str) -> Result<Option<[u8; 32]>
     Ok(s.items_keys.get(kid).copied())
 }
 
+fn decrypt_wrapped_key(
+    key: &[u8; 32],
+    envelope: &WrappedKeyEnvelope,
+    what: &str,
+) -> Result<[u8; 32], AppError> {
+    let raw = decrypt_bytes_with_key(key, envelope)?;
+    if raw.len() != 32 {
+        return Err(AppError::Crypto(format!("{what} is corrupted.")));
+    }
+    let mut out = [0_u8; 32];
+    out.copy_from_slice(&raw);
+    Ok(out)
+}
+
+/// Fill `items_keys` and resolve the active items key from a key recovered
+/// with a recovery code. The code may yield the current key (minted after the
+/// last rotation) or a retired key (minted before one). Retired keys walk the
+/// `next` links forward to the active key, then the `recovery` wraps fill the
+/// ring backwards; both directions may need more than one hop (C-04). A
+/// retired key with no complete chain to the current key is refused rather
+/// than mistaken for the active key and used to seal new notes.
+pub(crate) fn populate_key_ring_from_active(
+    state: &AppState,
+    manifest: &EncryptionManifest,
+    recovered_key: &[u8; 32],
+) -> Result<[u8; 32], AppError> {
+    let mut cursor = *recovered_key;
+    let mut walked: Vec<(String, [u8; 32])> = Vec::new();
+    loop {
+        let mut advanced = false;
+        for prev in &manifest.previous_keys {
+            if walked.iter().any(|(id, _)| id == &prev.id) {
+                continue;
+            }
+            let (Some(nonce), Some(cipher)) = (&prev.next_nonce, &prev.next_cipher) else {
+                continue;
+            };
+            let envelope = WrappedKeyEnvelope {
+                nonce: nonce.clone(),
+                cipher: cipher.clone(),
+            };
+            if let Ok(next) = decrypt_wrapped_key(&cursor, &envelope, "Wrapped successor key") {
+                walked.push((prev.id.clone(), cursor));
+                cursor = next;
+                advanced = true;
+                break;
+            }
+        }
+        if !advanced {
+            break;
+        }
+    }
+
+    // `password_check` is sealed under the active items key. A key that does
+    // not open it is not the active key (the chain is incomplete, e.g. a
+    // manifest rotated before the links existed and not yet repaired).
+    let check = decrypt_bytes_with_key(&cursor, &manifest.password_check).map_err(|_| {
+        AppError::Crypto(
+            "The recovery code opens a retired vault key that is not linked to the current \
+             key. Unlock once with the vault key to repair rotation links, then try again."
+                .into(),
+        )
+    })?;
+    if check != APP_PASSWORD_CHECK.as_bytes() {
+        return Err(AppError::Crypto(
+            "The recovery code opens a retired vault key that is not linked to the current \
+             key. Unlock once with the vault key to repair rotation links, then try again."
+                .into(),
+        ));
+    }
+
+    let mut available: Vec<[u8; 32]> = vec![cursor];
+    for (_, key) in &walked {
+        if !available.contains(key) {
+            available.push(*key);
+        }
+    }
+    let mut ring: std::collections::HashMap<String, [u8; 32]> = walked.into_iter().collect();
+    loop {
+        let mut progress = false;
+        for prev in &manifest.previous_keys {
+            if ring.contains_key(&prev.id) {
+                continue;
+            }
+            let (Some(nonce), Some(cipher)) = (&prev.recovery_nonce, &prev.recovery_cipher) else {
+                continue;
+            };
+            let envelope = WrappedKeyEnvelope {
+                nonce: nonce.clone(),
+                cipher: cipher.clone(),
+            };
+            for key in &available {
+                if let Ok(previous) =
+                    decrypt_wrapped_key(key, &envelope, "Wrapped previous recovery key")
+                {
+                    ring.insert(prev.id.clone(), previous);
+                    if !available.contains(&previous) {
+                        available.push(previous);
+                    }
+                    progress = true;
+                    break;
+                }
+            }
+        }
+        if !progress {
+            break;
+        }
+    }
+
+    let mut s = state.crypto.session.write().map_err(AppError::from)?;
+    for (id, key) in ring {
+        s.items_keys.insert(id, key);
+    }
+    if !manifest.current_key_id.is_empty() {
+        s.current_items_key_id = manifest.current_key_id.clone();
+    }
+    Ok(cursor)
+}
+
+/// Add the recovery links a rotated manifest written before C-04 lacks: the
+/// archived key under the active key (for a recovery code minted after the
+/// rotation) and the successor under the archived key (for a code minted
+/// before it). Only missing fields are written; existing wraps are kept, so
+/// this is idempotent and safe on every passphrase unlock. Returns whether the
+/// manifest changed and should be saved.
+pub(crate) fn ensure_previous_keys_recoverable(
+    manifest: &mut EncryptionManifest,
+    active_key: &[u8; 32],
+    kek: &[u8; 32],
+) -> Result<bool, AppError> {
+    let mut keys: Vec<[u8; 32]> = Vec::with_capacity(manifest.previous_keys.len());
+    for prev in &manifest.previous_keys {
+        let envelope = WrappedKeyEnvelope {
+            nonce: prev.nonce.clone(),
+            cipher: prev.cipher.clone(),
+        };
+        keys.push(decrypt_wrapped_key(kek, &envelope, "Wrapped previous key")?);
+    }
+    let mut changed = false;
+    let len = manifest.previous_keys.len();
+    for i in 0..len {
+        let needs_recovery = manifest.previous_keys[i].recovery_nonce.is_none()
+            || manifest.previous_keys[i].recovery_cipher.is_none();
+        if needs_recovery {
+            let wrapped = encrypt_bytes_with_key(active_key, &keys[i])?;
+            let prev = &mut manifest.previous_keys[i];
+            prev.recovery_nonce = Some(wrapped.nonce);
+            prev.recovery_cipher = Some(wrapped.cipher);
+            changed = true;
+        }
+        let needs_next = manifest.previous_keys[i].next_nonce.is_none()
+            || manifest.previous_keys[i].next_cipher.is_none();
+        if needs_next {
+            let successor = if i + 1 < len {
+                keys[i + 1]
+            } else {
+                *active_key
+            };
+            let wrapped = encrypt_bytes_with_key(&keys[i], &successor)?;
+            let prev = &mut manifest.previous_keys[i];
+            prev.next_nonce = Some(wrapped.nonce);
+            prev.next_cipher = Some(wrapped.cipher);
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
 /// Unwrap all `previous_keys` into the in-memory `items_keys` ring and cache
 /// the KEK in `master_key_cache` for rotation without re-prompting.
 pub(crate) fn populate_key_ring(
@@ -1011,15 +1221,45 @@ pub(crate) fn populate_key_ring(
             nonce: prev.nonce.clone(),
             cipher: prev.cipher.clone(),
         };
-        let key_bytes = decrypt_bytes_with_key(kek, &envelope)?;
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&key_bytes[..32]);
+        let key = decrypt_wrapped_key(kek, &envelope, "Wrapped previous key")?;
         s.items_keys.insert(prev.id.clone(), key);
     }
     if !manifest.current_key_id.is_empty() {
         s.current_items_key_id = manifest.current_key_id.clone();
     }
     s.master_key_cache = Some(*kek);
+    Ok(())
+}
+
+/// Archive `current_key` and install `new_key` in the manifest: the old key
+/// stays readable with the KEK (passphrase unlock) and with the new active key
+/// (recovery minted after the rotation), the new key is wrapped under the old
+/// one (recovery minted before it), and the password check follows the active
+/// key. Without the last step every unlock after a rotation rejected the new
+/// passphrase.
+pub(crate) fn archive_and_install_key(
+    manifest: &mut EncryptionManifest,
+    kek: &[u8; 32],
+    current_key_id: &str,
+    current_key: &[u8; 32],
+    new_key_id: &str,
+    new_key: &[u8; 32],
+) -> Result<(), AppError> {
+    let under_kek = encrypt_bytes_with_key(kek, current_key)?;
+    let under_new_active = encrypt_bytes_with_key(new_key, current_key)?;
+    let successor_under_old = encrypt_bytes_with_key(current_key, new_key)?;
+    manifest.previous_keys.push(PreviousWrappedKey {
+        id: current_key_id.to_string(),
+        nonce: under_kek.nonce,
+        cipher: under_kek.cipher,
+        recovery_nonce: Some(under_new_active.nonce),
+        recovery_cipher: Some(under_new_active.cipher),
+        next_nonce: Some(successor_under_old.nonce),
+        next_cipher: Some(successor_under_old.cipher),
+    });
+    manifest.wrapped_key = encrypt_bytes_with_key(kek, new_key)?;
+    manifest.password_check = encrypt_bytes_with_key(new_key, APP_PASSWORD_CHECK.as_bytes())?;
+    manifest.current_key_id = new_key_id.to_string();
     Ok(())
 }
 
@@ -1050,18 +1290,19 @@ pub(crate) fn rotate_items_key(app: &AppHandle, state: &AppState) -> Result<(), 
     let mut manifest = load_encryption_manifest(&manifest_path)?
         .ok_or_else(|| AppError::Crypto("Encryption manifest is missing".into()))?;
 
-    let wrapped_old = encrypt_bytes_with_key(&kek, &current_key)?;
-    manifest.previous_keys.push(PreviousWrappedKey {
-        id: current_key_id.clone(),
-        nonce: wrapped_old.nonce,
-        cipher: wrapped_old.cipher,
-    });
-
     let new_key = random_key();
     let new_key_id = generate_key_id();
-    let wrapped_new = encrypt_bytes_with_key(&kek, &new_key)?;
-    manifest.wrapped_key = wrapped_new;
-    manifest.current_key_id = new_key_id.clone();
+    // C-04: the old key is archived under both the KEK and the new active key,
+    // the new key is linked under the old one for codes minted before this
+    // rotation, and the password check moves to the new active key.
+    archive_and_install_key(
+        &mut manifest,
+        &kek,
+        &current_key_id,
+        &current_key,
+        &new_key_id,
+        &new_key,
+    )?;
 
     // Same migration barrier as the join path: it is held across
     // re-encryption, the in-memory swap and manifest persistence, so no
@@ -1077,7 +1318,9 @@ pub(crate) fn rotate_items_key(app: &AppHandle, state: &AppState) -> Result<(), 
             &manifest,
             |session| {
                 // Keep the old key in the in-memory ring for lookups this session.
-                session.items_keys.insert(current_key_id.clone(), current_key);
+                session
+                    .items_keys
+                    .insert(current_key_id.clone(), current_key);
                 session.app_data_key = Some(new_key);
                 session.current_items_key_id = new_key_id.clone();
             },
@@ -1089,6 +1332,12 @@ pub(crate) fn rotate_items_key(app: &AppHandle, state: &AppState) -> Result<(), 
     for path in backups {
         let _ = std::fs::remove_file(path);
     }
+
+    // Folder peers derive the items key from keyParams.json: leaving the old
+    // wrapped key there after a rotation makes them decrypt new rows with the
+    // retired key. Publish the new wrap only once the local swap is durable.
+    let rotated_params = key_params_from_manifest(&manifest)?;
+    write_rotated_key_params(app, state, &rotated_params, &current_key, &kek)?;
 
     Ok(())
 }
@@ -1350,10 +1599,7 @@ mod tests {
         // Same vault: allowed (idempotent republish).
         assert!(key_params_overwrite_allowed(Some(&params_a), &manifest_a));
         // Foreign vault: refused so its wrapped items key is not clobbered.
-        assert!(!key_params_overwrite_allowed(
-            Some(&params_b),
-            &manifest_a
-        ));
+        assert!(!key_params_overwrite_allowed(Some(&params_b), &manifest_a));
     }
 
     #[test]
@@ -1396,17 +1642,18 @@ mod tests {
             id: generate_key_id(),
             nonce: previous_wrapped.nonce,
             cipher: previous_wrapped.cipher,
+            recovery_nonce: None,
+            recovery_cipher: None,
+            next_nonce: None,
+            next_cipher: None,
         });
         let recovery_code = generate_recovery_code(&mut manifest, &data_key).expect("recovery");
         let password_check_before = manifest.password_check.clone();
         let recovery_before = manifest.recovery_kek.clone();
 
-        let (rewrapped, new_data_key, new_kek) = rewrap_encryption_manifest(
-            &manifest,
-            "old-passphrase",
-            "new-passphrase",
-        )
-        .expect("rewrap");
+        let (rewrapped, new_data_key, new_kek) =
+            rewrap_encryption_manifest(&manifest, "old-passphrase", "new-passphrase")
+                .expect("rewrap");
 
         assert_eq!(new_data_key, data_key);
         assert_ne!(new_kek, old_kek);
@@ -1434,7 +1681,10 @@ mod tests {
             previous_key.to_vec()
         );
         assert_eq!(rewrapped.password_check.nonce, password_check_before.nonce);
-        assert_eq!(rewrapped.password_check.cipher, password_check_before.cipher);
+        assert_eq!(
+            rewrapped.password_check.cipher,
+            password_check_before.cipher
+        );
         match (&rewrapped.recovery_kek, &recovery_before) {
             (Some(actual), Some(expected)) => {
                 assert_eq!(actual.nonce, expected.nonce);

@@ -104,6 +104,7 @@
 
             <home-note-masonry
               :notes="notes[name] || []"
+              :date-key="state.sortBy === 'updatedAt' ? 'updatedAt' : 'createdAt'"
               :selected-items="selectedItems"
               :selection-mode="selectionMode"
               :pulse="isFiltering"
@@ -158,7 +159,6 @@
       @clear="clearSelection"
     />
     <join-invite-dialog
-      v-if="paidFeaturesEnabled"
       :show="showJoinDialog"
       :token="joinToken"
       @close="closeJoinDialog"
@@ -194,7 +194,6 @@ import JoinInviteDialog from '../components/app/JoinInviteDialog.vue';
 import { isMobileRuntime } from '@/lib/tauri/runtime';
 import { foldState } from '@/lib/foldable';
 import { useSelectionBar } from '@/composable/useSelectionBar';
-import { PAID_FEATURES_ENABLED } from '@/utils/paid-features';
 
 export default {
   components: {
@@ -226,12 +225,23 @@ export default {
       sortOrder: 'asc',
     });
 
+    // The note list has no paging yet, so one query has to return the whole
+    // vault: a low ceiling silently hid notes (C-75).
+    const LIST_LIMIT = 2000;
+
     const { results: searchResults } = useSearchResults(
       toRef(state, 'query'),
       computed(() => ({
         label: state.activeLabel,
-        folderId: null,
-        limit: 50,
+        // The list shows the vault root, so a note that lives in a folder is
+        // not listed twice. The archive is different: it has to show every
+        // archived note wherever it lives, so it asks for no folder scope.
+        folderId: route.query.archived === 'true' ? undefined : null,
+        // The list has no paging, so this is the whole list's ceiling: at 50 a
+        // vault of 243 root notes showed the first 50 and the archive the first
+        // 50 of 148, with no way to reach the rest (C-75). Raise the ceiling
+        // until the list pages properly.
+        limit: LIST_LIMIT,
       })),
     );
 
@@ -369,13 +379,12 @@ export default {
     const showCustomizeModal = ref(false);
     const customizeFolder = ref(null);
 
-    const paidFeaturesEnabled = PAID_FEATURES_ENABLED;
     const showJoinDialog = ref(false);
     const joinToken = ref('');
     watch(
       () => route.query.join,
       (token) => {
-        if (paidFeaturesEnabled && typeof token === 'string' && token) {
+        if (typeof token === 'string' && token) {
           joinToken.value = token;
           showJoinDialog.value = true;
         } else if (token) {
@@ -419,7 +428,6 @@ export default {
       showCustomizeModal,
       customizeFolder,
       openCustomizeFor,
-      paidFeaturesEnabled,
       showJoinDialog,
       joinToken,
       closeJoinDialog,

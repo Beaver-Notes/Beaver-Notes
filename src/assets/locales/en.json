@@ -57,6 +57,7 @@
   "deleteAction": "This action cannot be undone",
   "deleteItem": "Delete this item?",
   "deleteItems": "Delete {count} items?",
+  "bulkDeleteFailed": "Couldn't delete {count} items. They remain selected so you can retry.",
   "duplicate": "Duplicate",
   "isLocked": "This note is locked",
   "keyFail": "Vault key setup cancelled. Note cannot be locked.",
@@ -925,6 +926,7 @@
   "noActivity": "No activity yet",
   "newer": "Newer version",
   "older": "Older version",
+  "showOlder": "Show older versions",
   "timeline": "Version timeline",
   "yesterday": "Yesterday"
  },
@@ -1082,6 +1084,7 @@
   "signInBody": "A Beaver Account is optional. Without one, your notes stay on this device only.",
   "signInHeading": "Sign in to sync across devices.",
   "signOutBody": "You can sign back in at any time. Local notes stay on this device.",
+  "signOutKeepBody": "Signing out stops syncing. The {count} note(s) on this device stay here, and changes sync again when you sign back in.",
   "signOutTitle": "Sign out?",
   "vaultDetected": "Vault detected",
   "vaultImported": "Vault imported",

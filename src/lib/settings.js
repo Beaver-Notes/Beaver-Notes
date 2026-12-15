@@ -1,12 +1,17 @@
 import { useStorage } from './storage';
+import { IS_TEST_BUILD, LOCAL_SYNC_API_URL } from './server-url';
 
 const settingsStorage = useStorage('settings');
 
-// Same source of truth as the API client: a build pointed at another server
-// (self-hosted, or a dev rig) must not show the vendor URL in onboarding.
+// Direct member read: Vite replaces `import.meta.env.VITE_*` at build time,
+// but not an optional-chained read, which kept the vendor URL in every build.
+// A dev or duo build defaults to the local test API, not the vendor one: built
+// by hand (no `.env.development`), the store otherwise pointed every request
+// at production and the client's own guard refused them.
 export const DEFAULT_SERVER_URL =
-  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_BEAVER_SYNC_API_URL) ||
-  'https://api.beavernotes.com';
+  (typeof import.meta !== 'undefined' &&
+    import.meta.env.VITE_BEAVER_SYNC_API_URL) ||
+  (IS_TEST_BUILD ? LOCAL_SYNC_API_URL : 'https://api.beavernotes.com');
 
 export const DEFAULT_UI_FONT_STACK =
   "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif";
@@ -164,6 +169,28 @@ const settingDefs = {
     defaultValue: '',
     parse: String,
   },
+  // One-time repairs. They belong in this table like every other setting so a
+  // read goes through the mirror fallback and a write is validated: written raw
+  // through `useStorage`, a marker that a corrupt store lost read back as
+  // "not done" and the repair repeated on every launch (C-83).
+  // The key is the marker's own name: the older builds wrote it raw under that
+  // string, and `setSetting` stores the key itself, so a camelCase alias would
+  // miss the value already on disk.
+  stranded_repair_done: {
+    legacyKey: 'stranded_repair_done',
+    defaultValue: false,
+    parse: (value) => value === true || value === 'true',
+  },
+  legacy_timestamps_repair_done: {
+    legacyKey: 'legacy_timestamps_repair_done',
+    defaultValue: false,
+    parse: (value) => value === true || value === 'true',
+  },
+  preview_backfill_done: {
+    legacyKey: 'preview_backfill_done',
+    defaultValue: false,
+    parse: (value) => value === true || value === 'true',
+  },
 };
 
 // Per-instance namespace for the localStorage settings mirror. Both the real app
@@ -236,6 +263,49 @@ function hasMirroredValue(key) {
   return localStorage.getItem(mirrorKey(legacyKey)) != null;
 }
 
+// A corrupt settings store must not take the user's preferences with it. The
+// native side keeps the broken file byte-for-byte beside a fresh store and
+// writes this marker into it; the first hydration restores the mirrored values
+// into the new store, then removes the marker (C-65). The mirror is also the
+// fallback while a store cannot be read for any other reason: it holds the last
+// value this install wrote, so reads answer from it and writes apply now and
+// survive the next launch.
+export const SETTINGS_RECOVERY_MARKER = '__beaver_settings_recovered__';
+let storeFailureReported = false;
+
+function reportStoreFailure(err) {
+  if (storeFailureReported) return;
+  storeFailureReported = true;
+  const message = err?.message || err;
+  console.warn('[settings] store unavailable, using the mirrored values:', message);
+}
+
+// The mirror is namespaced by data dir and that namespace is applied in the
+// background at boot (`index.js`), so a fallback read can land before it is set.
+// It scans for the key instead of resolving the namespace: the data dir itself
+// is answered by the backend through this same store, and waiting for it here
+// would make the fallback depend on the call that just failed. One webview has
+// one data dir, so the suffixed key it finds belongs to this instance.
+function readMirroredSettingEntry(key) {
+  const { legacyKey, parse } = getSettingDef(key);
+  const direct = localStorage.getItem(mirrorKey(legacyKey));
+  if (direct != null) return parse(direct);
+  const suffix = `::${legacyKey}`;
+  for (let i = 0; i < localStorage.length; i++) {
+    const stored = localStorage.key(i);
+    if (!stored || !stored.endsWith(suffix)) continue;
+    const raw = localStorage.getItem(stored);
+    if (raw != null) return parse(raw);
+  }
+  return undefined;
+}
+
+function readMirroredSetting(key) {
+  const { defaultValue } = getSettingDef(key);
+  const value = readMirroredSettingEntry(key);
+  return value === undefined ? defaultValue : value;
+}
+
 export async function getSetting(key) {
   const { defaultValue } = getSettingDef(key);
 
@@ -245,9 +315,19 @@ export async function getSetting(key) {
     return getSettingSync(key);
   }
 
-  const value = await settingsStorage.get(key, null);
+  let value;
+  try {
+    value = await settingsStorage.get(key, null);
+  } catch (err) {
+    reportStoreFailure(err);
+    return readMirroredSetting(key);
+  }
   if (value == null) {
-    await settingsStorage.set(key, defaultValue);
+    try {
+      await settingsStorage.set(key, defaultValue);
+    } catch (err) {
+      reportStoreFailure(err);
+    }
     mirrorToLocalStorage(key, defaultValue);
     return defaultValue;
   }
@@ -255,9 +335,39 @@ export async function getSetting(key) {
   return value;
 }
 
+// A settings write resolves its store when the native command runs, not when the
+// call is made: a write started just before a workspace switch therefore lands
+// in the *newly* active workspace's settings. Track every write in flight so a
+// switch can wait for them first (C-84).
+const pendingStoreWrites = new Set();
+
+/// Resolve once every settings write started before this call has settled.
+/// A caller about to change workspace awaits this, so a pending write cannot
+/// land in the arriving workspace's store.
+export async function flushSettingsWrites() {
+  if (pendingStoreWrites.size === 0) return;
+  // A copy: each write removes itself from the set as it settles.
+  await Promise.allSettled(Array.from(pendingStoreWrites));
+}
+
 export async function setSetting(key, value) {
   mirrorToLocalStorage(key, value);
-  await settingsStorage.set(key, value);
+  const write = (async () => {
+    try {
+      await settingsStorage.set(key, value);
+    } catch (err) {
+      // The mirror already holds the new value, so the change applies now and
+      // survives the next launch through the hydration fallback. Rejecting would
+      // only make every caller log a write the user cannot do anything about.
+      reportStoreFailure(err);
+    }
+  })();
+  pendingStoreWrites.add(write);
+  try {
+    await write;
+  } finally {
+    pendingStoreWrites.delete(write);
+  }
   return value;
 }
 
@@ -267,11 +377,95 @@ export async function setSetting(key, value) {
 // and hydrating that back would persist the wrong preference over the real one.
 async function readSettingFromStore(key) {
   const { defaultValue } = getSettingDef(key);
-  const value = await settingsStorage.get(key, null);
-  return value == null ? defaultValue : value;
+  try {
+    const value = await settingsStorage.get(key, null);
+    return value == null ? defaultValue : value;
+  } catch (err) {
+    // No store to be authoritative about: the mirror is the only value left,
+    // and a corrupt store must not boot the app on defaults (C-65).
+    reportStoreFailure(err);
+    return readMirroredSetting(key);
+  }
+}
+
+// After the native guard replaces a corrupt store, the fresh one is empty and
+// the mirror is the only copy of the user's preferences. Write those back
+// before anything reads defaults over them. Returns the restored entries, or
+// null when this was not a recovery boot (the normal path).
+async function restoreMirrorAfterRecovery(keys) {
+  let backupPath;
+  try {
+    backupPath = await settingsStorage.get(SETTINGS_RECOVERY_MARKER, null);
+  } catch (err) {
+    reportStoreFailure(err);
+    return null;
+  }
+  if (!backupPath) return null;
+
+  const entries = [];
+  for (const key of keys) {
+    const def = getSettingDef(key);
+    const mirrored = readMirroredSettingEntry(key);
+    const value = mirrored === undefined ? def.defaultValue : mirrored;
+    mirrorToLocalStorage(key, value);
+    try {
+      // Persist into the fresh store so the next launch reads it as usual.
+      await settingsStorage.set(key, value);
+    } catch (err) {
+      reportStoreFailure(err);
+    }
+    entries.push([key, value]);
+  }
+  const allKeys = Object.keys(settingDefs);
+  if (keys.length >= allKeys.length) {
+    try {
+      await settingsStorage.delete(SETTINGS_RECOVERY_MARKER);
+    } catch (err) {
+      reportStoreFailure(err);
+    }
+  }
+  console.warn(
+    '[settings] recovered a corrupt settings store from the mirrored values; the old file was kept at:',
+    backupPath,
+  );
+  return Object.fromEntries(entries);
+}
+
+/**
+ * Whether this install already completed onboarding. The flag lives in the
+ * settings store, which can be corrupt (C-65) or lose the value across a
+ * namespace change (C-49). A configured vault is proof enough: only the wizard
+ * creates one, so an install that has it must not be sent to onboarding over
+ * its own notes. Callers that gate a boot decision use this instead of the
+ * raw flag.
+ */
+export async function hasCompletedOnboarding() {
+  try {
+    if (await getSetting('onboardingCompleted')) return true;
+  } catch (err) {
+    reportStoreFailure(err);
+  }
+  try {
+    const { encryptionIsConfigured } = await import(
+      '@/utils/crypto/encryption'
+    );
+    const configured = Boolean(await encryptionIsConfigured().catch(() => false));
+    if (configured) {
+      // A configured vault is proof enough that setup ran. Record it so a
+      // store that was repaired (and had no mirrored onboarding flag) does
+      // not send the next route through the wizard (C-65).
+      void setSetting('onboardingCompleted', true).catch(() => {});
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 export async function hydrateSettingsStore(keys = Object.keys(settingDefs)) {
+  const recovered = await restoreMirrorAfterRecovery(keys);
+  if (recovered) return recovered;
   const entries = await Promise.all(
     keys.map(async (key) => {
       try {

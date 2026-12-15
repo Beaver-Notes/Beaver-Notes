@@ -148,6 +148,9 @@ const commandAliases = {
   'workspace:getActive': 'workspace_get_active',
   'workspace:create': 'workspace_create',
   'workspace:registerCloud': 'workspace_register_cloud',
+  'workspace:adoptCloud': 'workspace_adopt_cloud',
+  'workspace:compare': 'workspace_compare',
+  'workspace:readSnapshots': 'workspace_read_snapshots',
   'workspace:switch': 'workspace_switch',
   'workspace:rename': 'workspace_rename',
   'workspace:detach': 'workspace_detach',
@@ -157,6 +160,8 @@ const commandAliases = {
   'workspace:restore': 'workspace_restore',
   'workspace:notesCopied': 'workspace_notes_copied',
   'workspace:markNotesCopied': 'workspace_mark_notes_copied',
+  'workspace:notesMerged': 'workspace_notes_merged',
+  'workspace:markNotesMerged': 'workspace_mark_notes_merged',
   'fetch_page_html': 'fetch_page_html',
   'get_pending_shares': 'get_pending_shares',
   'clear_pending_shares': 'clear_pending_shares',
@@ -503,10 +508,37 @@ function normalizePayload(channel: Channel, payload: Payload): Record<string, un
       return withKeyVariants('id', payload?.id ?? payload);
     case 'workspace:archivedList':
       return {};
+    case 'workspace:adoptCloud':
+      return {
+        id: payload?.id,
+        targetId: payload?.targetId,
+        target_id: payload?.targetId,
+        orgId: payload?.orgId ?? null,
+        org_id: payload?.orgId ?? null,
+        ownerId: payload?.ownerId ?? null,
+        owner_id: payload?.ownerId ?? null,
+        name: payload?.name ?? null,
+      };
+    case 'workspace:compare':
+      return {
+        localId: payload?.localId,
+        local_id: payload?.localId,
+        cloudId: payload?.cloudId,
+        cloud_id: payload?.cloudId,
+      };
+    case 'workspace:readSnapshots':
+      // The Rust command takes `note_ids`; the JS callers pass camelCase.
+      return {
+        id: payload?.id,
+        noteIds: payload?.noteIds ?? [],
+        note_ids: payload?.noteIds ?? [],
+      };
     case 'workspace:archive':
     case 'workspace:restore':
     case 'workspace:notesCopied':
     case 'workspace:markNotesCopied':
+    case 'workspace:notesMerged':
+    case 'workspace:markNotesMerged':
       return withKeyVariants('id', payload?.id ?? payload);
     default:
       return payload ?? {};

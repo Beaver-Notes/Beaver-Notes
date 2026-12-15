@@ -24,6 +24,7 @@ export function formatZoomLevel(level) {
   return Number(level).toFixed(2);
 }
 
+// A user choice: apply it and remember it.
 export async function setStoredZoomLevel(newZoomLevel) {
   zoomAppliedAtBoot = true;
   await setZoomLevel(newZoomLevel);
@@ -32,4 +33,19 @@ export async function setStoredZoomLevel(newZoomLevel) {
   await setSetting('zoomLevel', formattedZoomLevel);
 
   return formattedZoomLevel;
+}
+
+/**
+ * Boot: apply the stored zoom, never persist it.
+ *
+ * `getStoredZoomLevel()` reads the settings mirror, and the entry point runs
+ * before the mirror's per-instance namespace resolves — so it can only see the
+ * default, and `setStoredZoomLevel` then wrote that default over the user's
+ * choice (the same shape as C-60 on the theme: the zoom reset to 1.00 on every
+ * launch).
+ */
+export async function applyStoredZoomLevel(newZoomLevel) {
+  zoomAppliedAtBoot = true;
+  await setZoomLevel(newZoomLevel);
+  return formatZoomLevel(newZoomLevel);
 }

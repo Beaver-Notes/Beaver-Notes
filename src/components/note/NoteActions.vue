@@ -500,10 +500,11 @@ export default {
     } = useClipboard();
 
     const isAuthenticated = computed(() => accountStore.isAuthenticated);
+    // The release flag gates the paywall *teaser* only. History itself is a plan
+    // capability: a paid account on a shipped build must still see it, so this
+    // one is the plan's answer alone (`historyDays !== 0`).
     const paidFeaturesEnabled = PAID_FEATURES_ENABLED;
-    const canUseHistory = computed(
-      () => paidFeaturesEnabled && accountStore.canUseHistory,
-    );
+    const canUseHistory = computed(() => accountStore.canUseHistory);
     const paywallOpen = usePaywall().open;
     // ponytail: anonymous users keep the app fully usable — the lock only opens
     // the paywall, never blocks the editor itself.

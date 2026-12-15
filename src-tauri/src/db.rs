@@ -5,7 +5,7 @@ use r2d2_sqlite::SqliteConnectionManager;
 use rayon::prelude::*;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{Map, Value};
-use y_octo::{Doc, StateVector, Update, merge_updates_v1};
+use y_octo::{merge_updates_v1, Doc, StateVector, Update};
 
 use crate::shared::{
     decrypt_yjs_blob, encrypt_yjs_blob, is_encrypted_yjs_blob, ActivityEntry, AppError,
@@ -13,7 +13,7 @@ use crate::shared::{
 
 pub(crate) type DbPool = Pool<SqliteConnectionManager>;
 
-pub(crate) const SCHEMA_VERSION: i64 = 7;
+pub(crate) const SCHEMA_VERSION: i64 = 8;
 
 // ponytail: fixed per-note cap; a note edited for years would otherwise grow
 // this table without bound. 200 entries is far more than any UI scroll-back
@@ -22,7 +22,6 @@ pub(crate) const SCHEMA_VERSION: i64 = 7;
 pub(crate) const ACTIVITY_LOG_MAX_PER_NOTE: usize = 200;
 
 fn migrate(conn: &rusqlite::Connection, from: i64) -> Result<(), AppError> {
-
     if from < 1 {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS kv (
@@ -175,6 +174,24 @@ fn migrate(conn: &rusqlite::Connection, from: i64) -> Result<(), AppError> {
         .map_err(|e| AppError::Other(e.to_string()))?;
     }
 
+    // One row per link edge. The graph used to be a single kv blob rewritten
+    // whole on any change, so a save cost the entire vault's edges; with rows a
+    // save rewrites only the note it just saved, and backlinks are a query.
+    // Ids only, plaintext like note_content.note_id and note_owners: they are
+    // random, and an edge says nothing the note bodies do not already hold.
+    if from < 8 {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS note_links (
+              source_id TEXT NOT NULL,
+              target_id TEXT NOT NULL,
+              PRIMARY KEY (source_id, target_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_note_links_target
+              ON note_links(target_id);",
+        )
+        .map_err(|e| AppError::Other(e.to_string()))?;
+    }
+
     Ok(())
 }
 
@@ -187,10 +204,9 @@ pub(crate) fn workspace_has_notes(path: &Path) -> bool {
     if !path.exists() {
         return true; // no DB yet: keep the row rather than hide user data
     }
-    let Ok(conn) = rusqlite::Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) else {
+    let Ok(conn) =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    else {
         return true; // unreadable: keep it visible
     };
     ["yjs_snapshots", "note_content"].iter().any(|table| {
@@ -204,7 +220,10 @@ pub(crate) fn workspace_has_notes(path: &Path) -> bool {
     })
 }
 
-pub(crate) fn db_key_marker_set(conn: &rusqlite::Transaction<'_>, key_id: &str) -> Result<(), AppError> {
+pub(crate) fn db_key_marker_set(
+    conn: &rusqlite::Transaction<'_>,
+    key_id: &str,
+) -> Result<(), AppError> {
     conn.execute(
         "INSERT INTO db_key_marker (id, key_id) VALUES (1, ?1)
          ON CONFLICT(id) DO UPDATE SET key_id = excluded.key_id",
@@ -260,6 +279,16 @@ pub(crate) fn open_pool(path: &Path) -> Result<DbPool, AppError> {
     let current: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap_or(0);
+    // A file written by a newer build is refused, not opened: an older layout
+    // reading a newer one writes with its own semantics and corrupts it, and a
+    // downgrade is the usual way that happens (a release beside a beta). Nothing
+    // here may touch a version this build does not know.
+    if current > SCHEMA_VERSION {
+        return Err(AppError::Other(format!(
+            "This notes store was written by a newer Beaver Notes (schema {current}, this build knows {SCHEMA_VERSION}). Update the app instead of opening it with an older version."
+        )));
+    }
+
     if current < SCHEMA_VERSION {
         // Finding 9: these steps used to commit separately, so a crash between
         // the last DDL and the version write left the database at the old
@@ -376,9 +405,7 @@ pub(crate) fn reencrypt_payloads_for_key(
     loop {
         let rows: Vec<(i64, Vec<u8>)> = {
             let mut stmt = tx
-                .prepare(
-                    "SELECT id, data FROM note_content WHERE id > ?1 ORDER BY id LIMIT ?2",
-                )
+                .prepare("SELECT id, data FROM note_content WHERE id > ?1 ORDER BY id LIMIT ?2")
                 .map_err(err)?;
             let mapped = stmt
                 .query_map(params![last_id, BATCH], |r| {
@@ -459,7 +486,6 @@ fn open_kv_value(stored: Vec<u8>, enc_key: Option<[u8; 32]>) -> Result<String, A
 }
 
 pub(crate) fn kv_bytes(row: &rusqlite::Row, idx: usize) -> rusqlite::Result<Vec<u8>> {
-
     if let Ok(b) = row.get::<_, Vec<u8>>(idx) {
         return Ok(b);
     }
@@ -494,6 +520,53 @@ pub(crate) fn db_get(
         .optional()
         .map_err(|e| AppError::Other(e.to_string()))?;
     stored.map(|s| open_kv_value(s, enc_key)).transpose()
+}
+
+/// Replace one note's outgoing link rows in a single transaction, so a save
+/// leaves either the old edges or the new ones — never half of each.
+pub(crate) fn links_replace(
+    pool: &DbPool,
+    source_id: &str,
+    targets: &[String],
+) -> Result<(), AppError> {
+    let mut conn = pool.get().map_err(|e| AppError::Other(e.to_string()))?;
+    let tx = conn
+        .transaction()
+        .map_err(|e| AppError::Other(e.to_string()))?;
+    tx.execute(
+        "DELETE FROM note_links WHERE source_id = ?1",
+        params![source_id],
+    )
+    .map_err(|e| AppError::Other(e.to_string()))?;
+    {
+        let mut stmt = tx
+            .prepare("INSERT OR IGNORE INTO note_links (source_id, target_id) VALUES (?1, ?2)")
+            .map_err(|e| AppError::Other(e.to_string()))?;
+        for target in targets {
+            // A note linking itself, or an empty id, is not an edge.
+            if target.is_empty() || target == source_id {
+                continue;
+            }
+            stmt.execute(params![source_id, target])
+                .map_err(|e| AppError::Other(e.to_string()))?;
+        }
+    }
+    tx.commit().map_err(|e| AppError::Other(e.to_string()))
+}
+
+/// Every edge, for hydrating the in-memory link index at startup.
+pub(crate) fn links_all(pool: &DbPool) -> Result<Vec<(String, String)>, AppError> {
+    let conn = pool.get().map_err(|e| AppError::Other(e.to_string()))?;
+    let mut stmt = conn
+        .prepare("SELECT source_id, target_id FROM note_links")
+        .map_err(|e| AppError::Other(e.to_string()))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| AppError::Other(e.to_string()))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| AppError::Other(e.to_string()))
 }
 
 pub(crate) fn db_set(
@@ -620,8 +693,11 @@ pub(crate) fn note_owner_get(pool: &DbPool, note_id: &str) -> Option<String> {
 
 pub(crate) fn note_owner_forget(pool: &DbPool, note_id: &str) -> Result<(), AppError> {
     let conn = pool.get().map_err(|e| AppError::Other(e.to_string()))?;
-    conn.execute("DELETE FROM note_owners WHERE note_id = ?1", params![note_id])
-        .map_err(|e| AppError::Other(e.to_string()))?;
+    conn.execute(
+        "DELETE FROM note_owners WHERE note_id = ?1",
+        params![note_id],
+    )
+    .map_err(|e| AppError::Other(e.to_string()))?;
     Ok(())
 }
 
@@ -638,9 +714,7 @@ pub(crate) fn foreign_note_owners(
         .prepare("SELECT note_id, workspace_id FROM note_owners WHERE note_id != 'meta' AND workspace_id != '' AND workspace_id != ?1")
         .map_err(|e| AppError::Other(e.to_string()))?;
     let rows = stmt
-        .query_map(params![workspace_id], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
+        .query_map(params![workspace_id], |row| Ok((row.get(0)?, row.get(1)?)))
         .map_err(|e| AppError::Other(e.to_string()))?;
     let out: Result<HashMap<String, String>, _> = rows.collect();
     out.map_err(|e| AppError::Other(e.to_string()))
@@ -649,7 +723,9 @@ pub(crate) fn foreign_note_owners(
 /// Notes shared with other accounts whose collaboration key is not registered
 /// yet. The push defers these instead of sealing them with the account items key,
 /// which no peer could decrypt.
-pub(crate) fn expected_shared_notes(pool: &DbPool) -> Result<std::collections::HashSet<String>, AppError> {
+pub(crate) fn expected_shared_notes(
+    pool: &DbPool,
+) -> Result<std::collections::HashSet<String>, AppError> {
     let conn = pool.get().map_err(|e| AppError::Other(e.to_string()))?;
     let mut stmt = conn
         .prepare("SELECT note_id FROM note_owners WHERE shared = 1")
@@ -786,7 +862,9 @@ pub(crate) fn yjs_append(
     let mut conn = conn;
     // The row insert and the version bump share one transaction: a lost bump
     // would let the chunk index look current while the content moved on.
-    let tx = conn.transaction().map_err(|e| AppError::Other(e.to_string()))?;
+    let tx = conn
+        .transaction()
+        .map_err(|e| AppError::Other(e.to_string()))?;
     tx.execute(
         "INSERT INTO note_content (note_id, data, device, created_at) VALUES (?1, ?2, ?3, ?4)",
         rusqlite::params![
@@ -865,7 +943,6 @@ pub(crate) fn yjs_get_updates(
                 }
             },
             None if is_encrypted_yjs_blob(&blob) => {
-
                 return Err(AppError::EncryptionLocked);
             }
             None => result.push((id, blob)),
@@ -915,8 +992,7 @@ pub(crate) fn yjs_get_snapshot(
     // Highest row id the rebuilt snapshot covers; `rows` is id-ascending.
     let src_rowid = rows.last().map(|(id, _)| *id).unwrap_or(0);
     let blobs: Vec<&[u8]> = rows.iter().map(|(_, b)| b.as_slice()).collect();
-    let merged_update = merge_updates_v1(&blobs)
-        .map_err(|e| AppError::Other(e.to_string()))?;
+    let merged_update = merge_updates_v1(&blobs).map_err(|e| AppError::Other(e.to_string()))?;
     let snapshot = merged_update
         .encode_v1()
         .map_err(|e| AppError::Other(e.to_string()))?;
@@ -1431,7 +1507,9 @@ pub(crate) fn deleted_note_ids(pool: &DbPool, workspace_id: &str) -> Result<Vec<
         .prepare("SELECT DISTINCT note_id FROM deleted_notes WHERE workspace_id = ?1 OR workspace_id = ''")
         .map_err(|e| AppError::Other(e.to_string()))?;
     let rows = stmt
-        .query_map(rusqlite::params![workspace_id], |row| row.get::<_, String>(0))
+        .query_map(rusqlite::params![workspace_id], |row| {
+            row.get::<_, String>(0)
+        })
         .map_err(|e| AppError::Other(e.to_string()))?;
     let mut ids = Vec::new();
     for row in rows {
@@ -1527,6 +1605,38 @@ mod tests {
             .expect("clock ok")
             .as_nanos();
         std::env::temp_dir().join(format!("{prefix}-{ts}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn open_pool_refuses_a_newer_schema() {
+        // C-82: an older build opened a newer file and wrote it with its own
+        // layout. A version this build does not know is refused instead.
+        let root = unique_temp_dir("beaver-notes-db-newer");
+        let _ = fs::create_dir_all(&root);
+        let db_path = root.join("data.db");
+        {
+            let conn = rusqlite::Connection::open(&db_path).expect("open");
+            conn.execute_batch(&format!(
+                "CREATE TABLE kv (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+                 PRAGMA user_version = {};",
+                SCHEMA_VERSION + 1
+            ))
+            .expect("seed");
+        }
+
+        let err = open_pool(&db_path).expect_err("a newer store must be refused");
+        let message = err.to_string();
+        assert!(message.contains("newer Beaver Notes"), "{message}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn open_pool_accepts_this_schema() {
+        let root = unique_temp_dir("beaver-notes-db-current");
+        let _ = fs::create_dir_all(&root);
+        let db_path = root.join("data.db");
+        open_pool(&db_path).expect("a store of this version opens");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1655,11 +1765,21 @@ mod tests {
         }
 
         assert_eq!(reset_local_push_cursors(&pool).expect("reset"), 2);
-        assert!(db_get(&pool, "sync:local:pushed:n1", None).expect("get").is_none());
-        assert!(db_get(&pool, "sync:local:wseq:n1", None).expect("get").is_none());
-        assert!(db_get(&pool, "sync:cloud:pushed:n1", None).expect("get").is_some());
-        assert!(db_get(&pool, "sync:local:ckpt:n1", None).expect("get").is_some());
-        assert!(db_get(&pool, "sync:local:seen:abc", None).expect("get").is_some());
+        assert!(db_get(&pool, "sync:local:pushed:n1", None)
+            .expect("get")
+            .is_none());
+        assert!(db_get(&pool, "sync:local:wseq:n1", None)
+            .expect("get")
+            .is_none());
+        assert!(db_get(&pool, "sync:cloud:pushed:n1", None)
+            .expect("get")
+            .is_some());
+        assert!(db_get(&pool, "sync:local:ckpt:n1", None)
+            .expect("get")
+            .is_some());
+        assert!(db_get(&pool, "sync:local:seen:abc", None)
+            .expect("get")
+            .is_some());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1916,8 +2036,8 @@ mod tests {
 
     #[test]
     fn compact_accepts_covering_snapshot() {
-        use yrs::{Doc, ReadTxn, StateVector, Transact};
         use yrs::updates::decoder::Decode;
+        use yrs::{Doc, ReadTxn, StateVector, Transact};
         let (pool, root) = test_pool("beaver-notes-db-compact-ok");
         let a = seed_update("hello");
         let b = seed_update("world");
@@ -1943,8 +2063,8 @@ mod tests {
     /// folds the rows into an equivalent snapshot.
     #[test]
     fn content_version_tracks_appends_but_not_compaction() {
-        use yrs::{Doc, ReadTxn, StateVector, Transact};
         use yrs::updates::decoder::Decode;
+        use yrs::{Doc, ReadTxn, StateVector, Transact};
         let (pool, root) = test_pool("beaver-notes-db-content-version");
         assert_eq!(yjs_content_version(&pool, "n1").expect("unknown note"), 0);
 
@@ -1966,7 +2086,10 @@ mod tests {
 
         let b = seed_update("world");
         yjs_append(&pool, "n1", &b, "devB", None).expect("append b");
-        assert_eq!(yjs_content_version(&pool, "n1").expect("after second append"), 2);
+        assert_eq!(
+            yjs_content_version(&pool, "n1").expect("after second append"),
+            2
+        );
 
         // The batch append path bumps the version as well.
         let ids = vec!["n2".to_string()];
@@ -2040,9 +2163,11 @@ mod tests {
 
         let conn = pool.get().expect("conn");
         let kv: Vec<u8> = conn
-            .query_row("SELECT value FROM kv WHERE key = 'ae:4:notes.demo'", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT value FROM kv WHERE key = 'ae:4:notes.demo'",
+                [],
+                |r| r.get(0),
+            )
             .expect("kv row");
         assert_eq!(open_kv_value(kv, Some(new)).expect("open new"), "{\"a\":1}");
 
@@ -2074,7 +2199,10 @@ mod tests {
         yjs_append(&pool, "n2", &foreign_plain, "devA", Some(foreign)).expect("append foreign");
 
         let migrated = reencrypt_payloads_for_key(&pool, &old, &new, None).expect("migrate");
-        assert_eq!(migrated, 1, "only the row encrypted under old_key is rewritten");
+        assert_eq!(
+            migrated, 1,
+            "only the row encrypted under old_key is rewritten"
+        );
 
         let foreign_rows = yjs_get_updates(&pool, "n2", Some(foreign)).expect("read foreign");
         assert_eq!(foreign_rows.len(), 1, "foreign row must be left intact");
@@ -2195,13 +2323,65 @@ mod tests {
         let rows = activity_list(&pool, "n1", 10_000, None).expect("list");
         assert_eq!(rows.len(), ACTIVITY_LOG_MAX_PER_NOTE, "cap enforced");
         assert_eq!(rows[0].id, format!("e{:04}", total - 1), "newest kept");
-        assert_eq!(rows.last().unwrap().id, format!("e{:04}", 5), "oldest dropped");
+        assert_eq!(
+            rows.last().unwrap().id,
+            format!("e{:04}", 5),
+            "oldest dropped"
+        );
 
         // Another note's rows are never pruned by this note's activity.
         activity_append(&pool, &[activity_entry("keep", "n2", 1)]).expect("append n2");
         let other = activity_list(&pool, "n2", 10_000, None).expect("list n2");
         assert_eq!(other.len(), 1);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn link_edges_replace_per_note_and_survive_a_reopen() {
+        let root = unique_temp_dir("beaver-notes-links");
+        let _ = fs::create_dir_all(&root);
+        let db_path = root.join("data.db");
+        {
+            let pool = open_pool(&db_path).expect("pool");
+            links_replace(&pool, "src-a", &["t1".to_string(), "t2".to_string()]).expect("edges a");
+            links_replace(&pool, "src-b", &["t2".to_string()]).expect("edges b");
+            let mut all = links_all(&pool).expect("all");
+            all.sort();
+            assert_eq!(
+                all,
+                vec![
+                    ("src-a".to_string(), "t1".to_string()),
+                    ("src-a".to_string(), "t2".to_string()),
+                    ("src-b".to_string(), "t2".to_string()),
+                ]
+            );
+
+            // A save replaces only that note's edges; the other note keeps its own.
+            links_replace(&pool, "src-a", &["t2".to_string()]).expect("replace a");
+            let mut after = links_all(&pool).expect("all");
+            after.sort();
+            assert_eq!(
+                after,
+                vec![
+                    ("src-a".to_string(), "t2".to_string()),
+                    ("src-b".to_string(), "t2".to_string()),
+                ]
+            );
+
+            // Emptying a note drops its edges, and a self-link is not an edge.
+            links_replace(&pool, "src-a", &[]).expect("clear a");
+            links_replace(&pool, "src-c", &["src-c".to_string()]).expect("self");
+            let cleared = links_all(&pool).expect("all");
+            assert_eq!(cleared, vec![("src-b".to_string(), "t2".to_string())]);
+        }
+
+        // Rows are durable: the old whole-graph blob was only written on load.
+        let pool = open_pool(&db_path).expect("reopen");
+        assert_eq!(
+            links_all(&pool).expect("after reopen"),
+            vec![("src-b".to_string(), "t2".to_string())]
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

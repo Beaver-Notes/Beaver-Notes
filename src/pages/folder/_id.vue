@@ -157,6 +157,7 @@
 
             <home-note-masonry
               :notes="notes[name]"
+              :date-key="state.sortBy === 'updatedAt' ? 'updatedAt' : 'createdAt'"
               :selected-items="selectedItems"
               :selection-mode="selectionMode"
               :pulse="isFiltering"

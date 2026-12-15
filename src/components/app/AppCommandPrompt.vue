@@ -43,7 +43,7 @@
             class="flex items-center gap-2 px-2 py-2 border-neutral-100 dark:border-neutral-800 overflow-x-auto no-scrollbar"
           >
             <ui-button type="button" class="shrink-0" @click="toggleTitleOnly">
-              <v-remixicon name="riHeading" size="20" class="mr-2 rtl:ml-2" />
+              <v-remixicon name="riHeading" size="20" />
               {{ translations.commandPrompt.titleOnly || 'Title only' }}
             </ui-button>
             <ui-button
@@ -51,11 +51,7 @@
               class="shrink-0"
               @click="toggleFoldersOnly"
             >
-              <v-remixicon
-                name="riFolderLine"
-                size="20"
-                class="mr-2 rtl:ml-2"
-              />
+              <v-remixicon name="riFolderLine" size="20" />
               {{ translations.commandPrompt.foldersOnly || 'Folders' }}
             </ui-button>
             <ui-select

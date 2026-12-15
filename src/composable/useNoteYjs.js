@@ -18,6 +18,7 @@ import {
 } from '@/lib/yjs/chunk-store.js';
 import { shouldChunkDoc } from '@/lib/yjs/chunking.js';
 import { queueSyncWrite } from '@/utils/sync/pending-writes.js';
+import { markNoteEdited } from '@/utils/sync/history-edits.js';
 import { isEncryptedContent } from '@/utils/crypto/encryption.js';
 import {
   getDeviceId,
@@ -35,7 +36,7 @@ import { commands } from '@/lib/tauri/bindings';
 import { speed } from '@/utils/speed.js';
 
 export { registerActiveDoc, applyRemote } from '@/lib/yjs/shared.js';
-import { registerActiveDoc, unregisterActiveDoc, getActiveDoc } from '@/lib/yjs/shared.js';
+import { registerActiveDoc, unregisterActiveDoc, getActiveDoc, onRemoteApplied } from '@/lib/yjs/shared.js';
 
 const MAX_WRITE_RETRIES = 3;
 const WRITE_RETRY_DELAY_MS = 200;
@@ -251,6 +252,10 @@ async function persistUpdate(noteId, update) {
     return false;
   }
   queueSyncWrite(noteId);
+  // A locally persisted update is a user edit: only those become versions.
+  // Sync also pushes chunk re-seeds, manifest bumps and echoes, and committing
+  // those filled history with entries nobody made.
+  markNoteEdited(noteId);
   return true;
 }
 
@@ -342,6 +347,17 @@ export function useNoteYjs() {
       rebuilding = false;
     }
   }
+
+  // Refresh the chunk index after a *received* change too, not only after a
+  // local flush. A device that only pulls never runs the local persist path, so
+  // its index stayed at whatever version it was last built from while the note
+  // moved on, and every open fell back to the whole-document snapshot decode.
+  // `scheduleChunkRebuild` is debounced, single-flight and returns immediately
+  // when the index is already current, so this costs nothing in the common case.
+  const stopRemoteApplied = onRemoteApplied((noteId) => {
+    if (disposed) return;
+    if (noteId === currentNoteId && currentDoc) scheduleChunkRebuild();
+  });
 
   function enqueueUpdate(noteId, update) {
     if (!noteId) return;
@@ -751,6 +767,7 @@ export function useNoteYjs() {
       clearTimeout(rebuildTimer);
       rebuildTimer = null;
     }
+    stopRemoteApplied();
     if (retryTimer) {
       clearTimeout(retryTimer);
       retryTimer = null;

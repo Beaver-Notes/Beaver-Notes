@@ -17,8 +17,18 @@ export function buildPath(...parts) {
   const sep = pathSeparator(source);
   const first = source[0].replace(/\\/g, '/');
   const driveMatch = first.match(/^([A-Za-z]:)(\/.*)?$/);
-  const isAbsolute = first.startsWith('/') || Boolean(driveMatch);
-  const prefix = driveMatch ? driveMatch[1] : isAbsolute ? sep : '';
+  // A UNC share (`\\\\server\\share`) keeps both leading separators. With one it
+  // means "root of the current drive", so every note joined onto a network
+  // folder would land outside it (measured on the client, 2026-12-10).
+  const isUnc = /^\/\/[^/]/.test(first);
+  const isAbsolute = first.startsWith('/') || Boolean(driveMatch) || isUnc;
+  const prefix = driveMatch
+    ? driveMatch[1]
+    : isUnc
+      ? sep + sep
+      : isAbsolute
+        ? sep
+        : '';
   const stack = [];
 
   source.forEach((part) => {
@@ -39,7 +49,10 @@ export function buildPath(...parts) {
 
   const body = stack.join(sep);
   if (!prefix) return body;
-  if (!body) return prefix;
+  // A bare drive (`C:`) is the *current directory* of that drive, not its root:
+  // returning it would make every later join relative to wherever the process
+  // happens to be. The root needs the separator (`C:\`).
+  if (!body) return driveMatch ? `${prefix}${sep}` : prefix;
   return prefix.endsWith(sep) ? `${prefix}${body}` : `${prefix}${sep}${body}`;
 }
 
