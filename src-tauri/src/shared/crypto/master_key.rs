@@ -665,6 +665,11 @@ const PORTAL_SECRET_FILE: &str = "master.key.portal";
 #[cfg(target_os = "linux")]
 static PORTAL_KEK: Mutex<Option<[u8; 32]>> = Mutex::new(None);
 
+/// Why the portal gave no secret, so a failed probe does not re-ask it. Only
+/// for this launch: the next one asks again, since the portal may be up by then.
+#[cfg(target_os = "linux")]
+static PORTAL_KEK_FAILURE: Mutex<Option<String>> = Mutex::new(None);
+
 #[cfg(target_os = "linux")]
 fn portal_secret_path() -> Result<PathBuf, AppError> {
     Ok(app_data_dir()?.join(PORTAL_SECRET_FILE))
@@ -674,9 +679,7 @@ fn portal_secret_path() -> Result<PathBuf, AppError> {
 /// sandbox there is no per-app secret to ask for.
 #[cfg(target_os = "linux")]
 fn portal_app_id() -> Option<String> {
-    std::env::var("FLATPAK_ID")
-        .ok()
-        .filter(|id| !id.is_empty())
+    std::env::var("FLATPAK_ID").ok().filter(|id| !id.is_empty())
 }
 
 /// Expand the opaque secret into a 32-byte KEK: it is high-entropy per-install
@@ -694,13 +697,7 @@ fn portal_kek_from_secret(secret: &[u8]) -> Result<[u8; 32], AppError> {
 /// the write end when done (empty if it refused); a deadline catches a hang.
 #[cfg(target_os = "linux")]
 fn read_portal_secret() -> Result<Vec<u8>, AppError> {
-    use std::{
-        collections::HashMap,
-        io::Read,
-        os::fd::OwnedFd,
-        sync::mpsc,
-        time::Duration,
-    };
+    use std::{collections::HashMap, io::Read, os::fd::OwnedFd, sync::mpsc, time::Duration};
     use zbus::zvariant::{OwnedFd as PortalFd, Value};
 
     let (mut reader, writer) = std::os::unix::net::UnixStream::pair()?;
@@ -747,13 +744,46 @@ fn portal_kek() -> Result<[u8; 32], AppError> {
             return Ok(kek);
         }
     }
-    let secret = read_portal_secret()?;
-    let kek = portal_kek_from_secret(&secret)?;
+    {
+        // `is_alive` runs this on every availability probe, and `read_portal_secret`
+        // is a blocking round trip with a five-second deadline. A portal that did
+        // not answer once does not answer on the next probe either, so report the
+        // same failure instead of blocking the caller again.
+        let guard = PORTAL_KEK_FAILURE
+            .lock()
+            .map_err(|_| AppError::Other("Portal KEK lock poisoned".into()))?;
+        if let Some(reason) = guard.as_ref() {
+            return Err(AppError::Other(reason.clone()));
+        }
+    }
+    let secret = match read_portal_secret() {
+        Ok(secret) => secret,
+        Err(err) => {
+            record_portal_failure(&err.to_string());
+            return Err(err);
+        }
+    };
+    let kek = match portal_kek_from_secret(&secret) {
+        Ok(kek) => kek,
+        Err(err) => {
+            record_portal_failure(&err.to_string());
+            return Err(err);
+        }
+    };
     let mut guard = PORTAL_KEK
         .lock()
         .map_err(|_| AppError::Other("Portal KEK lock poisoned".into()))?;
     *guard = Some(kek);
     Ok(kek)
+}
+
+/// Remember, for this launch, why the portal produced no KEK.
+#[cfg(target_os = "linux")]
+fn record_portal_failure(reason: &str) {
+    crate::rs_log!("[master_key] portal secret unavailable: {reason}");
+    if let Ok(mut guard) = PORTAL_KEK_FAILURE.lock() {
+        *guard = Some(reason.to_string());
+    }
 }
 
 /// Flatpak's OS-backed store: only the wrapped key is written, and the secret
@@ -772,21 +802,22 @@ impl MasterKeyBackend for PortalSecretBackend {
         if !enc_path.exists() {
             return Ok(None);
         }
-        // A changed secret (reinstall) can't open the blob: report empty so the
-        // encrypted file re-anchors, never mint over it.
+        // A blob that exists and does not open is a hard error, never "no key":
+        // `is_alive` only proves the portal answers, not that its secret still
+        // opens this file, so reporting empty would let `select_key_from_backends`
+        // mint a fresh master key over every blob this one wraps. That is the
+        // rule the encrypted-file backend follows below.
         let kek = portal_kek()?;
         let raw = fs::read_to_string(&enc_path)?;
         let env: WrappedKeyEnvelope = serde_json::from_str(&raw)?;
-        match decrypt_bytes_with_key(&kek, &env) {
-            Ok(key) => Ok(Some(key)),
-            Err(_) => {
-                crate::rs_log!(
-                    "[master_key] WARNING: portal secret no longer opens {}",
-                    PORTAL_SECRET_FILE
-                );
-                Ok(None)
-            }
-        }
+        decrypt_bytes_with_key(&kek, &env).map(Some).map_err(|err| {
+            crate::rs_log!(
+                "[master_key] portal secret no longer opens {}: {}",
+                PORTAL_SECRET_FILE,
+                err
+            );
+            err
+        })
     }
 
     fn set(&self, key: &[u8]) -> Result<(), AppError> {

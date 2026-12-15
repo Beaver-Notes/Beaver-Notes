@@ -124,7 +124,8 @@ fn migrate_workspace_dbs(
                 backups.extend(backup_db(&db)?);
             }
             let pool = crate::db::open_pool(&db)?;
-            migrated += crate::db::reencrypt_payloads_for_key(&pool, old_key, new_key, Some(key_id))?;
+            migrated +=
+                crate::db::reencrypt_payloads_for_key(&pool, old_key, new_key, Some(key_id))?;
             // The transport cursors still say these rows were published (under
             // the old key), so peers would never get the re-encrypted content.
             // Reset them; the next cycle re-publishes under the adopted key.
@@ -209,8 +210,14 @@ fn migrate_roots(
         backups.extend(backup_file(manifest_path)?);
     }
 
-    let mut migrated =
-        migrate_workspace_dbs(workspaces_root, old_key, new_key, key_id, backup, &mut backups)?;
+    let mut migrated = migrate_workspace_dbs(
+        workspaces_root,
+        old_key,
+        new_key,
+        key_id,
+        backup,
+        &mut backups,
+    )?;
     migrated += migrate_assets(assets_root, old_key, new_key)?;
     Ok((migrated, backups))
 }
@@ -335,8 +342,7 @@ mod tests {
 
     fn seed_note(db: &Path, note: &str, key: &[u8; 32]) {
         let pool = crate::db::open_pool(db).expect("pool");
-        crate::db::yjs_append(&pool, note, b"secret payload", "dev", Some(*key))
-            .expect("append");
+        crate::db::yjs_append(&pool, note, b"secret payload", "dev", Some(*key)).expect("append");
     }
 
     /// Regression: a key migration commits one SQLite transaction per workspace
@@ -447,9 +453,16 @@ mod tests {
         let asset = assets_root.join("pic.bin");
         encrypt_asset_streaming(&src, &asset, &old).expect("encrypt asset");
 
-        let (migrated, backups) =
-            migrate_roots(&workspaces_root, &assets_root, &manifest_path, &old, &new, "kid", true)
-                .expect("migrate");
+        let (migrated, backups) = migrate_roots(
+            &workspaces_root,
+            &assets_root,
+            &manifest_path,
+            &old,
+            &new,
+            "kid",
+            true,
+        )
+        .expect("migrate");
         assert_eq!(
             migrated, 4,
             "two note rows + one kv row + one asset must be re-encrypted"
@@ -476,7 +489,9 @@ mod tests {
         {
             let pool = crate::db::open_pool(&third.join("settings.db")).expect("pool");
             assert_eq!(
-                crate::db::db_get(&pool, "flag", Some(new)).expect("get").as_deref(),
+                crate::db::db_get(&pool, "flag", Some(new))
+                    .expect("get")
+                    .as_deref(),
                 Some("true"),
                 "workspace with only a settings DB must migrate too"
             );
@@ -499,9 +514,9 @@ mod tests {
             "settings db must be backed up: {backups:?}"
         );
         assert!(
-            backups
-                .iter()
-                .any(|p| p.to_string_lossy().ends_with("manifest.v2.json.pre-join-backup")),
+            backups.iter().any(|p| p
+                .to_string_lossy()
+                .ends_with("manifest.v2.json.pre-join-backup")),
             "manifest must be backed up: {backups:?}"
         );
 
@@ -523,9 +538,16 @@ mod tests {
         let new = [2u8; 32];
         seed_note(&db, "n1", &old);
 
-        let (migrated, _) =
-            migrate_roots(&workspaces_root, &assets_root, &manifest_path, &old, &new, "kid", true)
-                .expect("first pass");
+        let (migrated, _) = migrate_roots(
+            &workspaces_root,
+            &assets_root,
+            &manifest_path,
+            &old,
+            &new,
+            "kid",
+            true,
+        )
+        .expect("first pass");
         assert_eq!(migrated, 1);
 
         // Simulate a writer that sealed with the old key while migration ran.
@@ -615,8 +637,16 @@ mod tests {
             }
         }
 
-        migrate_roots(&workspaces_root, &assets_root, &manifest_path, &old, &new, "kid", true)
-            .expect("migrate");
+        migrate_roots(
+            &workspaces_root,
+            &assets_root,
+            &manifest_path,
+            &old,
+            &new,
+            "kid",
+            true,
+        )
+        .expect("migrate");
 
         let pool = crate::db::open_pool(&db).expect("pool");
         for key in RESET {
@@ -656,8 +686,16 @@ mod tests {
             crate::db::db_set(&pool, "sync:local:pushed:n1", "9", None).expect("seed cursor");
         }
 
-        migrate_roots(&workspaces_root, &assets_root, &manifest_path, &key, &key, "kid", true)
-            .expect("no-op migrate");
+        migrate_roots(
+            &workspaces_root,
+            &assets_root,
+            &manifest_path,
+            &key,
+            &key,
+            "kid",
+            true,
+        )
+        .expect("no-op migrate");
 
         let pool = crate::db::open_pool(&db).expect("pool");
         assert_eq!(

@@ -8,6 +8,9 @@ vi.mock('@/lib/tauri-bridge', () => ({
 vi.mock('@/lib/native/fs', () => ({
   ensureDir: vi.fn(() => Promise.resolve()),
   writeFile: vi.fn(() => Promise.resolve()),
+  // The default device here has no local key params yet (a joining device), so
+  // the fetch writes the account copy; a device that has them keeps its own.
+  pathExists: vi.fn(() => Promise.resolve(false)),
 }));
 vi.mock('@/lib/settings', () => ({
   getSettingSync: vi.fn(() => 'remote'),
@@ -123,6 +126,24 @@ describe('fetchCloudKeyParams', () => {
     });
     const ok = await fetchCloudKeyParams();
     expect(ok).toBe(true);
+    expect(writeFile).toHaveBeenCalledWith(expect.stringContaining('keyParams.json'), manifest);
+  });
+
+  it('reads the account-scope params with no active workspace', async () => {
+    // Onboarding reads this before any workspace is active: the vault-key step
+    // follows the account step, and the workspace init is skipped while the
+    // vault is locked. Returning early without a workspace hid an existing
+    // vault from a device signing in, and it minted a second one (C-34).
+    const manifest = '{"version":3,"saltHex":"42424242424242424242424242424242","wrappedKey":{}}';
+    const getAccountVaultKeyParams = vi.fn(() => Promise.resolve({ keyParams: manifest }));
+    useWorkspaceStore.mockReturnValueOnce({ activeId: null });
+    getApiClient.mockReturnValue({
+      getAccountVaultKeyParams,
+      getVaultKeyParams: vi.fn(),
+      createVaultChallenge: vi.fn(() => Promise.resolve({ challenge: 'challenge-1' })),
+    });
+    await expect(fetchCloudKeyParams({ force: true })).resolves.toBe(true);
+    expect(getAccountVaultKeyParams).toHaveBeenCalled();
     expect(writeFile).toHaveBeenCalledWith(expect.stringContaining('keyParams.json'), manifest);
   });
 

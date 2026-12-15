@@ -224,7 +224,7 @@ pub(crate) async fn encryption_submit_password(
 
     let manifest_path = app_encryption_manifest_path(&app, state.inner())?;
     if manifest_path.exists() {
-        let manifest = load_encryption_manifest(&manifest_path)?
+        let mut manifest = load_encryption_manifest(&manifest_path)?
             .ok_or_else(|| AppError::Other("Encryption manifest is missing.".into()))?;
         // KDF (Argon2id, ~200ms) off the main thread; manifest cloned so the
         // owned copy moves into the closure while the original stays available
@@ -241,6 +241,16 @@ pub(crate) async fn encryption_submit_password(
         })
         .await
         .map_err(to_error)??;
+        // A key migration that died part way leaves some workspace databases
+        // sealed under a key this manifest does not name. Unlocking anyway
+        // reads those notes as empty with no error and no converging retry, so
+        // refuse here too: `encryption_unlock` already does (C-02), and this
+        // is the same vault reached from onboarding.
+        let workspaces = workspace_root(&app, state.inner())?;
+        verify_db_key_markers(&workspaces, &manifest.current_key_id)?;
+        if ensure_previous_keys_recoverable(&mut manifest, &key, &kek)? {
+            write_encryption_manifest(&manifest_path, &manifest)?;
+        }
         populate_key_ring(state.inner(), &manifest, &kek)?;
         let mut s = state.crypto.session.write()?;
         s.app_data_key = Some(key);
@@ -303,12 +313,15 @@ pub(crate) async fn encryption_change_passphrase(
     let manifest_for_task = manifest.clone();
     let current_for_task = current_password.clone();
     let new_for_task = new_password.clone();
-    let (rewrapped, data_key, new_kek) = tokio::task::spawn_blocking(move || {
+    let (mut rewrapped, data_key, new_kek) = tokio::task::spawn_blocking(move || {
         rewrap_encryption_manifest(&manifest_for_task, &current_for_task, &new_for_task)
     })
     .await
     .map_err(to_error)??;
 
+    // A vault rotated before the recovery links existed is repaired here,
+    // under the new KEK, before either copy of the manifest is rewritten.
+    ensure_previous_keys_recoverable(&mut rewrapped, &data_key, &new_kek)?;
     let params = key_params_from_manifest(&rewrapped)?;
     write_rewrapped_key_params(&app, state.inner(), &params, &current_password, &data_key)?;
     write_encryption_manifest(&manifest_path, &rewrapped)?;
@@ -362,7 +375,7 @@ pub(crate) async fn encryption_unlock(
     let _t = crate::shared::speed_log::scope("security.encryption_unlock");
     assert_not_locked(state.inner())?;
     let manifest_path = app_encryption_manifest_path(&app, state.inner())?;
-    let manifest = load_encryption_manifest(&manifest_path)?
+    let mut manifest = load_encryption_manifest(&manifest_path)?
         .ok_or_else(|| AppError::Other("Encryption is not enabled.".into()))?;
     let manifest_for_task = manifest.clone();
     let password_for_task = password.clone();
@@ -381,6 +394,9 @@ pub(crate) async fn encryption_unlock(
     // notes as empty with no error and no converging retry, so refuse instead.
     let workspaces = workspace_root(&app, state.inner())?;
     verify_db_key_markers(&workspaces, &manifest.current_key_id)?;
+    if ensure_previous_keys_recoverable(&mut manifest, &key, &kek)? {
+        write_encryption_manifest(&manifest_path, &manifest)?;
+    }
     populate_key_ring(state.inner(), &manifest, &kek)?;
     let mut s = state.crypto.session.write()?;
     s.app_data_key = Some(key);
@@ -788,7 +804,9 @@ fn register_shared_key_entry(
         key,
         &previous,
     );
-    session.shared_note_keys.insert(note_id.to_string(), merged.clone());
+    session
+        .shared_note_keys
+        .insert(note_id.to_string(), merged.clone());
     drop(session);
     // A ring change — or a first landing after a hold breach — releases the
     // note's held checkpoint so rows that were skipped while no key could
@@ -806,8 +824,8 @@ fn register_shared_key_entry(
 
 /// Decode one 32-byte hex shared key.
 fn decode_shared_key(key_hex: &str) -> Result<[u8; 32], AppError> {
-    let bytes =
-        hex::decode(key_hex.trim()).map_err(|_| AppError::Crypto("shared key must be hex".into()))?;
+    let bytes = hex::decode(key_hex.trim())
+        .map_err(|_| AppError::Crypto("shared key must be hex".into()))?;
     if bytes.len() != 32 {
         return Err(AppError::Crypto("shared key must be 32 bytes".into()));
     }
@@ -990,9 +1008,22 @@ pub(crate) fn encryption_recover_with_code(
 
     let data_key = recover_key_from_code(&manifest, &code)?;
 
+    // Name the current key, or a write is stamped with an empty `kid`, and
+    // refuse a store a partial migration left under another key (C-04).
+    let workspaces = workspace_root(&app, state.inner())?;
+    verify_db_key_markers(&workspaces, &manifest.current_key_id)?;
+    // Fill the previous-key ring from the copies wrapped under the active
+    // items key: the KEK ring needs the passphrase, so a note sealed with a
+    // rotated key stayed unreadable after a recovery unlock.
+    // The code may yield a retired key if it was minted before a rotation;
+    // resolve the active key through the manifest's rotation links.
+    let active_key =
+        crate::shared::populate_key_ring_from_active(state.inner(), &manifest, &data_key)?;
+
     {
         let mut s = state.crypto.session.write()?;
-        s.app_data_key = Some(data_key);
+        s.app_data_key = Some(active_key);
+        s.current_items_key_id = manifest.current_key_id.clone();
         s.active = true;
     }
     {
@@ -1023,8 +1054,8 @@ pub(crate) async fn encryption_reconcile_key_params(
     // Scoped-storage paths (iOS) are not real filesystem paths; raw file
     // access here would publish to a junk location every cycle. The JS side
     // handles scoped folders through dedicated commands instead.
-    if let Some(path) = sync_key_params_path(&app, state.inner())?
-        .and_then(|p| p.to_str().map(|s| s.to_string()))
+    if let Some(path) =
+        sync_key_params_path(&app, state.inner())?.and_then(|p| p.to_str().map(|s| s.to_string()))
     {
         if path.starts_with("scoped:") {
             return Ok(());
@@ -1198,7 +1229,10 @@ pub(crate) fn safe_storage_is_available(_state: State<AppState>) -> Result<bool,
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) fn safe_storage_set_device_password(state: State<AppState>, password: String) -> Result<(), AppError> {
+pub(crate) fn safe_storage_set_device_password(
+    state: State<AppState>,
+    password: String,
+) -> Result<(), AppError> {
     assert_not_locked(state.inner())?;
     set_device_password(&password).inspect_err(|_| {
         let _ = passwd_record_failure(state.clone());
@@ -1551,7 +1585,9 @@ mod tests {
         };
         let raw = serialize_v5_envelope(&meta, "aabb", "QQ==").unwrap();
         assert!(raw.starts_with(r#"{"v":5,"meta":{"#));
-        assert!(crate::sync::assets::is_encrypted_asset_envelope(raw.as_bytes()));
+        assert!(crate::sync::assets::is_encrypted_asset_envelope(
+            raw.as_bytes()
+        ));
 
         let value: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(value["v"], SYNC_PAYLOAD_VERSION);

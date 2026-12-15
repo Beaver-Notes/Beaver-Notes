@@ -269,11 +269,18 @@ export async function changePassphrase(currentPass, newPass) {
     state.loaded = !!result?.state?.unlocked;
     // Publish the rewrapped params as-is. Fetching/reconciling here would
     // overwrite them with stale cloud params and strand the new passphrase.
+    // `force` because the account-scope row is what lets this account's next
+    // device join at all: on folder transport the unprefixed gate would skip
+    // it and leave the cloud copy on the OLD wrapper (C-44).
     const { publishCloudKeyParams } = await import('@/utils/sync/vault-key-params.js');
-    await publishCloudKeyParams().catch((e) =>
-      logger.warn('[encryption] sync key-params publish failed:', e)
-    );
-    return { ok: true };
+    const published = await publishCloudKeyParams({ force: true }).catch((e) => {
+      logger.warn('[encryption] sync key-params publish failed:', e);
+      return false;
+    });
+    if (!published) {
+      logger.warn('[encryption] sync key-params were not published to the account');
+    }
+    return { ok: true, cloudKeyPublished: published === true };
   } catch (err) {
     logger.error('[encryption] passphrase change failed:', err);
     return {
