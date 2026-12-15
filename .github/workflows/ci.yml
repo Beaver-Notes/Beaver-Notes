@@ -102,10 +102,11 @@ jobs:
   # branches (`isWindowsRuntime`, `detectWindowsPath`) and the Rust `cfg(windows)`
   # paths in `bootstrap.rs`, `shared/mod.rs`, `commands/fs.rs` and `commands/pdf.rs`
   # never execute anywhere, and the only Windows runner in the repo builds
-  # installers without running a single test. This job puts both suites on
+  # installers without running a single test. These jobs put both suites on
   # Windows so a platform regression fails a PR instead of a user's machine.
-  windows:
-    name: Windows (client + Rust)
+  # They run in parallel so the cold Rust build does not wait for Node tests.
+  windows-client:
+    name: Windows (client)
     runs-on: windows-latest
 
     steps:
@@ -129,6 +130,14 @@ jobs:
       - name: Unit tests
         run: yarn test
 
+  windows-rust:
+    name: Windows (Rust)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
@@ -136,7 +145,12 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          cache-on-failure: true
 
       - name: Run Rust unit tests
+        # Tests do not need debug info; skipping it cuts compile, link and cache size.
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
 
