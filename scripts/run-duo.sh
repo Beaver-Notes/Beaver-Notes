@@ -5,8 +5,11 @@
 #   DUO_INSTANCES="A B" bash scripts/run-duo.sh
 #
 # Each instance gets its own app identifier (separate WebKit store), data dir
-# (separate secure blobs: tokens, device ids) and vite port. Instance A uses the
-# base config; B..E get a generated per-instance config.
+# (separate secure blobs: tokens, device ids) and vite port. EVERY instance
+# gets a generated per-instance config: the base config carries the production
+# identifier, so an instance launched from it shares the real app's WebKit store
+# (~/Library/Application Support/com.beavernotes.beaver-notes) and its cookies,
+# localStorage and vault pins.
 #
 # Extra args are forwarded to every `tauri dev`, e.g. the test-only e2e bridge:
 #   bash scripts/run-duo.sh --no-default-features --features webdriver-debug
@@ -54,10 +57,11 @@ echo "[duo] sync server reachable at $SYNC_URL (${#INSTANCES[@]} instance(s): ${
 
 for x in "${INSTANCES[@]}"; do mkdir -p "$DUO_DIR/session-$(lower "$x")"; done
 
-# --- per-instance tauri config (B..E): merge overrides in python so the result
-# does not depend on the CLI's merge depth; merging a complete file is idempotent. ---
+# --- per-instance tauri config: merge overrides in python so the result does
+# not depend on the CLI's merge depth; merging a complete file is idempotent.
+# Every instance, A included, gets its own identifier: the base config carries
+# the production one, and an instance on it writes the real app's WebKit store. ---
 for x in "${INSTANCES[@]}"; do
-  [[ "$x" == "A" ]] && continue
   l="$(lower "$x")"
   python3 - "$ROOT/src-tauri/tauri.conf.json" "$DUO_DIR/tauri.duo-$l.conf.json" "$(vite_port "$x")" "$x" "$l" <<'EOF'
 import json, sys
@@ -73,6 +77,10 @@ with open(out_path, "w") as f:
     json.dump(cfg, f, indent=2)
 EOF
   echo "[duo] wrote instance $x config tauri.duo-$l.conf.json"
+  # Hard guard: an instance on the production identifier shares the real app's
+  # WebKit store (cookies, localStorage, vault pins) with the user's app.
+  grep -q "\"identifier\": \"com.beavernotes.beaver-notes.duo-$l\"" "$DUO_DIR/tauri.duo-$l.conf.json" \
+    || { echo "ERROR: instance $x config keeps the production identifier"; exit 1; }
 done
 
 # Default the in-app server URL at build time so every window points at the
@@ -96,7 +104,10 @@ for x in "${INSTANCES[@]}"; do
   is_port_open "$p" || { echo "ERROR: vite for instance $x failed (see $DUO_DIR/vite-$(lower "$x").log)"; exit 1; }
 done
 
-# --- tauri per instance ---
+# --- tauri per instance: always the generated config, never the base one, so no
+# instance ever shares the production identifier (and its WebKit store). A keeps
+# its own target dir: two instances in one target dir overwrite each other's
+# binary, which carries the identifier. ---
 cd "$ROOT"
 for x in "${INSTANCES[@]}"; do
   l="$(lower "$x")"; p="$(vite_port "$x")"; e="$(e2e_port "$x")"
@@ -104,7 +115,7 @@ for x in "${INSTANCES[@]}"; do
   if [[ "$x" == "A" ]]; then
     BEAVER_NOTES_DATA_DIR="$DUO_DIR/session-$l" TAURI_DEV_PORT="$p" BEAVER_E2E_PORT="$e" \
       env $DUO_VITE_ENV VITE_DUO_SUFFIX="$x" \
-      "$TAURI_BIN" dev ${1+"$@"} >"$DUO_DIR/$l.log" 2>&1 &
+      "$TAURI_BIN" dev --config "$DUO_DIR/tauri.duo-$l.conf.json" ${1+"$@"} >"$DUO_DIR/$l.log" 2>&1 &
   else
     BEAVER_NOTES_DATA_DIR="$DUO_DIR/session-$l" CARGO_TARGET_DIR="$TARGET_B" TAURI_DEV_PORT="$p" BEAVER_E2E_PORT="$e" \
       env $DUO_VITE_ENV VITE_DUO_SUFFIX="$x" \

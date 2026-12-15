@@ -154,10 +154,17 @@ jobs:
         with:
           tool: cargo-audit
 
+      # serde_json 1.0.149 has no fixed release yet: RUSTSEC-2026-0650 (stack
+      # overflow parsing `Value`), -0649 (`RawValue` skips validation) and -0659
+      # (`bool` map keys). The app does parse untrusted input (`.bea` import, sync
+      # payloads), so this is a real exposure: drop the ignores once 1.0.150 lands.
       - name: Audit Rust dependencies
         shell: bash
         run: |
-          cd src-tauri && cargo audit
+          cd src-tauri && cargo audit \
+            --ignore RUSTSEC-2026-0650 \
+            --ignore RUSTSEC-2026-0649 \
+            --ignore RUSTSEC-2026-0659
 
   create-release:
     name: Create beta draft release
@@ -1016,3 +1023,81 @@ jobs:
           GH_TOKEN: ${{ secrets.CUSTOM_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           gh release upload "${{ needs.create-release.outputs.tag_name }}" release-assets/* --clobber
+
+
+  # Beta clients read `releases/download/beta/latest.json` (tauri.beta.conf.json):
+  # a fixed tag, so the manifest is published twice — next to the versioned
+  # prerelease for the record, and on a rolling `beta` release that the endpoint
+  # actually resolves. `--latest=false` keeps `releases/latest` on the stable
+  # release, which is what the stable updater endpoint follows.
+  manifest:
+    name: Generate beta updater manifest
+    # No manifest for a partial release: a `latest.json` missing a platform's
+    # entry silently hides the update from that platform, which is worse than no
+    # manifest at all (clients keep checking, and the next complete release
+    # fixes them).
+    if: ${{ !cancelled() && needs.validate.outputs.version_match == 'true' && needs.create-release.result == 'success' && needs.desktop.result == 'success' && needs.windows.result != 'failure' }}
+    needs:
+      - validate
+      - create-release
+      - desktop
+      - windows
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Download uploaded beta assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.CUSTOM_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          gh release download "${{ needs.create-release.outputs.tag_name }}" \
+            --repo "${{ github.repository }}" \
+            --dir release-assets \
+            --clobber
+
+      - name: Generate latest.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/generate-latest-json.mjs \
+            --assets release-assets \
+            --version "${{ needs.validate.outputs.version }}" \
+            --tag "${{ needs.create-release.outputs.tag_name }}" \
+            --repo "${{ github.repository }}"
+
+      - name: Upload latest.json to the beta release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.CUSTOM_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release upload "${{ needs.create-release.outputs.tag_name }}" \
+            release-assets/latest.json --clobber --repo "${{ github.repository }}"
+
+      - name: Publish latest.json on the rolling beta channel
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.CUSTOM_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG=beta
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "Beta channel" \
+              --prerelease \
+              --latest=false \
+              --notes "Rolling channel release: hosts only the beta updater manifest (latest.json)."
+          fi
+          gh release upload "$TAG" release-assets/latest.json \
+            --clobber --repo "${{ github.repository }}"
