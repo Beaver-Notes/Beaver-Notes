@@ -82,7 +82,11 @@ impl CloudClient {
 
     /// JSON `PUT` with bearer auth; only the status matters (the vault
     /// key-params publish ignores its response body, like the JS client).
-    pub(crate) async fn put_json<B: Serialize>(&self, path: &str, body: &B) -> Result<(), CloudFail> {
+    pub(crate) async fn put_json<B: Serialize>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<(), CloudFail> {
         let payload = serde_json::to_string(body)
             .map_err(|e| CloudFail::Fatal(AppError::Serialization(e.to_string())))?;
         let resp = self
@@ -123,7 +127,11 @@ impl CloudClient {
         if let Some(ws) = workspace_id {
             req = req.header("x-workspace-id", ws);
         }
-        let resp = req.body(bytes).send().await.map_err(|e| map_reqwest_error(&e))?;
+        let resp = req
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|e| map_reqwest_error(&e))?;
         let status = resp.status();
         if let Some(fail) = map_status(status) {
             return Err(fail);
@@ -228,7 +236,8 @@ async fn decode_json<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T, 
         return Err(status_fail(resp.url().as_str(), status));
     }
     let text = resp.text().await.map_err(|e| map_reqwest_error(&e))?;
-    serde_json::from_str(&text).map_err(|e| CloudFail::Fatal(AppError::Serialization(e.to_string())))
+    serde_json::from_str(&text)
+        .map_err(|e| CloudFail::Fatal(AppError::Serialization(e.to_string())))
 }
 
 async fn decode_json_opt<T: DeserializeOwned>(
@@ -273,10 +282,7 @@ fn ensure_success(resp: &reqwest::Response) -> Result<(), CloudFail> {
         // endpoint named - so a dead session looked identical to any other 401.
         // Name the url, and let map_status keep 401 dead-session and 403
         // permission apart, while `is_conflict`'s "status 409" match still holds.
-        crate::rs_log!(
-            "[sync::remote] auth rejected at {} ({status})",
-            resp.url()
-        );
+        crate::rs_log!("[sync::remote] auth rejected at {} ({status})", resp.url());
         return Err(map_status(status).unwrap_or(CloudFail::Unauthorized));
     }
     if let Some(fail) = map_status(status) {
@@ -305,6 +311,11 @@ pub(crate) fn map_status(status: reqwest::StatusCode) -> Option<CloudFail> {
         // Collapsing it into `Unauthorized` made viewers and expelled members
         // read "Session expired. Sign in again." for a permission failure.
         Some(CloudFail::Typed(SyncError::Forbidden))
+    } else if status == reqwest::StatusCode::INSUFFICIENT_STORAGE {
+        // 507 is the plan's storage quota, not backpressure: it is a 5xx, so the
+        // catch-all used to report "Server is busy — retrying shortly" and retry
+        // an upload that can never succeed.
+        Some(CloudFail::Typed(SyncError::StorageFull))
     } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
         Some(CloudFail::Typed(SyncError::Throttled))
     } else {
@@ -334,6 +345,11 @@ mod tests {
         assert!(matches!(
             map_status(StatusCode::INTERNAL_SERVER_ERROR),
             Some(CloudFail::Typed(SyncError::Throttled))
+        ));
+        // 507 is a full quota, not backpressure: a retry cannot free space.
+        assert!(matches!(
+            map_status(StatusCode::INSUFFICIENT_STORAGE),
+            Some(CloudFail::Typed(SyncError::StorageFull))
         ));
         assert!(matches!(
             map_status(StatusCode::UNAUTHORIZED),

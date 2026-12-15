@@ -57,9 +57,33 @@ const ASSET_KEY_TOKEN_VERSION: &str = "v1";
 /// AAD of the legacy item-3 opaque token. Non-secret and stable.
 const ASSET_KEY_TOKEN_AAD: &str = "asset-key:v1";
 
-/// Upload batching caps mirrored from JS `syncAssets` (10MB / 20 items).
+/// The server's `/assets/batch` body cap (`BATCH_MAX_BODY_BYTES`,
+/// `Beaver-Sync/src/routes/assets.js`).
 const BATCH_MAX_BYTES: usize = 10 * 1024 * 1024;
 const BATCH_MAX_ITEMS: usize = 20;
+
+/// What one asset costs inside a batch body, in the bytes the server's body cap
+/// counts. The asset is sealed into an envelope (`iv` and the ciphertext, both
+/// base64), then that envelope string is base64'd again into the batch's `data`
+/// field, so a raw byte costs about 16/9 on the wire.
+///
+/// The guard here used to count raw bytes against the body cap, so an 8.0MB
+/// image looked batchable: the request carried ~14.2MB and the server answered
+/// 413 before any of it was stored (matrix row 11). Every such asset also paid
+/// a doomed round-trip before the per-file fallback ran.
+fn batch_encoded_len(raw_len: usize) -> usize {
+    // Ciphertext (data + 16-byte tag) base64'd into the envelope, plus the
+    // envelope's own fields (`v`, `meta`, `iv`).
+    let sealed = (raw_len + 16).div_ceil(3) * 4 + SEALED_ENVELOPE_OVERHEAD_BYTES;
+    // The envelope string base64'd into the batch body, plus `"key"`, the
+    // quotes and the separator between two entries.
+    sealed.div_ceil(3) * 4 + BATCH_ENTRY_OVERHEAD_BYTES
+}
+
+/// `{"v":5,"meta":{"asset":"…"},"iv":"…","enc":"…"}` around the ciphertext.
+const SEALED_ENVELOPE_OVERHEAD_BYTES: usize = 96;
+/// `{"key":"<flatKey>","data":"…"},` around one sealed envelope.
+const BATCH_ENTRY_OVERHEAD_BYTES: usize = 64;
 /// Presigned-GET request chunk, mirroring JS `PRESIGN_CHUNK`.
 const PRESIGN_CHUNK: usize = 200;
 
@@ -236,7 +260,10 @@ pub(crate) fn encode_asset_key(
     note_id: &str,
     filename: &str,
 ) -> Result<String, AppError> {
-    if ty != ASSET_TYPE || !safe_segment(workspace_id) || !safe_segment(note_id) || !safe_segment(filename)
+    if ty != ASSET_TYPE
+        || !safe_segment(workspace_id)
+        || !safe_segment(note_id)
+        || !safe_segment(filename)
     {
         return Err(AppError::Other("sync: invalid asset key segment".into()));
     }
@@ -555,7 +582,12 @@ fn decrypt_downloaded_envelope(
         .get(note_id)
         .into_iter()
         .flatten()
-        .chain(shared_keys.get(super::cloud::META_DOC_ID).into_iter().flatten())
+        .chain(
+            shared_keys
+                .get(super::cloud::META_DOC_ID)
+                .into_iter()
+                .flatten(),
+        )
         .copied()
         .collect();
     let has_shared = !ring.is_empty();
@@ -571,10 +603,7 @@ fn decrypt_downloaded_envelope(
         return Ok(None);
     }
     Ok(Some(decrypt_asset_bytes_with_shared(
-        app_key,
-        &ring,
-        flat_key,
-        raw,
+        app_key, &ring, flat_key, raw,
     )?))
 }
 
@@ -724,7 +753,15 @@ pub(crate) async fn batch_upload_assets(
     items: &[(String, String, Vec<u8>)],
     workspace_id: Option<&str>,
 ) -> Result<(), CloudFail> {
-    post_batch(client, "/assets/batch", key, shared_keys, items, workspace_id).await
+    post_batch(
+        client,
+        "/assets/batch",
+        key,
+        shared_keys,
+        items,
+        workspace_id,
+    )
+    .await
 }
 
 pub(crate) async fn seed_batch_upload_assets(
@@ -827,8 +864,9 @@ fn scan_asset_uri_text(text: &str, refs: &mut Vec<(String, String)>) {
         else {
             continue;
         };
-        let candidate = token[start..]
-            .trim_end_matches(|c: char| matches!(c, '"' | '\'' | ')' | ']' | '>' | '}' | ',' | ';'));
+        let candidate = token[start..].trim_end_matches(|c: char| {
+            matches!(c, '"' | '\'' | ')' | ']' | '>' | '}' | ',' | ';')
+        });
         if let Some(pair) = parse_asset_uri(candidate) {
             refs.push(pair);
         }
@@ -969,9 +1007,11 @@ pub(crate) fn extract_asset_refs(update: &[u8]) -> Vec<(String, String)> {
 const ASSET_REF_MARKERS: [&[u8]; 2] = [b"assets://", b"file-assets://"];
 
 fn snapshot_may_reference_assets(snapshot: &[u8]) -> bool {
-    ASSET_REF_MARKERS
-        .iter()
-        .any(|marker| snapshot.windows(marker.len()).any(|window| window == *marker))
+    ASSET_REF_MARKERS.iter().any(|marker| {
+        snapshot
+            .windows(marker.len())
+            .any(|window| window == *marker)
+    })
 }
 
 /// Session memory for the cross-note fallback (finding 18), keyed by
@@ -988,7 +1028,10 @@ struct UnresolvedScan {
     fingerprint: (Vec<String>, Vec<String>),
 }
 
-fn scan_fingerprint(remote: &[(String, AssetKey)], live: &HashSet<String>) -> (Vec<String>, Vec<String>) {
+fn scan_fingerprint(
+    remote: &[(String, AssetKey)],
+    live: &HashSet<String>,
+) -> (Vec<String>, Vec<String>) {
     let mut keys: Vec<String> = remote.iter().map(|(k, _)| k.clone()).collect();
     keys.sort();
     let mut ids: Vec<String> = live.iter().cloned().collect();
@@ -1041,7 +1084,12 @@ fn record_unresolved_assets(workspace_id: &str, failed: &[String]) {
 ///     `assets://` marker (the common text-only note);
 ///  3. only when a key stays unresolved (its ref lives in *another* note) read
 ///     the rest of the live vault, stopping as soon as the key is resolved.
+///
 /// A fully-synced vault has no unsatisfied key and reads nothing.
+/// Per-note keys still unsatisfied in this vault, and the notes read to
+/// resolve them.
+type UnsatisfiedAssets = (HashMap<String, HashSet<String>>, Vec<String>);
+
 fn referenced_assets(
     pool: &DbPool,
     remote: &[(String, AssetKey)],
@@ -1050,7 +1098,7 @@ fn referenced_assets(
     workspace_id: &str,
     key: [u8; 32],
     skip: &HashSet<String>,
-) -> Result<(HashMap<String, HashSet<String>>, Vec<String>), AppError> {
+) -> Result<UnsatisfiedAssets, AppError> {
     referenced_assets_with(remote, local, live, workspace_id, skip, |note_id| {
         crate::db::yjs_get_snapshot(pool, note_id, Some(key))
     })
@@ -1065,7 +1113,7 @@ fn referenced_assets_with<F>(
     workspace_id: &str,
     skip: &HashSet<String>,
     mut read_snapshot: F,
-) -> Result<(HashMap<String, HashSet<String>>, Vec<String>), AppError>
+) -> Result<UnsatisfiedAssets, AppError>
 where
     F: FnMut(&str) -> Result<Vec<u8>, AppError>,
 {
@@ -1248,7 +1296,11 @@ pub(crate) fn plan_asset_ops(
             continue;
         }
         // A key from another workspace must never be touched.
-        if decoded.workspace_id.as_deref().is_some_and(|w| w != workspace_id) {
+        if decoded
+            .workspace_id
+            .as_deref()
+            .is_some_and(|w| w != workspace_id)
+        {
             continue;
         }
         if !live_note_ids.contains(&decoded.note_id) {
@@ -1345,6 +1397,23 @@ fn walk_local_assets(base: &Path) -> Result<Vec<(String, String)>, AppError> {
 #[derive(Deserialize)]
 struct AssetSyncState {
     status: String,
+    /// `/sync/state` lists this workspace's journal documents. Only used to
+    /// recognise a workspace the `/yjs` path already holds content for.
+    #[serde(default)]
+    documents: Vec<serde_json::Value>,
+}
+
+/// Whether a workspace's assets may sync. A workspace the legacy
+/// `/sync/initialize` handshake marked `initialized` counts, and so does one
+/// whose `/yjs` journal already holds documents: the journal replaced that
+/// handshake for note content and never claims an initialization, while the
+/// legacy seed that would mark this workspace initialized is latched off as
+/// soon as this device has local checkpoints — so gating assets on the legacy
+/// status alone left every image, PDF and audio file local-only on a workspace
+/// whose first note reached the server over the journal (row 6: the PDF note
+/// pushed and arrived on the peer, its asset never left this device).
+fn assets_ready(status: &str, documents: &[serde_json::Value]) -> bool {
+    status == "initialized" || !documents.is_empty()
 }
 
 /// Cloud asset differ: prune dead-note remotes, upload live local files missing
@@ -1379,27 +1448,25 @@ pub(crate) async fn sync_cloud_assets(
     };
     let client = CloudClient::new(server_url, token).map_err(CloudFail::Fatal)?;
 
-    // State gate: only initialized workspaces sync assets (seeding handles the
-    // rest). A 404 (`Ok(None)`) or 403 (`Unauthorized`, which `map_status`
-    // cannot distinguish from 401) is a skip, not a failure. Any other error
-    // (offline/throttled) propagates so the scheduler retries.
+    // State gate: only a live workspace syncs assets (seeding handles a
+    // brand-new one). A 404 (`Ok(None)`) or 403 (`Unauthorized`, which
+    // `map_status` cannot distinguish from 401) is a skip, not a failure. Any
+    // other error (offline/throttled) propagates so the scheduler retries.
     let state_path = format!(
         "/sync/state?workspaceId={}",
         urlencoding::encode(workspace_id)
     );
-    let (initialized, state_status) = match client.get_json_opt::<AssetSyncState>(&state_path).await {
+    let (ready, state_status) = match client.get_json_opt::<AssetSyncState>(&state_path).await {
         Ok(Some(state)) => {
-            let is_initialized = state.status == "initialized";
-            (is_initialized, state.status)
+            let is_ready = assets_ready(&state.status, &state.documents);
+            (is_ready, state.status)
         }
         Ok(None) => (false, "missing".to_string()),
         Err(CloudFail::Unauthorized) => (false, "unauthorized".to_string()),
         Err(e) => return Err(e),
     };
-    if !initialized {
-        crate::rs_log!(
-            "[sync::assets] skipped: workspace not initialized (status={state_status})"
-        );
+    if !ready {
+        crate::rs_log!("[sync::assets] skipped: workspace not live yet (status={state_status})");
         return Ok(0);
     }
 
@@ -1433,8 +1500,9 @@ pub(crate) async fn sync_cloud_assets(
             // Explicit local deletion records are the ONLY remote-delete input.
             // Never inference: the account-global listing cannot distinguish a
             // peer's not-yet-pulled asset from a deleted one.
-            let deleted: HashSet<String> =
-                crate::db::deleted_note_ids(&pool, &workspace_id)?.into_iter().collect();
+            let deleted: HashSet<String> = crate::db::deleted_note_ids(&pool, &workspace_id)?
+                .into_iter()
+                .collect();
             // Recover download destinations for the new-scheme remote keys from
             // the owning notes' `assets://` content (the key itself hides the
             // filename). Only unsatisfied notes are read, so a synced vault
@@ -1446,7 +1514,8 @@ pub(crate) async fn sync_cloud_assets(
             let (referenced, failed) =
                 referenced_assets(&pool, &remote, &local, &live, &workspace_id, app_key, &skip)?;
             record_unresolved_assets(&workspace_id, &failed);
-            let encode = |ws: &str, note: &str, file: &str| encode_asset_key(ASSET_TYPE, ws, note, file);
+            let encode =
+                |ws: &str, note: &str, file: &str| encode_asset_key(ASSET_TYPE, ws, note, file);
             plan_asset_ops(
                 &workspace_id,
                 &local,
@@ -1528,20 +1597,29 @@ pub(crate) async fn sync_cloud_assets(
             .map_err(CloudFail::Fatal)?;
     }
 
-    transferred += upload_batches(&client, &key, &shared, &base, Some(workspace_id), uploads).await?;
+    transferred +=
+        upload_batches(&client, &key, &shared, &base, Some(workspace_id), uploads).await?;
     {
         let state = app.state::<AppState>();
-        transferred +=
-            download_missing(app, state.inner(), &client, &key, &shared, &expected, &base, downloads)
-                .await?;
+        transferred += download_missing(
+            app,
+            state.inner(),
+            &client,
+            &key,
+            &shared,
+            &expected,
+            &base,
+            downloads,
+        )
+        .await?;
     }
     Ok(transferred)
 }
 
 /// Pack uploads into <=20-item / <=10MB batches, falling back to individual
-/// `upload_asset` (which skips 413) when a batch fails. Items larger than the
-/// batch limit never enter a batch — the server's 10MB body cap would 413 a
-/// singleton batch of them (fallback works, but wastes a doomed round-trip).
+/// `upload_asset` (which skips 413) when a batch fails. Items whose *encoded*
+/// size alone would exceed the body cap never enter a batch — the server's 10MB
+/// cap counts the base64 envelope, not the raw bytes (see `batch_encoded_len`).
 /// `Unauthorized` always propagates; unreadable/empty local files are logged
 /// and skipped.
 async fn upload_batches(
@@ -1559,18 +1637,27 @@ async fn upload_batches(
     for (flat_key, note_id, filename) in uploads {
         match std::fs::read(base.join(&note_id).join(&filename)) {
             Ok(data) if !data.is_empty() => {
-                if data.len() > BATCH_MAX_BYTES {
+                let cost = batch_encoded_len(data.len());
+                if cost > BATCH_MAX_BYTES {
+                    // Its own body would 413: upload this one on its own
+                    // path, which carries a single asset up to the per-asset
+                    // cap instead of the smaller batch cap.
+                    crate::rs_log!(
+                        "[sync::assets] {flat_key}: {} raw bytes (~{} encoded) is over the {} batch body cap; uploading it on its own",
+                        data.len(),
+                        cost,
+                        BATCH_MAX_BYTES
+                    );
                     oversizes.push((flat_key, note_id, data));
                     continue;
                 }
                 if !current.is_empty()
-                    && (current_bytes + data.len() > BATCH_MAX_BYTES
-                        || current.len() >= BATCH_MAX_ITEMS)
+                    && (current_bytes + cost > BATCH_MAX_BYTES || current.len() >= BATCH_MAX_ITEMS)
                 {
                     batches.push(std::mem::take(&mut current));
                     current_bytes = 0;
                 }
-                current_bytes += data.len();
+                current_bytes += cost;
                 current.push((flat_key, note_id, data));
             }
             Ok(_) => crate::rs_log!("[sync::assets] skipping empty local asset {flat_key}"),
@@ -1595,7 +1682,17 @@ async fn upload_batches(
                     fail_str(&e)
                 );
                 for (flat_key, note_id, data) in &batch {
-                    match upload_asset_ws(client, key, shared_keys, flat_key, note_id, data, workspace_id).await {
+                    match upload_asset_ws(
+                        client,
+                        key,
+                        shared_keys,
+                        flat_key,
+                        note_id,
+                        data,
+                        workspace_id,
+                    )
+                    .await
+                    {
                         Ok(()) => uploaded += 1,
                         Err(CloudFail::Unauthorized) => return Err(CloudFail::Unauthorized),
                         Err(e) => crate::rs_log!(
@@ -1608,11 +1705,24 @@ async fn upload_batches(
         }
     }
     for (flat_key, note_id, data) in oversizes {
-        match upload_asset_ws(client, key, shared_keys, &flat_key, &note_id, &data, workspace_id).await {
+        match upload_asset_ws(
+            client,
+            key,
+            shared_keys,
+            &flat_key,
+            &note_id,
+            &data,
+            workspace_id,
+        )
+        .await
+        {
             Ok(()) => uploaded += 1,
             Err(CloudFail::Unauthorized) => return Err(CloudFail::Unauthorized),
             Err(e) => {
-                crate::rs_log!("[sync::assets] individual upload failed {flat_key}: {}", fail_str(&e))
+                crate::rs_log!(
+                    "[sync::assets] individual upload failed {flat_key}: {}",
+                    fail_str(&e)
+                )
             }
         }
     }
@@ -1651,10 +1761,7 @@ async fn download_missing(
                     }
                 }
             }
-            Err(e) => crate::rs_log!(
-                "[sync::assets] presign-get-batch failed: {}",
-                fail_str(&e)
-            ),
+            Err(e) => crate::rs_log!("[sync::assets] presign-get-batch failed: {}", fail_str(&e)),
         }
     }
 
@@ -1665,9 +1772,9 @@ async fn download_missing(
         if let Some(url) = presigned.get(&flat_key) {
             match client.get_presigned(url).await {
                 Ok(Some(bytes)) if !bytes.is_empty() => raw = Some(bytes),
-                Ok(_) => crate::rs_log!(
-                    "[sync::assets] presigned empty for {flat_key}; falling back"
-                ),
+                Ok(_) => {
+                    crate::rs_log!("[sync::assets] presigned empty for {flat_key}; falling back")
+                }
                 Err(e) => crate::rs_log!(
                     "[sync::assets] presigned get failed for {flat_key}: {}; falling back",
                     fail_str(&e)
@@ -1794,11 +1901,19 @@ pub(crate) fn sync_folder_assets(
         // clears its tombstone. `manifest` is the previous cycle's local set.
         let local_files = list_dir_names(&local_dir);
         let prev_manifest = read_name_set(&pool, &folder_manifest_key(note))?;
-        let tombstones = updated_folder_tombstones(&local_files, &prev_manifest, read_name_set(&pool, &folder_tombstone_key(note))?);
+        let tombstones = updated_folder_tombstones(
+            &local_files,
+            &prev_manifest,
+            read_name_set(&pool, &folder_tombstone_key(note))?,
+        );
         transferred += mirror_asset_dir_skipping(&sync_dir, &local_dir, &tombstones)?;
         transferred += mirror_asset_dir_skipping(&local_dir, &sync_dir, &HashSet::new())?;
 
-        write_name_set(&pool, &folder_manifest_key(note), &list_dir_names(&local_dir))?;
+        write_name_set(
+            &pool,
+            &folder_manifest_key(note),
+            &list_dir_names(&local_dir),
+        )?;
         write_name_set(&pool, &folder_tombstone_key(note), &tombstones)?;
     }
     Ok(transferred)
@@ -1979,6 +2094,42 @@ fn asset_should_copy(src: &Path, dst: &Path) -> Result<bool, AppError> {
 mod tests {
     use super::*;
 
+    /// Row 6: a workspace whose first note reached the server over the `/yjs`
+    /// journal is live, so its assets sync without the legacy `initialized`
+    /// status. A workspace with neither stays skipped (seed handles it).
+    #[test]
+    fn journal_documents_let_assets_sync_without_legacy_initialization() {
+        let doc = serde_json::json!({ "noteId": "hmB8hnGAJEkI0tI5T5WNw" });
+        assert!(assets_ready("initialized", &[]));
+        assert!(assets_ready("empty", std::slice::from_ref(&doc)));
+        assert!(assets_ready("initializing", std::slice::from_ref(&doc)));
+        assert!(!assets_ready("empty", &[]));
+        assert!(!assets_ready("initializing", &[]));
+    }
+
+    /// Row 11: an 8.0MB PNG was measured at its raw size, looked batchable,
+    /// and the server answered the 10MB *body* cap with 413 — the body carries
+    /// the sealed envelope, base64'd again, so the raw guard under-counted it
+    /// by ~1.8x. A 5MB asset still fits one batch; the cap is a byte budget,
+    /// not a per-item one.
+    #[test]
+    fn batch_cost_counts_the_encoded_body_not_the_raw_bytes() {
+        let eight_mb = 8_013_232;
+        assert!(
+            batch_encoded_len(eight_mb) > BATCH_MAX_BYTES,
+            "an 8MB asset costs {} encoded bytes, which the 10MB body cap rejects",
+            batch_encoded_len(eight_mb)
+        );
+        assert!(batch_encoded_len(eight_mb) < eight_mb * 2);
+        // A single 5MB asset still fits a batch of its own.
+        assert!(batch_encoded_len(5 * 1024 * 1024) < BATCH_MAX_BYTES);
+        // Two such assets do not.
+        assert!(2 * batch_encoded_len(5 * 1024 * 1024) > BATCH_MAX_BYTES);
+        // Empty and small assets stay batchable, including the envelope.
+        assert!(batch_encoded_len(0) < 4096);
+        assert!(batch_encoded_len(1) < 4096);
+    }
+
     #[test]
     fn legacy_four_segment_key_parses_with_workspace() {
         let d = decode_asset_key("image--ws-1--note_1--photo%20(1).png").unwrap();
@@ -2029,7 +2180,10 @@ mod tests {
         assert_eq!(d.ty, ASSET_TYPE);
         assert_eq!(d.workspace_id.as_deref(), Some("ws~secret"));
         assert_eq!(d.note_id, "note~secret");
-        assert!(d.hashed_filename, "new-scheme keys carry no readable filename");
+        assert!(
+            d.hashed_filename,
+            "new-scheme keys carry no readable filename"
+        );
     }
 
     /// A note id may end with `-` and a filename hash may begin with one; a
@@ -2040,7 +2194,10 @@ mod tests {
         let dashed_note = encode_asset_key(ASSET_TYPE, "ws-1", "note-1-", "a.png").unwrap();
         assert!(dashed_note.contains("---"));
         let d = decode_asset_key(&dashed_note).unwrap();
-        assert!(d.hashed_filename, "a trailing dash in the note id is no legacy key");
+        assert!(
+            d.hashed_filename,
+            "a trailing dash in the note id is no legacy key"
+        );
         assert_eq!(d.workspace_id.as_deref(), Some("ws-1"));
         assert_eq!(d.note_id, "note-1-");
 
@@ -2051,7 +2208,10 @@ mod tests {
         let dashed_hash =
             encode_asset_key(ASSET_TYPE, "ws-1", "note-1", &dashed_hash_file).unwrap();
         let d = decode_asset_key(&dashed_hash).unwrap();
-        assert!(d.hashed_filename, "a leading dash in the hash is no legacy key");
+        assert!(
+            d.hashed_filename,
+            "a leading dash in the hash is no legacy key"
+        );
         assert_eq!(d.workspace_id.as_deref(), Some("ws-1"));
         assert_eq!(d.note_id, "note-1");
     }
@@ -2063,7 +2223,10 @@ mod tests {
     fn new_asset_key_is_stable_across_key_rotation() {
         let first = encode_asset_key(ASSET_TYPE, "ws-1", "note_1", "a.png").unwrap();
         let second = encode_asset_key(ASSET_TYPE, "ws-1", "note_1", "a.png").unwrap();
-        assert_eq!(first, second, "same (note, filename) must map to the same key");
+        assert_eq!(
+            first, second,
+            "same (note, filename) must map to the same key"
+        );
         // `decode_asset_key` alone (no key material) returns the note id.
         let direct = decode_asset_key(&first).unwrap();
         assert_eq!(direct.note_id, "note_1");
@@ -2109,9 +2272,12 @@ mod tests {
         assert_eq!(d.note_id, "note_1");
         assert!(d.hashed_filename);
         // Legacy plain 4-segment.
-        let scoped =
-            decode_asset_key_with("assets--ws-1--note_1--photo%20(1).png", &APP_KEY, &HashMap::new())
-                .unwrap();
+        let scoped = decode_asset_key_with(
+            "assets--ws-1--note_1--photo%20(1).png",
+            &APP_KEY,
+            &HashMap::new(),
+        )
+        .unwrap();
         assert_eq!(scoped.workspace_id.as_deref(), Some("ws-1"));
         assert_eq!(scoped.note_id, "note_1");
         assert_eq!(scoped.filename, "photo (1).png");
@@ -2166,7 +2332,10 @@ mod tests {
     fn encodes_utf8_bytes_and_decodes_malformed_as_none() {
         assert_eq!(encode_uri_component("café+"), "caf%C3%A9%2B");
         assert_eq!(encode_uri_component("caf%C3%A9%2B"), "caf%25C3%25A9%252B");
-        assert_eq!(decode_uri_component("caf%C3%A9%2B").as_deref(), Some("café+"));
+        assert_eq!(
+            decode_uri_component("caf%C3%A9%2B").as_deref(),
+            Some("café+")
+        );
         assert_eq!(decode_uri_component("bad%2"), None);
         assert_eq!(decode_uri_component("bad%zz"), None);
     }
@@ -2184,8 +2353,7 @@ mod tests {
         assert!(encode_asset_key(ASSET_TYPE, "ws", "note", &"😀".repeat(129)).is_err());
 
         // Percent-encoded JS keys decode under the same UTF-16 semantics.
-        let at_limit =
-            encode_asset_key(ASSET_TYPE, "ws", "note", &"é".repeat(256)).unwrap();
+        let at_limit = encode_asset_key(ASSET_TYPE, "ws", "note", &"é".repeat(256)).unwrap();
         assert!(decode_asset_key_with(&at_limit, &APP_KEY, &HashMap::new()).is_some());
         assert!(decode_asset_key(&format!("image--ws--{}--x.png", "😀".repeat(128))).is_some());
         assert_eq!(
@@ -2313,8 +2481,8 @@ mod tests {
         let shared = [9u8; 32];
         let app = [7u8; 32];
         let flat = "assets--ws-1--note1--a.png";
-        let enc =
-            encrypt_asset_bytes_versioned(&shared, SHARED_PAYLOAD_VERSION, flat, b"payload").unwrap();
+        let enc = encrypt_asset_bytes_versioned(&shared, SHARED_PAYLOAD_VERSION, flat, b"payload")
+            .unwrap();
         assert!(is_encrypted_asset_envelope(&enc));
         assert!(enc.starts_with(br#"{"v":6"#));
         assert_eq!(
@@ -2385,8 +2553,15 @@ mod tests {
         // Expected shared, no key yet: defer the v5 envelope (no items-key
         // forced decrypt, no fatal).
         assert_eq!(
-            decrypt_downloaded_envelope(&app, &no_keys, &expected, "note1", flat_shared, &v5_shared)
-                .unwrap(),
+            decrypt_downloaded_envelope(
+                &app,
+                &no_keys,
+                &expected,
+                "note1",
+                flat_shared,
+                &v5_shared
+            )
+            .unwrap(),
             None
         );
         // A personal note's v5 asset is unaffected.
@@ -2407,8 +2582,15 @@ mod tests {
         let mut keys = HashMap::new();
         keys.insert("note1".to_string(), vec![[9u8; 32]]);
         assert_eq!(
-            decrypt_downloaded_envelope(&app, &keys, &HashSet::new(), "note1", flat_shared, &v5_shared)
-                .unwrap(),
+            decrypt_downloaded_envelope(
+                &app,
+                &keys,
+                &HashSet::new(),
+                "note1",
+                flat_shared,
+                &v5_shared
+            )
+            .unwrap(),
             Some(b"old-shared".to_vec())
         );
     }
@@ -2550,10 +2732,7 @@ mod tests {
     #[test]
     fn plan_skips_upload_when_legacy_object_is_already_remote() {
         let live: HashSet<String> = ["n1".to_string()].into_iter().collect();
-        let remote = vec![(
-            "assets--ws-1--n1--a.png".into(),
-            key(WS, "n1", "a.png"),
-        )];
+        let remote = vec![("assets--ws-1--n1--a.png".into(), key(WS, "n1", "a.png"))];
         let ops = plan_asset_ops(
             WS,
             &[("n1".into(), "a.png".into())],
@@ -2578,9 +2757,20 @@ mod tests {
             "assets--other-ws--b.png".into(),
             key("other-ws", "b.png", "b.png"),
         )];
-        let ops = plan_asset_ops(WS, &[], &remote, &live, &HashSet::new(), &HashMap::new(), enc, |_, _| false).unwrap();
+        let ops = plan_asset_ops(
+            WS,
+            &[],
+            &remote,
+            &live,
+            &HashSet::new(),
+            &HashMap::new(),
+            enc,
+            |_, _| false,
+        )
+        .unwrap();
         assert!(
-            !ops.iter().any(|o| matches!(o, AssetOp::DeleteRemote { .. })),
+            !ops.iter()
+                .any(|o| matches!(o, AssetOp::DeleteRemote { .. })),
             "no tombstone => no remote deletion"
         );
     }
@@ -2596,11 +2786,20 @@ mod tests {
             remote_key.clone(),
             decode_asset_key_with(&remote_key, &APP_KEY, &HashMap::new()).unwrap(),
         )];
-        let ops = plan_asset_ops(WS, &[], &remote, &live,             &deleted,
+        let ops = plan_asset_ops(
+            WS,
+            &[],
+            &remote,
+            &live,
+            &deleted,
             &HashMap::new(),
-            enc, |_, _| false).unwrap();
+            enc,
+            |_, _| false,
+        )
+        .unwrap();
         assert!(
-            !ops.iter().any(|o| matches!(o, AssetOp::DeleteRemote { .. })),
+            !ops.iter()
+                .any(|o| matches!(o, AssetOp::DeleteRemote { .. })),
             "workspace-scoped key from another workspace must not be pruned"
         );
     }
@@ -2624,9 +2823,17 @@ mod tests {
                 decode_asset_key_with(&alive_key, &APP_KEY, &HashMap::new()).unwrap(),
             ),
         ];
-        let ops = plan_asset_ops(WS, &[], &remote, &live,             &deleted,
+        let ops = plan_asset_ops(
+            WS,
+            &[],
+            &remote,
+            &live,
+            &deleted,
             &HashMap::new(),
-            enc, |_, _| false).unwrap();
+            enc,
+            |_, _| false,
+        )
+        .unwrap();
         assert_eq!(
             ops,
             vec![AssetOp::DeleteRemote {
@@ -2642,14 +2849,22 @@ mod tests {
     fn plan_never_deletes_legacy_keys_even_when_tombstoned() {
         let live: HashSet<String> = HashSet::new();
         let deleted: HashSet<String> = ["dead".to_string()].into_iter().collect();
-        let remote = vec![(
-            "assets--dead--b.png".into(),
-            legacy_key("dead", "b.png"),
-        )];
-        let ops = plan_asset_ops(WS, &[], &remote, &live,             &deleted,
+        let remote = vec![("assets--dead--b.png".into(), legacy_key("dead", "b.png"))];
+        let ops = plan_asset_ops(
+            WS,
+            &[],
+            &remote,
+            &live,
+            &deleted,
             &HashMap::new(),
-            enc, |_, _| false).unwrap();
-        assert!(ops.is_empty(), "legacy keys must never drive a client delete");
+            enc,
+            |_, _| false,
+        )
+        .unwrap();
+        assert!(
+            ops.is_empty(),
+            "legacy keys must never drive a client delete"
+        );
     }
 
     #[test]
@@ -2663,9 +2878,17 @@ mod tests {
             ),
             ("assets--ws-1--dead--b.png".into(), key(WS, "dead", "b.png")),
         ];
-        let ops = plan_asset_ops(WS, &[], &remote, &live,             &deleted,
+        let ops = plan_asset_ops(
+            WS,
+            &[],
+            &remote,
+            &live,
+            &deleted,
             &HashMap::new(),
-            enc, |_, _| false).unwrap();
+            enc,
+            |_, _| false,
+        )
+        .unwrap();
         assert!(ops.contains(&AssetOp::DeleteRemote {
             flat_key: "assets--ws-1--dead--b.png".into(),
             note_id: "dead".into(),
@@ -2824,11 +3047,17 @@ mod tests {
             remote_key.clone(),
             decode_asset_key_with(&remote_key, &APP_KEY, &HashMap::new()).unwrap(),
         )];
-        let ops =
-            plan_asset_ops(WS, &[], &remote, &live, &HashSet::new(), &HashMap::new(), enc, |_, _| {
-                false
-            })
-            .unwrap();
+        let ops = plan_asset_ops(
+            WS,
+            &[],
+            &remote,
+            &live,
+            &HashSet::new(),
+            &HashMap::new(),
+            enc,
+            |_, _| false,
+        )
+        .unwrap();
         assert!(
             ops.is_empty(),
             "a hashed key with no reference has no destination: {ops:?}"
@@ -2845,13 +3074,18 @@ mod tests {
             remote_key.clone(),
             decode_asset_key_with(&remote_key, &APP_KEY, &HashMap::new()).unwrap(),
         )];
-        let referenced =
-            HashMap::from([("n1".to_string(), HashSet::from(["a.png".to_string()]))]);
-        let ops =
-            plan_asset_ops(WS, &[], &remote, &live, &HashSet::new(), &referenced, enc, |_, _| {
-                false
-            })
-            .unwrap();
+        let referenced = HashMap::from([("n1".to_string(), HashSet::from(["a.png".to_string()]))]);
+        let ops = plan_asset_ops(
+            WS,
+            &[],
+            &remote,
+            &live,
+            &HashSet::new(),
+            &referenced,
+            enc,
+            |_, _| false,
+        )
+        .unwrap();
         assert_eq!(
             ops,
             vec![AssetOp::Download {
@@ -2874,11 +3108,17 @@ mod tests {
             remote_key.clone(),
             decode_asset_key_with(&remote_key, &APP_KEY, &HashMap::new()).unwrap(),
         )];
-        let ops =
-            plan_asset_ops(WS, &[], &remote, &live, &HashSet::new(), &referenced, enc, |_, _| {
-                false
-            })
-            .unwrap();
+        let ops = plan_asset_ops(
+            WS,
+            &[],
+            &remote,
+            &live,
+            &HashSet::new(),
+            &referenced,
+            enc,
+            |_, _| false,
+        )
+        .unwrap();
         assert_eq!(
             ops,
             vec![AssetOp::Download {
@@ -2898,8 +3138,7 @@ mod tests {
             remote_key.clone(),
             decode_asset_key_with(&remote_key, &APP_KEY, &HashMap::new()).unwrap(),
         )];
-        let referenced =
-            HashMap::from([("n1".to_string(), HashSet::from(["a.png".to_string()]))]);
+        let referenced = HashMap::from([("n1".to_string(), HashSet::from(["a.png".to_string()]))]);
         let ops = plan_asset_ops(
             WS,
             &[],
@@ -2926,11 +3165,17 @@ mod tests {
         )];
         let referenced =
             HashMap::from([("n1".to_string(), HashSet::from(["missing.png".to_string()]))]);
-        let ops =
-            plan_asset_ops(WS, &[], &remote, &live, &HashSet::new(), &referenced, enc, |_, _| {
-                false
-            })
-            .unwrap();
+        let ops = plan_asset_ops(
+            WS,
+            &[],
+            &remote,
+            &live,
+            &HashSet::new(),
+            &referenced,
+            enc,
+            |_, _| false,
+        )
+        .unwrap();
         assert!(ops.is_empty(), "an absent remote object is a skip: {ops:?}");
     }
 
@@ -2957,9 +3202,10 @@ mod tests {
             remote_key.clone(),
             decode_asset_key_with(&remote_key, &APP_KEY, &HashMap::new()).unwrap(),
         )];
-        let referenced = referenced_assets(&pool, &remote, &[], &live, WS, APP_KEY, &HashSet::new())
-            .unwrap()
-            .0;
+        let referenced =
+            referenced_assets(&pool, &remote, &[], &live, WS, APP_KEY, &HashSet::new())
+                .unwrap()
+                .0;
         assert_eq!(
             referenced.get("n1"),
             Some(&HashSet::from(["a.png".to_string()]))
@@ -2967,9 +3213,10 @@ mod tests {
         // A local copy satisfies the remote key, so the note is not a candidate
         // and its content is not read.
         let local = vec![("n1".to_string(), "a.png".to_string())];
-        let referenced = referenced_assets(&pool, &remote, &local, &live, WS, APP_KEY, &HashSet::new())
-            .unwrap()
-            .0;
+        let referenced =
+            referenced_assets(&pool, &remote, &local, &live, WS, APP_KEY, &HashSet::new())
+                .unwrap()
+                .0;
         assert!(referenced.is_empty());
         drop(pool);
         let _ = std::fs::remove_dir_all(&root);
@@ -3009,9 +3256,10 @@ mod tests {
             decode_asset_key_with(&remote_key, &APP_KEY, &HashMap::new()).unwrap(),
         )];
 
-        let referenced = referenced_assets(&pool, &remote, &[], &live, WS, APP_KEY, &HashSet::new())
-            .unwrap()
-            .0;
+        let referenced =
+            referenced_assets(&pool, &remote, &[], &live, WS, APP_KEY, &HashSet::new())
+                .unwrap()
+                .0;
         assert!(
             referenced
                 .get("n2")
@@ -3048,7 +3296,9 @@ mod tests {
     #[test]
     fn snapshot_prefilter_only_matches_asset_markers() {
         assert!(!snapshot_may_reference_assets(b""));
-        assert!(!snapshot_may_reference_assets(b"plain prose, no attachments"));
+        assert!(!snapshot_may_reference_assets(
+            b"plain prose, no attachments"
+        ));
         assert!(snapshot_may_reference_assets(b"see assets://n1/a.png now"));
         assert!(snapshot_may_reference_assets(b"file-assets://n1/a.png"));
     }
@@ -3140,7 +3390,7 @@ mod tests {
         assert_eq!(failed, vec![remote_key.clone()], "the dead key is reported");
 
         let mut reads: Vec<String> = Vec::new();
-        let (referenced, failed) = referenced_assets_with(
+        let (_referenced, failed) = referenced_assets_with(
             &remote,
             &[],
             &live,
@@ -3176,15 +3426,16 @@ mod tests {
 
         let copied = mirror_asset_dir(&from, &to).unwrap();
         assert_eq!(copied, 1);
-        assert_eq!(
-            std::fs::read(to.join("f.bin")).unwrap(),
-            b"new-and-longer"
-        );
+        assert_eq!(std::fs::read(to.join("f.bin")).unwrap(), b"new-and-longer");
 
         let kept: Vec<_> = std::fs::read_dir(&to)
             .unwrap()
             .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with(".f.bin.replaced-"))
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".f.bin.replaced-")
+            })
             .collect();
         assert_eq!(kept.len(), 1, "exactly one replaced sibling is kept");
         assert_eq!(
@@ -3212,10 +3463,17 @@ mod tests {
         )];
         // No note body yet: nothing to recover, nothing planned.
         let empty_live: HashSet<String> = HashSet::new();
-        let referenced =
-            referenced_assets(&pool, &remote, &[], &empty_live, WS, APP_KEY, &HashSet::new())
-                .unwrap()
-                .0;
+        let referenced = referenced_assets(
+            &pool,
+            &remote,
+            &[],
+            &empty_live,
+            WS,
+            APP_KEY,
+            &HashSet::new(),
+        )
+        .unwrap()
+        .0;
         assert!(referenced.is_empty());
         let ops = plan_asset_ops(
             WS,
@@ -3242,9 +3500,10 @@ mod tests {
             .unwrap();
         }
         let live: HashSet<String> = ["n1".to_string()].into_iter().collect();
-        let referenced = referenced_assets(&pool, &remote, &[], &live, WS, APP_KEY, &HashSet::new())
-            .unwrap()
-            .0;
+        let referenced =
+            referenced_assets(&pool, &remote, &[], &live, WS, APP_KEY, &HashSet::new())
+                .unwrap()
+                .0;
         let ops = plan_asset_ops(
             WS,
             &[],
@@ -3274,7 +3533,17 @@ mod tests {
     fn plan_downloads_live_legacy_remote_asset() {
         let live: HashSet<String> = ["n1".to_string()].into_iter().collect();
         let remote = vec![("assets--n1--a.png".into(), legacy_key("n1", "a.png"))];
-        let ops = plan_asset_ops(WS, &[], &remote, &live, &HashSet::new(), &HashMap::new(), enc, |_, _| false).unwrap();
+        let ops = plan_asset_ops(
+            WS,
+            &[],
+            &remote,
+            &live,
+            &HashSet::new(),
+            &HashMap::new(),
+            enc,
+            |_, _| false,
+        )
+        .unwrap();
         assert_eq!(
             ops,
             vec![AssetOp::Download {
@@ -3291,7 +3560,17 @@ mod tests {
     fn plan_skips_download_for_non_live_workspace_key() {
         let live: HashSet<String> = HashSet::new();
         let remote = vec![("assets--ws-1--n1--a.png".into(), key(WS, "n1", "a.png"))];
-        let ops = plan_asset_ops(WS, &[], &remote, &live, &HashSet::new(), &HashMap::new(), enc, |_, _| false).unwrap();
+        let ops = plan_asset_ops(
+            WS,
+            &[],
+            &remote,
+            &live,
+            &HashSet::new(),
+            &HashMap::new(),
+            enc,
+            |_, _| false,
+        )
+        .unwrap();
         assert!(ops.is_empty());
     }
 
@@ -3308,7 +3587,17 @@ mod tests {
                 hashed_filename: false,
             },
         )];
-        let ops = plan_asset_ops(WS, &[], &remote, &live, &HashSet::new(), &HashMap::new(), enc, |_, _| false).unwrap();
+        let ops = plan_asset_ops(
+            WS,
+            &[],
+            &remote,
+            &live,
+            &HashSet::new(),
+            &HashMap::new(),
+            enc,
+            |_, _| false,
+        )
+        .unwrap();
         assert!(ops.is_empty());
     }
 
@@ -3320,7 +3609,8 @@ mod tests {
         assert_eq!(with_key.key.as_deref(), Some("assets--n1--a.png"));
 
         let with_asset_key: PresignedUrl =
-            serde_json::from_str(r#"{"url":"https://x/b","assetKey":"assets--n1--b.png"}"#).unwrap();
+            serde_json::from_str(r#"{"url":"https://x/b","assetKey":"assets--n1--b.png"}"#)
+                .unwrap();
         assert_eq!(with_asset_key.url, "https://x/b");
         assert_eq!(with_asset_key.key.as_deref(), Some("assets--n1--b.png"));
     }
@@ -3489,8 +3779,14 @@ mod tests {
             let mut insert = conn
                 .prepare("INSERT INTO note_content (note_id, data, created_at) VALUES (?1, ?2, 0)")
                 .expect("prepare");
-            for (note_id, data) in [("n1", b"a".as_slice()), ("n1", b"b".as_slice()), ("n2", b"c".as_slice())] {
-                insert.execute(rusqlite::params![note_id, data]).expect("insert");
+            for (note_id, data) in [
+                ("n1", b"a".as_slice()),
+                ("n1", b"b".as_slice()),
+                ("n2", b"c".as_slice()),
+            ] {
+                insert
+                    .execute(rusqlite::params![note_id, data])
+                    .expect("insert");
             }
         }
         let ids = live_note_ids(&pool).expect("live ids");
@@ -3563,11 +3859,17 @@ mod tests {
         let prev: HashSet<String> = ["a.png".to_string()].into_iter().collect();
         // Local copy deleted: becomes a tombstone.
         let tombstones = updated_folder_tombstones(&HashSet::new(), &prev, HashSet::new());
-        assert!(tombstones.contains("a.png"), "deleted asset must be tombstoned");
+        assert!(
+            tombstones.contains("a.png"),
+            "deleted asset must be tombstoned"
+        );
         // Re-adding the file locally clears it.
         let readded: HashSet<String> = ["a.png".to_string()].into_iter().collect();
         let cleared = updated_folder_tombstones(&readded, &prev, tombstones);
-        assert!(!cleared.contains("a.png"), "re-added asset must clear its tombstone");
+        assert!(
+            !cleared.contains("a.png"),
+            "re-added asset must clear its tombstone"
+        );
     }
 
     /// An item-3 opaque token's base64url payload may itself contain `--`. The
@@ -3583,8 +3885,8 @@ mod tests {
             LEGACY_OPAQUE_DOUBLE_DASH_KEY.contains("--"),
             "fixture must exercise the `--`-in-token case"
         );
-        let d =
-            decode_asset_key_with(LEGACY_OPAQUE_DOUBLE_DASH_KEY, &APP_KEY, &HashMap::new()).unwrap();
+        let d = decode_asset_key_with(LEGACY_OPAQUE_DOUBLE_DASH_KEY, &APP_KEY, &HashMap::new())
+            .unwrap();
         assert_eq!(d.workspace_id.as_deref(), Some("ws-1"));
         assert_eq!(d.note_id, "note_2");
         assert_eq!(d.filename, "f17.png");

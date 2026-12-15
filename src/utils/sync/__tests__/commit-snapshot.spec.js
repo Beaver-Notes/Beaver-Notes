@@ -81,7 +81,9 @@ describe('captureNoteSnapshot heading support', () => {
     const { captureNoteSnapshot } = await import('../commit-snapshot.js');
     const result = await captureNoteSnapshot('note-1');
     expect(result).not.toBeNull();
-    expect(result.content).toContain('<h2>Section Two</h2>');
+    // Blocks carry `dir="auto"` so the snapshot preview resolves RTL the same
+    // way the editor does (issue #444).
+    expect(result.content).toContain('<h2 dir="auto">Section Two</h2>');
     doc.destroy();
   });
 });

@@ -5,9 +5,9 @@ use yrs::{
     Doc, ReadTxn, StateVector, Transact, Update,
 };
 
-use crate::db::{self, DbPool};
-use crate::shared::{AppError, AppState, current_app_key, data_pool};
 use super::cloud::CloudFail;
+use crate::db::{self, DbPool};
+use crate::shared::{current_app_key, data_pool, AppError, AppState};
 
 pub fn merge_updates(updates: &[Vec<u8>]) -> Vec<u8> {
     let doc = Doc::new();
@@ -40,10 +40,17 @@ pub(crate) fn covered_by_vector(candidates: &[Vec<u8>], stored_vector: &[u8]) ->
     // it overlaps stored clocks (extends) OR starts beyond the stored tip
     // (lower bound exceeds stored — catches non-overlapping diffs, which
     // extends() alone misses).
+    //
+    // A state vector cannot express a deletion: a delete-set-only update has
+    // an empty one, so it read as covered while the cursor advanced past it
+    // (IR-01). Deletions are idempotent, so any update that deletes is novel.
     let stored = StateVector::decode_v1(stored_vector).unwrap_or_default();
     for raw in candidates {
         match Update::decode_v1(raw) {
             Ok(u) => {
+                if !u.delete_set().is_empty() {
+                    return false;
+                }
                 if u.extends(&stored) {
                     return false;
                 }
@@ -70,8 +77,7 @@ fn vector_key(note_id: &str) -> String {
 /// decoded — a covered-skip with failed=1/decoded=0 is the vacuous-truth hole.
 pub(crate) fn describe_coverage(candidates: &[Vec<u8>], stored_vector: &[u8]) -> String {
     let stored = StateVector::decode_v1(stored_vector).unwrap_or_default();
-    let mut stored_parts: Vec<String> =
-        stored.iter().map(|(c, k)| format!("{c}:{k}")).collect();
+    let mut stored_parts: Vec<String> = stored.iter().map(|(c, k)| format!("{c}:{k}")).collect();
     stored_parts.sort();
     let doc = Doc::new();
     let mut txn = doc.transact_mut();
@@ -95,8 +101,11 @@ pub(crate) fn describe_coverage(candidates: &[Vec<u8>], stored_vector: &[u8]) ->
             Err(_) => n_err += 1,
         }
     }
-    let mut incoming: Vec<String> =
-        txn.state_vector().iter().map(|(c, k)| format!("{c}:{k}")).collect();
+    let mut incoming: Vec<String> = txn
+        .state_vector()
+        .iter()
+        .map(|(c, k)| format!("{c}:{k}"))
+        .collect();
     incoming.sort();
     format!(
         "stored=[{}] incoming=[{}] decoded={n_ok} failed={n_err} empty={n_empty} apply_err={n_apply_err} {first_apply_err}",
@@ -134,6 +143,25 @@ pub(crate) fn snapshot_covers_rows(snapshot: &[u8], rows: &[Vec<u8>]) -> bool {
         }
         txn.state_vector()
     };
+    // The clock comparison below cannot see a delete set, so a snapshot built
+    // before a row's deletion used to be accepted as covering that row: the
+    // replacement then erased the deletion and every peer got the deleted text
+    // back (IR-01). The snapshot must carry every deletion the rows carry —
+    // `db_replace_all`-style callers drop the rows, so nothing else holds it.
+    let snap_deletes = match Update::decode_v1(snapshot) {
+        Ok(u) => u.delete_set().clone(),
+        Err(_) => return false,
+    };
+    for raw in rows {
+        match Update::decode_v1(raw) {
+            Ok(u) => {
+                if !u.delete_set().diff(&snap_deletes).is_empty() {
+                    return false;
+                }
+            }
+            Err(_) => return false,
+        }
+    }
     rows_sv
         .iter()
         .all(|(client, clock)| snap_sv.get(client) >= *clock)
@@ -176,7 +204,7 @@ pub(crate) async fn compact_note(app: AppHandle, note_id: String) -> Result<(), 
     let shared = crate::shared::shared_note_keys(state.inner()).unwrap_or_default();
     let upload_pool = pool.clone();
     let upload_note_in_closure = note_id.clone();
-    let upload = tokio::task::spawn_blocking(move || -> Result<Option<((Vec<u8>, u64), i64)>, AppError> {
+    let upload = tokio::task::spawn_blocking(move || -> Result<MergedUpload, AppError> {
         let rows = db::yjs_get_updates(&upload_pool, &upload_note_in_closure, Some(key))?;
         if rows.is_empty() {
             return Ok(None);
@@ -194,22 +222,39 @@ pub(crate) async fn compact_note(app: AppHandle, note_id: String) -> Result<(), 
         blobs.extend(rows.into_iter().map(|(_, b)| b));
         let merged = merge_updates(&blobs);
         db::yjs_compact(&upload_pool, &upload_note_in_closure, &merged, Some(key))?;
-        let _ = store_vector(&upload_pool, &upload_note_in_closure, &encode_vector(&[merged.clone()]));
+        let _ = store_vector(
+            &upload_pool,
+            &upload_note_in_closure,
+            &encode_vector(std::slice::from_ref(&merged)),
+        );
         // `yjs_compact` deleted the old rows, but the pages they occupied only
         // reach the filesystem if auto_vacuum is on and this reclaim runs; it
         // takes no exclusive lock, so it belongs here rather than in a VACUUM.
         // A database still carrying auto_vacuum=NONE in its header makes it a
         // no-op.
-        let conn = upload_pool.get().map_err(|e| AppError::Other(e.to_string()))?;
+        let conn = upload_pool
+            .get()
+            .map_err(|e| AppError::Other(e.to_string()))?;
         conn.execute_batch("PRAGMA incremental_vacuum")
             .map_err(|e| AppError::Other(e.to_string()))?;
         // Sealing is post-compaction bookkeeping, so it never fails the
         // compaction either: a note that cannot be sealed simply uploads
         // nothing and keeps its server rows for the next pass.
-        let upload = match seal_compaction_snapshot(&upload_pool, &key, &shared, &upload_note_in_closure, &merged) {
-            Ok(sealed) => Some((sealed, last_generation(&upload_pool, &upload_note_in_closure))),
+        let upload = match seal_compaction_snapshot(
+            &upload_pool,
+            &key,
+            &shared,
+            &upload_note_in_closure,
+            &merged,
+        ) {
+            Ok(sealed) => Some((
+                sealed,
+                last_generation(&upload_pool, &upload_note_in_closure),
+            )),
             Err(e) => {
-                crate::rs_log!("[sync::merge] snapshot seal failed for {upload_note_in_closure}: {e}");
+                crate::rs_log!(
+                    "[sync::merge] snapshot seal failed for {upload_note_in_closure}: {e}"
+                );
                 None
             }
         };
@@ -254,8 +299,9 @@ fn seal_compaction_snapshot(
     let ts = chrono::Utc::now().timestamp_millis().max(0) as u64;
     let device = super::local::get_or_create_device_id(pool)?;
     let (seal, version) = super::bootstrap::snapshot_seal(key, shared, note_id);
-    let sealed =
-        super::bootstrap::seed_snapshot_envelope_versioned(&seal, version, &device, note_id, ts, merged)?;
+    let sealed = super::bootstrap::seed_snapshot_envelope_versioned(
+        &seal, version, &device, note_id, ts, merged,
+    )?;
     Ok((sealed, ts))
 }
 
@@ -277,8 +323,17 @@ fn last_generation(pool: &DbPool, note_id: &str) -> i64 {
 }
 
 fn store_generation(pool: &DbPool, note_id: &str, generation: i64) {
-    let _ = db::db_set(pool, &generation_key(note_id), &generation.to_string(), None);
+    let _ = db::db_set(
+        pool,
+        &generation_key(note_id),
+        &generation.to_string(),
+        None,
+    );
 }
+
+/// Snapshot bytes with their row timestamp, and the merged clock, for an
+/// upload that has a snapshot to send.
+type MergedUpload = Option<((Vec<u8>, u64), i64)>;
 
 fn fail_str(e: &CloudFail) -> String {
     match e {
@@ -384,12 +439,12 @@ pub(crate) async fn sync_compact_note(app: AppHandle, note_id: String) -> Result
 }
 #[cfg(test)]
 mod tests {
-    use yrs::{Doc, ReadTxn, StateVector, Text, Transact};
     use yrs::updates::decoder::Decode;
     use yrs::updates::encoder::Encode;
+    use yrs::{Doc, GetString, ReadTxn, StateVector, Text, Transact, Update};
 
+    use super::{covered_by_vector, encode_vector, merge_updates, snapshot_covers_rows, BASE64};
     use base64::Engine as _;
-    use super::{covered_by_vector, encode_vector, merge_updates, BASE64};
 
     fn seed_update(text: &str) -> Vec<u8> {
         let doc = Doc::new();
@@ -409,11 +464,14 @@ mod tests {
         let js_update = BASE64.decode(raw.trim()).expect("fixture is valid base64");
         assert!(!js_update.is_empty());
 
-        let js_vector = encode_vector(&[js_update.clone()]);
-        let merged = merge_updates(&[js_update.clone()]);
+        let js_vector = encode_vector(std::slice::from_ref(&js_update));
+        let merged = merge_updates(std::slice::from_ref(&js_update));
         assert!(!merged.is_empty());
-        assert!(covered_by_vector(&[merged.clone()], &js_vector));
-        assert!(covered_by_vector(&[js_update.clone()], &encode_vector(&[merged.clone()])));
+        assert!(covered_by_vector(std::slice::from_ref(&merged), &js_vector));
+        assert!(covered_by_vector(
+            std::slice::from_ref(&js_update),
+            &encode_vector(std::slice::from_ref(&merged))
+        ));
 
         let title = "Contract title ✓ unicode — naïve café".as_bytes();
         assert!(merged.windows(title.len()).any(|w| w == title));
@@ -474,12 +532,71 @@ mod tests {
         }
         let inc = doc
             .transact()
-            .encode_state_as_update_v1(
-                &StateVector::decode_v1(&sv_after_hello).unwrap(),
-            );
+            .encode_state_as_update_v1(&StateVector::decode_v1(&sv_after_hello).unwrap());
         assert!(!covered_by_vector(
             std::slice::from_ref(&inc),
             &StateVector::default().encode_v1()
         ));
+    }
+
+    /// The base snapshot of one text, plus the update that deletes part of it.
+    /// `remove_range` encodes a delete set without a new struct, exactly what a
+    /// peer sends after deleting text — its state vector is empty.
+    fn base_and_delete_only_update(text: &str, from: u32, to: u32) -> (Vec<u8>, Vec<u8>) {
+        let doc = Doc::new();
+        let t = doc.get_or_insert_text("t");
+        {
+            let mut txn = doc.transact_mut();
+            t.insert(&mut txn, 0, text);
+        }
+        let base = doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        let delete_only = {
+            let mut txn = doc.transact_mut();
+            t.remove_range(&mut txn, from, to - from);
+            txn.encode_update_v1()
+        };
+        (base, delete_only)
+    }
+
+    /// IR-01: a deletion has no state vector, so the clock-range filter called
+    /// it "covered", skipped it and advanced the checkpoint — the peer kept the
+    /// deleted text forever and nothing ever re-delivered the deletion.
+    #[test]
+    fn delete_only_update_is_never_covered() {
+        let (base, delete_only) = base_and_delete_only_update("keep", 0, 1);
+        assert!(!covered_by_vector(
+            std::slice::from_ref(&delete_only),
+            &encode_vector(std::slice::from_ref(&base))
+        ));
+
+        // The bytes are the deletion: a doc holding the base loses the text.
+        let doc = Doc::new();
+        let t = doc.get_or_insert_text("t");
+        {
+            let mut txn = doc.transact_mut();
+            txn.apply_update(Update::decode_v1(&base).expect("base decodes"))
+                .expect("base applies");
+            txn.apply_update(Update::decode_v1(&delete_only).expect("delete decodes"))
+                .expect("delete applies");
+        }
+        assert_eq!(t.get_string(&doc.transact()), "eep");
+    }
+
+    /// IR-01, second half: compaction replaces the rows with the snapshot, so a
+    /// snapshot that predates a row's deletion must not be accepted as
+    /// covering that row — the deletion would be erased from storage.
+    #[test]
+    fn snapshot_without_a_deletion_does_not_cover_the_rows() {
+        let (base, delete_only) = base_and_delete_only_update("keep", 0, 1);
+        assert!(!snapshot_covers_rows(
+            &base,
+            &[base.clone(), delete_only.clone()]
+        ));
+
+        // The merged snapshot carries the delete set and covers both rows.
+        let merged = merge_updates(&[base.clone(), delete_only]);
+        assert!(snapshot_covers_rows(&merged, std::slice::from_ref(&base)));
     }
 }

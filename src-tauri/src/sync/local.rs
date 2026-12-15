@@ -4,20 +4,20 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
-use unicode_normalization::UnicodeNormalization;
 use tauri_plugin_scoped_storage::{
     MkdirRequest, ReadDirRequest, ReadFileRequest, RemoveFileRequest, RenameRequest,
     ScopedStorageError, ScopedStorageExt, WriteFileRequest,
 };
+use unicode_normalization::UnicodeNormalization;
 
 use super::merge::{
     covered_by_vector, describe_coverage, load_vector, merge_updates, refresh_vector,
 };
 use crate::db::{self, DbPool};
 use crate::shared::{
-    SyncEnvelope, PROTOCOL_VERSION, SYNC_PAYLOAD_VERSION, aead_decrypt_bytes, aead_decrypt_json,
-    aead_encrypt_bytes, assert_path_access, current_app_key, data_pool, decrypt_yjs_blob,
-    generate_key_id, AppError, AppState, DEFAULT_WORKSPACE_ID, WORKSPACES_DIR, WORKSPACES_JSON,
+    aead_decrypt_bytes, aead_decrypt_json, aead_encrypt_bytes, assert_path_access, current_app_key,
+    data_pool, decrypt_yjs_blob, generate_key_id, AppError, AppState, SyncEnvelope,
+    DEFAULT_WORKSPACE_ID, PROTOCOL_VERSION, SYNC_PAYLOAD_VERSION, WORKSPACES_DIR, WORKSPACES_JSON,
 };
 
 const UPDATE_EXT: &str = ".yjs.json";
@@ -187,10 +187,7 @@ fn mark_consumed(pool: &DbPool, file: &ParsedCommit, name: &str) -> Result<(), A
 /// Drop markers whose commit file is gone (wiped folder, manual cleanup), so
 /// a restored file is picked up again. Yjs merges are idempotent, so a
 /// duplicate append after restore is harmless.
-fn prune_consumed(
-    pool: &DbPool,
-    live: &std::collections::HashSet<String>,
-) -> Result<(), AppError> {
+fn prune_consumed(pool: &DbPool, live: &std::collections::HashSet<String>) -> Result<(), AppError> {
     let rows: Vec<(String, String)> = {
         let conn = pool.get().map_err(|e| AppError::Other(e.to_string()))?;
         let mut stmt = conn
@@ -483,7 +480,10 @@ fn decrypt_commit(
     };
     if v == SYNC_PAYLOAD_VERSION {
         let iv = env.get("iv").and_then(|v| v.as_str()).ok_or("missing iv")?;
-        let enc = env.get("enc").and_then(|v| v.as_str()).ok_or("missing enc")?;
+        let enc = env
+            .get("enc")
+            .and_then(|v| v.as_str())
+            .ok_or("missing enc")?;
         let update = aead_decrypt_bytes(key, iv, enc, &aad).map_err(|_| "decrypt failed")?;
         let meta = env.get("meta").ok_or("missing meta")?;
         let device = meta
@@ -505,7 +505,10 @@ fn decrypt_commit(
         Ok((note.to_string(), device.to_string(), update))
     } else if v == PROTOCOL_VERSION {
         let iv = env.get("iv").and_then(|v| v.as_str()).ok_or("missing iv")?;
-        let enc = env.get("enc").and_then(|v| v.as_str()).ok_or("missing enc")?;
+        let enc = env
+            .get("enc")
+            .and_then(|v| v.as_str())
+            .ok_or("missing enc")?;
         let legacy = SyncEnvelope {
             v,
             iv: iv.to_string(),
@@ -554,7 +557,10 @@ pub fn atomic_write(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // Hidden (dot-prefixed) sibling: same directory for an atomic rename, and
     // invisible to the asset walks that skip dot entries, so a concurrent walk
     // never mistakes a half-written temp for a real file.
-    let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
     let tmp = target.with_file_name(format!(".{name}.tmp-{}-{n}", std::process::id()));
     let res: std::io::Result<()> = (|| {
         let mut f = fs::File::create(&tmp)?;
@@ -567,7 +573,6 @@ pub fn atomic_write(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
     } else if let Some(parent) = target.parent() {
-
         #[cfg(unix)]
         if let Ok(d) = fs::File::open(parent) {
             let _ = d.sync_all();
@@ -618,7 +623,11 @@ impl CommitStore {
                 fs::create_dir_all(dir)?;
                 Ok(())
             }
-            CommitStore::Scoped { app, folder_id, rel } => app
+            CommitStore::Scoped {
+                app,
+                folder_id,
+                rel,
+            } => app
                 .scoped_storage()
                 .mkdir(MkdirRequest {
                     folder_id: folder_id.clone(),
@@ -639,7 +648,11 @@ impl CommitStore {
                 }
                 Ok(names)
             }
-            CommitStore::Scoped { app, folder_id, rel } => {
+            CommitStore::Scoped {
+                app,
+                folder_id,
+                rel,
+            } => {
                 let entries = app
                     .scoped_storage()
                     .read_dir(ReadDirRequest {
@@ -663,7 +676,11 @@ impl CommitStore {
             // Preserve the old fs behaviour: any read error is a pending read,
             // not a cycle failure.
             CommitStore::Fs(dir) => Ok(fs::read(dir.join(name)).ok()),
-            CommitStore::Scoped { app, folder_id, rel } => {
+            CommitStore::Scoped {
+                app,
+                folder_id,
+                rel,
+            } => {
                 match app.scoped_storage().read_file(ReadFileRequest {
                     folder_id: folder_id.clone(),
                     path: scoped_join(rel, name),
@@ -682,7 +699,11 @@ impl CommitStore {
                 atomic_write(&dir.join(name), bytes)?;
                 Ok(())
             }
-            CommitStore::Scoped { app, folder_id, rel } => {
+            CommitStore::Scoped {
+                app,
+                folder_id,
+                rel,
+            } => {
                 // Write-then-rename for atomicity; fall back to a direct write
                 // when the backend does not support rename.
                 let target = scoped_join(rel, name);
@@ -743,7 +764,11 @@ impl CommitStore {
                 fs::remove_file(dir.join(name))?;
                 Ok(())
             }
-            CommitStore::Scoped { app, folder_id, rel } => app
+            CommitStore::Scoped {
+                app,
+                folder_id,
+                rel,
+            } => app
                 .scoped_storage()
                 .remove_file(RemoveFileRequest {
                     folder_id: folder_id.clone(),
@@ -762,7 +787,6 @@ fn scoped_folder_skips_assets(folder_id: &str) -> bool {
 }
 
 fn run_cycle(app: &AppHandle, folder_id: &str) -> Result<LocalStats, AppError> {
-
     let state = app.state::<AppState>();
     let pool = data_pool(app, state.inner())?;
 
@@ -853,12 +877,11 @@ fn push_commits(
         notes.map_err(|e| AppError::Other(e.to_string()))?
     };
     for note in notes {
-
         if note.contains(SEP) || note.contains('/') || note.contains('\\') {
             crate::rs_log!("[sync::local] skipping note id unsafe for ~~ filenames");
             continue;
         }
-        let mut since: i64 = db::db_get(&pool, &pushed_key(&note), None)?
+        let mut since: i64 = db::db_get(pool, &pushed_key(&note), None)?
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
         let rows: Vec<(i64, Vec<u8>)> = {
@@ -875,7 +898,7 @@ fn push_commits(
             rows.map_err(|e| AppError::Other(e.to_string()))?
         };
         for (id, stored) in rows {
-            let update = match decrypt_yjs_blob(&key, &stored) {
+            let update = match decrypt_yjs_blob(key, &stored) {
                 Ok(u) => u,
                 Err(e) => {
                     // Do NOT advance past this row: a later success would move
@@ -896,7 +919,7 @@ fn push_commits(
                 since = id;
                 continue;
             }
-            let wseq: u64 = db::db_get(&pool, &wseq_key(&note), None)?
+            let wseq: u64 = db::db_get(pool, &wseq_key(&note), None)?
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0);
             let seq = wseq.wrapping_add(1);
@@ -907,7 +930,7 @@ fn push_commits(
                 "sequence": seq as i64,
                 "noteId": note,
             });
-            let (iv, enc) = aead_encrypt_bytes(&key, &update, &aad)?;
+            let (iv, enc) = aead_encrypt_bytes(key, &update, &aad)?;
             let envelope = serde_json::json!({
                 "v": SYNC_PAYLOAD_VERSION,
                 "meta": meta,
@@ -917,7 +940,7 @@ fn push_commits(
             let name = format!("{note}{SEP}{device}{SEP}{now_ms}{SEP}{seq}{UPDATE_EXT}");
             match store.write(&name, serde_json::to_string(&envelope)?.as_bytes()) {
                 Ok(()) => {
-                    db::db_set(&pool, &wseq_key(&note), &seq.to_string(), None)?;
+                    db::db_set(pool, &wseq_key(&note), &seq.to_string(), None)?;
                     since = id;
                     stats.pushed += 1;
                 }
@@ -928,11 +951,17 @@ fn push_commits(
                 }
             }
         }
-        db::db_set(&pool, &pushed_key(&note), &since.to_string(), None)?;
+        db::db_set(pool, &pushed_key(&note), &since.to_string(), None)?;
 
-        if let Err(e) =
-            compact_own_commits(pool, store, device, key, &note, now_ms, COMMIT_COMPACT_THRESHOLD)
-        {
+        if let Err(e) = compact_own_commits(
+            pool,
+            store,
+            device,
+            key,
+            &note,
+            now_ms,
+            COMMIT_COMPACT_THRESHOLD,
+        ) {
             crate::rs_log!("[sync::local] commit compaction skipped for {note}: {e}");
         }
     }
@@ -1061,8 +1090,7 @@ mod tests {
 
     #[test]
     fn parse_snapshot_flag() {
-        let p =
-            super::parse_sync_filename("abc~~snapshot~~dev1~~1700000000.yjs.json").unwrap();
+        let p = super::parse_sync_filename("abc~~snapshot~~dev1~~1700000000.yjs.json").unwrap();
         assert_eq!(p.note, "abc");
         assert_eq!(p.device, "dev1");
         assert_eq!(p.ts, 1700000000);
@@ -1092,7 +1120,9 @@ mod tests {
         let target = dir.join("n~~d~~1~~2.yjs.json");
         std::fs::write(&target, b"data").unwrap();
         assert!(!super::is_evicted_placeholder(&target));
-        assert!(!super::is_evicted_placeholder(&dir.join("missing.yjs.json")));
+        assert!(!super::is_evicted_placeholder(
+            &dir.join("missing.yjs.json")
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1160,10 +1190,8 @@ mod tests {
                 .len()
         }
 
-        let root = std::env::temp_dir().join(format!(
-            "beaver-sync-markers-test-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("beaver-sync-markers-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let commits = root.join("commits");
         std::fs::create_dir_all(&commits).unwrap();
@@ -1215,10 +1243,8 @@ mod tests {
 
     impl TwoDev {
         fn setup(tag: &str) -> Self {
-            let root = std::env::temp_dir().join(format!(
-                "beaver-sync-2dev-{tag}-{}",
-                std::process::id()
-            ));
+            let root =
+                std::env::temp_dir().join(format!("beaver-sync-2dev-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             let commits = root.join("commits");
             std::fs::create_dir_all(&commits).unwrap();
@@ -1256,12 +1282,7 @@ mod tests {
                 .expect("seed row");
         }
 
-        fn push(
-            &self,
-            pool: &crate::db::DbPool,
-            dev: &str,
-            now_ms: u64,
-        ) -> super::LocalStats {
+        fn push(&self, pool: &crate::db::DbPool, dev: &str, now_ms: u64) -> super::LocalStats {
             let mut stats = super::LocalStats::default();
             super::push_commits(pool, &self.store, dev, &self.key, now_ms, &mut stats)
                 .expect("push");
@@ -1389,15 +1410,14 @@ mod tests {
         let t = TwoDev::setup("wrong-key");
         // Commit encrypted under a foreign vault key.
         let aad = "evil-1000";
-        let (iv, enc) =
-            crate::shared::aead_encrypt_bytes(&[1u8; 32], &TwoDev::update("x"), aad)
-                .expect("encrypt");
+        let (iv, enc) = crate::shared::aead_encrypt_bytes(&[1u8; 32], &TwoDev::update("x"), aad)
+            .expect("encrypt");
         let envelope = serde_json::json!({
             "v": crate::shared::SYNC_PAYLOAD_VERSION,
             "meta": {"device": "devX", "ts": 1000i64, "sequence": 1i64, "noteId": "evil"},
             "iv": iv, "enc": enc,
         });
-        let name = format!("evil~~devX~~1000~~1.yjs.json");
+        let name = "evil~~devX~~1000~~1.yjs.json".to_string();
         t.store
             .write(&name, serde_json::to_string(&envelope).unwrap().as_bytes())
             .expect("write evil");
@@ -1519,10 +1539,14 @@ mod tests {
             .expect("commit file");
         let parsed = super::parse_sync_filename(&name).expect("parse");
         let key = super::seen_key(&parsed);
-        assert!(crate::db::db_get(&t.pool_a, &key, None).expect("db_get").is_some());
+        assert!(crate::db::db_get(&t.pool_a, &key, None)
+            .expect("db_get")
+            .is_some());
         std::fs::remove_file(t.root.join("commits").join(&name)).expect("delete commit");
         assert!(t.pull(&t.pool_a, &t.dev_a).is_empty());
-        assert!(crate::db::db_get(&t.pool_a, &key, None).expect("db_get").is_none());
+        assert!(crate::db::db_get(&t.pool_a, &key, None)
+            .expect("db_get")
+            .is_none());
         t.cleanup();
     }
 
@@ -1538,8 +1562,7 @@ mod tests {
         body: &[u8],
     ) -> (String, Vec<u8>) {
         let aad = format!("{file_note}-{ts}");
-        let (iv, enc) =
-            crate::shared::aead_encrypt_bytes(&t.key, body, &aad).expect("enc");
+        let (iv, enc) = crate::shared::aead_encrypt_bytes(&t.key, body, &aad).expect("enc");
         let envelope = serde_json::json!({
             "v": crate::shared::SYNC_PAYLOAD_VERSION,
             "meta": {"device": device, "ts": ts as i64, "sequence": seq as i64, "noteId": meta_note},
@@ -1560,7 +1583,8 @@ mod tests {
     #[test]
     fn two_devices_meta_filename_mismatch_rejected() {
         let t = TwoDev::setup("mismatch");
-        let (name, bytes) = write_envelope(&t, "real", "other", "devX", 1000, 1, &TwoDev::update("x"));
+        let (name, bytes) =
+            write_envelope(&t, "real", "other", "devX", 1000, 1, &TwoDev::update("x"));
         t.store.write(&name, &bytes).expect("write");
         assert!(t.pull(&t.pool_a, &t.dev_a).is_empty());
         assert_eq!(t.rows(&t.pool_a, "real"), 0);
@@ -1580,7 +1604,7 @@ mod tests {
             "meta": {"device": "devX", "ts": 1000i64, "sequence": 1i64, "noteId": "n1"},
             "iv": "00", "enc": "00",
         });
-        let name = format!("n1~~devX~~1000~~1.yjs.json");
+        let name = "n1~~devX~~1000~~1.yjs.json".to_string();
         t.store
             .write(&name, serde_json::to_string(&envelope).unwrap().as_bytes())
             .expect("write");
@@ -1594,7 +1618,7 @@ mod tests {
     #[test]
     fn two_devices_empty_file_skipped_without_blocking_valid() {
         let t = TwoDev::setup("empty");
-        let empty = format!("n0~~devX~~1000~~1.yjs.json");
+        let empty = "n0~~devX~~1000~~1.yjs.json".to_string();
         t.store.write(&empty, b"").expect("write empty");
         t.edit(&t.pool_b, "good", "ok");
         t.push(&t.pool_b, &t.dev_b, 1000);
@@ -1662,7 +1686,8 @@ mod tests {
         let default_pool =
             crate::db::open_pool(&ws.join(crate::shared::DEFAULT_WORKSPACE_ID).join("data.db"))
                 .expect("default pool");
-        let other_pool = crate::db::open_pool(&ws.join("other").join("data.db")).expect("other pool");
+        let other_pool =
+            crate::db::open_pool(&ws.join("other").join("data.db")).expect("other pool");
         if let Some(v) = default_kv {
             crate::db::db_set(&default_pool, super::DEVICE_ID_KEY, v, None).expect("seed default");
         }
@@ -1803,7 +1828,10 @@ mod tests {
 
         let mut stats = super::LocalStats::default();
         super::push_commits(&t.pool_a, &t.store, &t.dev_a, &t.key, 1000, &mut stats).expect("push");
-        assert_eq!(stats.pushed, 1, "only the row before the bad one is published");
+        assert_eq!(
+            stats.pushed, 1,
+            "only the row before the bad one is published"
+        );
         assert_eq!(stats.skipped, 1);
         assert_eq!(
             t.files().len(),

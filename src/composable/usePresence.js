@@ -35,6 +35,64 @@ function resolveAwareness(a) {
   return null;
 }
 
+/**
+ * A read-through view of an awareness instance whose `getStates()` shows one
+ * entry per account. Every reconnect leaves the old awareness state behind
+ * until its timeout expires, so the same person could hold two client ids at
+ * once and the collaboration caret rendered one label per client (C-31). The
+ * avatars already collapse per account in {@link usePresence}; this is the same
+ * rule for the carets, which are rendered by y-prosemirror from the raw states.
+ *
+ * Nothing is written back: the wrapper only filters what the cursor plugin
+ * reads, and the local client's own state always survives.
+ */
+export function createDedupedRemoteAwareness(awareness, localUserId) {
+  if (!awareness || typeof awareness.getStates !== 'function') return awareness;
+  const localId = typeof localUserId === 'function' ? localUserId() : localUserId;
+
+  function getStates() {
+    const states = awareness.getStates();
+    if (!states || states.size < 2) return states;
+    const kept = new Map();
+    const byUser = new Map();
+    states.forEach((state, clientId) => {
+      if (clientId === awareness.clientID) {
+        kept.set(clientId, state);
+        return;
+      }
+      const userId = state?.user?.id;
+      // No account id (pre-login, closing session): nothing says these are the
+      // same person, so they keep their own slot instead of hiding a peer.
+      if (!userId || userId === 'anonymous' || userId === 'local') {
+        kept.set(clientId, state);
+        return;
+      }
+      // Own other device: that is sync, not collaboration, and the peers list
+      // already excludes it, so its caret would be a ghost.
+      if (localId && userId === localId) return;
+      if (byUser.has(userId)) return;
+      byUser.set(userId, clientId);
+      kept.set(clientId, state);
+    });
+    return kept;
+  }
+
+  return new Proxy(awareness, {
+    get(target, prop) {
+      if (prop === 'getStates') return getStates;
+      // Everything else (clientID, on/off, setLocalState…) is the real
+      // instance, bound to it so its internal state is never read through the
+      // proxy.
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+    set(target, prop, value) {
+      target[prop] = value;
+      return true;
+    },
+  });
+}
+
 export function usePresence(awarenessOrRef, localUserId, localUserName) {
   const peers = ref(new Map());
   // Id/name may arrive after mount (profile loads async): accept a getter so

@@ -13,14 +13,12 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use super::assets::sync_cloud_assets;
 use super::bootstrap::{bootstrap_from_snapshots, heal_gaps, seed_cloud_workspace};
 use super::cloud::{
-    CloudFail, SyncError, SyncStatus, DEFAULT_API_URL, local_cloud_flags, sync_cloud_pull,
-    sync_cloud_push,
+    local_cloud_flags, sync_cloud_pull, sync_cloud_push, CloudFail, SyncError, SyncStatus,
+    DEFAULT_API_URL,
 };
 use super::local::LOCAL_FOLDER_KEY;
 use crate::db;
-use crate::shared::{
-    AppError, AppState, current_app_key, data_pool, stable_sync_folder_identity,
-};
+use crate::shared::{current_app_key, data_pool, stable_sync_folder_identity, AppError, AppState};
 
 /// Full-cycle cadence (mirrors the JS engine 30s pull timer).
 const TICK_INTERVAL: Duration = Duration::from_secs(30);
@@ -310,13 +308,7 @@ fn emit_error(app: &AppHandle, message: &str) {
 
 /// Per-tick telemetry (payload keys mirror the camelCase `sync:status`
 /// convention): wall-clock cycle time plus what the tick moved.
-fn emit_telemetry(
-    app: &AppHandle,
-    cycle_ms: u128,
-    pushed: u64,
-    pulled: u64,
-    pending_icloud: u64,
-) {
+fn emit_telemetry(app: &AppHandle, cycle_ms: u128, pushed: u64, pulled: u64, pending_icloud: u64) {
     let _ = app.emit(
         "sync:telemetry",
         serde_json::json!({
@@ -344,7 +336,9 @@ fn resolve_server_url(input: Option<String>) -> Result<String, AppError> {
     if scheme.starts_with("http://") || scheme.starts_with("https://") {
         Ok(raw)
     } else {
-        Err(AppError::Other("sync: refusing non-http(s) server URL".into()))
+        Err(AppError::Other(
+            "sync: refusing non-http(s) server URL".into(),
+        ))
     }
 }
 
@@ -401,7 +395,9 @@ fn push_allowed() -> bool {
         .lock()
         .map(|s| {
             !s.no_push_auth
-                && s.backoff_until.map(|until| Instant::now() >= until).unwrap_or(true)
+                && s.backoff_until
+                    .map(|until| Instant::now() >= until)
+                    .unwrap_or(true)
         })
         .unwrap_or(true)
 }
@@ -409,9 +405,14 @@ fn push_allowed() -> bool {
 fn push_due(force: bool) -> bool {
     if force || push_allowed() {
         return force
-            || sched().lock().map(|s| {
-                s.last_push_at.map(|at| at.elapsed() >= PUSH_MIN_INTERVAL).unwrap_or(true)
-            }).unwrap_or(true);
+            || sched()
+                .lock()
+                .map(|s| {
+                    s.last_push_at
+                        .map(|at| at.elapsed() >= PUSH_MIN_INTERVAL)
+                        .unwrap_or(true)
+                })
+                .unwrap_or(true);
     }
     false
 }
@@ -502,8 +503,7 @@ fn queue_compaction(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         for note_id in note_ids {
-            if db::yjs_row_count(&pool, &note_id).unwrap_or(0)
-                <= MAX_NOTE_UPDATES_BEFORE_COMPACTION
+            if db::yjs_row_count(&pool, &note_id).unwrap_or(0) <= MAX_NOTE_UPDATES_BEFORE_COMPACTION
             {
                 continue;
             }
@@ -667,8 +667,14 @@ async fn run_tick_inner(app: &AppHandle, force: bool) -> Result<SyncStatus, AppE
         // the attempt flag stops re-probing when the server has nothing yet.
         if should_bootstrap(has_checkpoints) && status == "complete" {
             emit_progress(app, "bootstrap", 0, 0);
-            match bootstrap_from_snapshots(app, &cfg.workspace_id, &cfg.server_url, &cfg.token, &HashSet::new())
-                .await
+            match bootstrap_from_snapshots(
+                app,
+                &cfg.workspace_id,
+                &cfg.server_url,
+                &cfg.token,
+                &HashSet::new(),
+            )
+            .await
             {
                 Ok((ids, complete)) => {
                     if !ids.is_empty() {
@@ -827,9 +833,7 @@ async fn run_dirty_push(app: &AppHandle) {
             return;
         }
         match super::sync_local_cycle_unlocked(app.clone(), folder).await {
-            Ok(stats) if !stats.pulled_notes.is_empty() => {
-                emit_applied(app, &stats.pulled_notes)
-            }
+            Ok(stats) if !stats.pulled_notes.is_empty() => emit_applied(app, &stats.pulled_notes),
             Ok(_) | Err(_) => {}
         }
         return;
@@ -932,11 +936,15 @@ fn ensure_loop(
         device_label: device_label.unwrap_or_default(),
     };
     let mut state = sched_lock()?;
-    let identity_changed = state.config.as_ref().map(|c| {
-        c.workspace_id != cfg.workspace_id
-            || c.server_url != cfg.server_url
-            || c.token != cfg.token
-    }).unwrap_or(true);
+    let identity_changed = state
+        .config
+        .as_ref()
+        .map(|c| {
+            c.workspace_id != cfg.workspace_id
+                || c.server_url != cfg.server_url
+                || c.token != cfg.token
+        })
+        .unwrap_or(true);
     if identity_changed {
         state.no_push_auth = false;
         state.backoff_until = None;
@@ -1022,7 +1030,11 @@ pub(crate) fn cloud_identity() -> Option<(String, String, String)> {
         if c.workspace_id.trim().is_empty() || c.token.is_empty() {
             return None;
         }
-        Some((c.workspace_id.clone(), c.server_url.clone(), c.token.clone()))
+        Some((
+            c.workspace_id.clone(),
+            c.server_url.clone(),
+            c.token.clone(),
+        ))
     })
 }
 
@@ -1291,10 +1303,7 @@ mod tests {
             });
             s.running = true;
         }
-        assert_eq!(
-            super::active_workspace_id().as_deref(),
-            Some("workspace-a")
-        );
+        assert_eq!(super::active_workspace_id().as_deref(), Some("workspace-a"));
 
         super::stop_for_workspace_change();
 

@@ -1,8 +1,22 @@
 import { buildNotePreview, EMPTY_CARD_PREVIEW } from '@/utils/note/cardPreview.js';
+import { normalizeEpochTimestamp } from '@/utils/note/timestamps.js';
 
 /** Merge Yjs meta into record, keep existing preview (rebuilds expensive). needsSnapshot means load snapshot for missing preview. */
 export function mergeNoteEntry(existing, meta) {
   const merged = { ...existing, ...meta };
+
+  // The workspace doc can carry these in seconds (older builds and the server
+  // meta write them that way): read as milliseconds they land in 1970 and the
+  // list shows "57 years ago" (C-63). This is the one merge point for both
+  // the incremental and the full projection, so normalize here.
+  for (const key of ['createdAt', 'updatedAt']) {
+    const raw = merged[key];
+    if (raw === undefined || raw === null) continue;
+    const normalized = normalizeEpochTimestamp(raw);
+    if (Number.isFinite(normalized) && normalized !== raw) {
+      merged[key] = normalized;
+    }
+  }
 
   if (meta.preview && meta.preview.length > 0) merged.preview = meta.preview;
   // searchText is not persisted in the workspace doc (size) — fall back to

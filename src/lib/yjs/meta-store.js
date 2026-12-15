@@ -1,7 +1,11 @@
 /** Meta Yjs hydration: pushes workspace-doc changes into Pinia, backfills previews. */
 
 import * as Y from 'yjs';
-import { getSnapshots, appendBatch } from '@/lib/native/yjs.js';
+import {
+  appendBatch,
+  getSnapshots,
+  undecodableSnapshotIds,
+} from '@/lib/native/yjs.js';
 import { buildNotePreview } from '@/utils/note/cardPreview.js';
 import { isEncryptedContent } from '@/utils/crypto/encryption.js';
 import { extractTextFromContent } from '@/utils/note/serializer.js';
@@ -16,6 +20,7 @@ import { getCachedWorkspaceKey } from '@/lib/api/workspaces';
 import { useWorkspaceStore } from '@/store/workspace';
 import { mergeNoteEntry, diffRemovedNoteIds } from './meta-merge.js';
 import { isPendingNoteMeta } from './shared.js';
+import { normalizeEpochTimestamp, noteDateEpoch } from '@/utils/note/timestamps.js';
 
 function buildNotePreviewFromContent(merged, content) {
   return buildNotePreview({
@@ -232,6 +237,11 @@ export async function writeStoresFromWorkspace(changedNoteIds, metaChanges) {
             );
             merged.cardPreview = cardPreview;
             if (!merged.preview) merged.preview = preview;
+            // The index was built from the store projection before this load,
+            // so it held the old preview text; re-index now that the Yjs
+            // content is the source, or a note edited before the last quit
+            // stays unsearchable by its new text until it is opened (S-4).
+            if (text) syncSearchIndex(merged);
             // Persist the built preview so next launch skips content conversion.
             syncNoteMeta(merged);
           } catch (err) {
@@ -340,7 +350,21 @@ export async function seedWorkspaceDocFromData(
       if (excludeIds?.has(id)) continue;
       const yNote = new Y.Map();
       for (const field of SEED_META_FIELDS) {
-        if (note[field] !== undefined) yNote.set(field, note[field]);
+        if (field === 'createdAt' || field === 'updatedAt') {
+          // Legacy stores carry seconds as well as milliseconds for a date, and
+          // an imported note read raw would show 1970 for the rest of its life
+          // (C-76). Normalize here, at the one place the import writes a date,
+          // and skip a value that cannot be a real date instead of storing it.
+          const raw = note[field];
+          if (raw === undefined) continue;
+          const normalized = normalizeEpochTimestamp(raw);
+          if (!Number.isFinite(normalized)) continue;
+          const year = new Date(normalized).getUTCFullYear();
+          if (year < 2000 || year > 2100) continue;
+          yNote.set(field, normalized);
+        } else if (note[field] !== undefined) {
+          yNote.set(field, note[field]);
+        }
       }
       yNotes.set(id, yNote);
       seededNotes++;
@@ -465,6 +489,211 @@ export async function backfillNotePreviews() {
   return unresolved.size > 0 ? 'later' : 'complete';
 }
 
+/** One-time repair: the workspace doc can carry `createdAt`/`updatedAt` in
+ * seconds (an older build wrote them that way, so every note read as 1970 and
+ * the list said "57 years ago"). Readers normalize at hydration (C-63), but a
+ * read-time fix leaves the seconds value on disk: every other build, every other
+ * device and every export still sees it. Write the corrected value back once —
+ * one local transaction, so it persists and syncs like any meta edit.
+ * Returns the number of fields rewritten. */
+export async function repairLegacyTimestamps() {
+  let transactWorkspace;
+  try {
+    ({ transactWorkspace } = await import('./workspace-doc.js'));
+  } catch (e) {
+    console.warn('[meta-yjs] timestamp repair: workspace-doc import failed', e);
+    return { repaired: 0, failed: 1 };
+  }
+  const yNotes = getWorkspaceDoc().getMap('notes');
+  let repaired = 0;
+  try {
+    transactWorkspace(() => {
+      for (const [, yNote] of yNotes.entries()) {
+        if (!yNote || typeof yNote.get !== 'function') continue;
+        for (const key of ['createdAt', 'updatedAt']) {
+          const raw = yNote.get(key);
+          if (raw === undefined || raw === null) continue;
+          const normalized = normalizeEpochTimestamp(raw);
+          // A sentinel, an unparseable value or an already-correct one is left
+          // alone: only a real seconds/microseconds date is rewritten.
+          if (!Number.isFinite(normalized) || normalized === raw) continue;
+          yNote.set(key, normalized);
+          repaired++;
+        }
+      }
+    });
+  } catch (err) {
+    console.warn('[meta-yjs] timestamp repair failed', err);
+    return { repaired: 0, failed: 1 };
+  }
+  if (repaired > 0) {
+    console.warn(
+      `[meta-yjs] timestamp repair rewrote ${repaired} note timestamp(s) from seconds to milliseconds`,
+    );
+  }
+  return { repaired, failed: 0 };
+}
+
+/**
+ * One-time repair for a note created by an older 5.0 build with a date below
+ * the seconds threshold (e.g. 822106459, which reads as 1996 or as no date).
+ *
+ * The stored value cannot be normalized, but the note's activity log still holds
+ * the exact times: its earliest entry is the creation, its latest the last edit.
+ * Only a note whose stored date is unusable (`noteDateEpoch` null) and that has
+ * an entry at all is touched; a real date is never replaced.
+ */
+export async function repairUndatedTimestamps() {
+  let transactWorkspace;
+  let activityList;
+  try {
+    ({ transactWorkspace } = await import('./workspace-doc.js'));
+    const { commands } = await import('@/lib/tauri/bindings');
+    activityList = commands?.activityList;
+  } catch (err) {
+    console.warn('[meta-yjs] undated timestamp repair: imports failed', err);
+    return { repaired: 0, failed: 1 };
+  }
+  if (typeof activityList !== 'function') return { repaired: 0, failed: 1 };
+  const yNotes = getWorkspaceDoc().getMap('notes');
+  const need = [];
+  for (const [noteId, yNote] of yNotes.entries()) {
+    if (!yNote || typeof yNote.get !== 'function') continue;
+    const created = noteDateEpoch(yNote.get('createdAt'));
+    const updated = noteDateEpoch(yNote.get('updatedAt'));
+    if (created !== null && updated !== null) continue;
+    need.push(noteId);
+  }
+  if (need.length === 0) return { repaired: 0, failed: 0 };
+
+  let failed = 0;
+  let lastRepairError = '';
+  const times = new Map();
+  for (const noteId of need) {
+    try {
+      // The typed binding answers `{ status, data }`, never the array itself:
+      // mapping the wrapper threw and every undated note failed the repair.
+      const reply = await activityList(noteId, 200, null);
+      if (reply?.status !== 'ok') {
+        failed++;
+        lastRepairError = String(
+          reply?.error?.message || reply?.error || 'activity list failed',
+        );
+        continue;
+      }
+      const ats = (reply.data || [])
+        .map((entry) => Number(entry?.at))
+        .filter((at) => Number.isFinite(at) && at >= 1e9);
+      if (ats.length === 0) continue;
+      times.set(noteId, {
+        createdAt: Math.min(...ats),
+        updatedAt: Math.max(...ats),
+      });
+    } catch (err) {
+      failed++;
+      lastRepairError = String(err?.message || err);
+    }
+  }
+  if (times.size === 0) {
+    return failed > 0
+      ? { repaired: 0, failed, error: lastRepairError }
+      : { repaired: 0, failed };
+  }
+
+  let repaired = 0;
+  try {
+    transactWorkspace(() => {
+      for (const [noteId, t] of times) {
+        const yNote = yNotes.get(noteId);
+        if (!yNote) continue;
+        yNote.set('createdAt', t.createdAt);
+        yNote.set('updatedAt', t.updatedAt);
+        repaired++;
+      }
+    });
+  } catch (err) {
+    console.warn('[meta-yjs] undated timestamp repair failed', err);
+    return { repaired: 0, failed: failed + 1 };
+  }
+  if (repaired > 0) {
+    try {
+      useNoteStore().data = useNoteStore().data;
+    } catch {
+      // The projection below the repair refreshes the store anyway.
+    }
+  }
+  return { repaired, failed };
+}
+
+/**
+ * One-time repair for notes whose meta dates were written by the legacy import
+ * (C-76).
+ *
+ * The version 4 → version 5 import wrote `createdAt`/`updatedAt` values that are
+ * neither seconds nor milliseconds: on the reporter's vault 233 of 284 notes read
+ * 1914–2033, 162 of them negative, and the values match nothing in the version 4
+ * store (not even permuted, within ±2 ms), so they cannot be normalized — they
+ * have to be replaced from the source that still has the truth. The version 4
+ * `config.json` (read through `migrationReadLegacyData`) carries the same note ids
+ * with correct millisecond dates, so this copies them back, per id.
+ *
+ * `legacyNotes` is `{ [noteId]: { createdAt, updatedAt } }` from that file. A
+ * note the legacy store does not know, or a date that is not a plausible epoch
+ * (below 2000, above 2100), is left untouched: this replaces wrong values with
+ * real ones and never invents a date.
+ */
+export function repairImportedTimestamps(legacyNotes) {
+  let transactWorkspace;
+  const notes = legacyNotes && typeof legacyNotes === 'object' ? legacyNotes : {};
+  return import('./workspace-doc.js')
+    .then((mod) => {
+      transactWorkspace = mod.transactWorkspace;
+      const yNotes = getWorkspaceDoc().getMap('notes');
+      let repaired = 0;
+      let unmatched = 0;
+      const min = Date.UTC(2000, 0, 1);
+      const max = Date.UTC(2100, 0, 1);
+      const plausible = (value) => {
+        const numeric = typeof value === 'number' ? value : Number(value);
+        return Number.isFinite(numeric) && numeric >= min && numeric < max
+          ? numeric
+          : null;
+      };
+      transactWorkspace(() => {
+        for (const [noteId, yNote] of yNotes.entries()) {
+          if (!yNote || typeof yNote.get !== 'function') continue;
+          const legacy = notes[noteId];
+          if (!legacy) {
+            unmatched++;
+            continue;
+          }
+          for (const key of ['createdAt', 'updatedAt']) {
+            const real = plausible(legacy[key]);
+            if (real === null) continue;
+            // Only a *current* value that cannot be a real date is replaced.
+            // Rewriting every difference instead applied the older legacy value
+            // over a good newer one on each start, which is the drift the
+            // reporter saw: a note from days ago sliding back to years (C-78).
+            const current = plausible(yNote.get(key));
+            if (current !== null) continue;
+            yNote.set(key, real);
+            repaired++;
+          }
+        }
+      });
+      if (repaired > 0) {
+        console.warn(
+          `[meta-yjs] imported timestamp repair rewrote ${repaired} field(s) from the legacy store (${unmatched} note(s) had no legacy match)`,
+        );
+      }
+      return { repaired, unmatched, failed: 0 };
+    })
+    .catch((err) => {
+      console.warn('[meta-yjs] imported timestamp repair failed', err);
+      return { repaired: 0, unmatched: 0, failed: 1 };
+    });
+}
+
 /** One-time repair: legacy imports once seeded meta without a Yjs doc, stranding
  * unopenable, undeletable cards. Any note missing a snapshot gets a valid empty
  * doc (never deleted: an absent snapshot may just not have arrived yet, and
@@ -501,11 +730,25 @@ export async function repairStrandedNotes() {
       return { repaired: 0, dropped: 0, failed: 1 };
     }
   }
+  // A snapshot that is present but could not be decoded is not "stranded": it
+  // has content this build cannot read, and writing an empty paragraph into it
+  // would be a guess. `getSnapshots` reports those ids (C-48/C-51).
+  const unreadable = undecodableSnapshotIds();
   const repairIds = [];
+  let skippedUnreadable = 0;
   for (const id of checkIds) {
     const snapshot = snapshots?.[id];
     if (snapshot && snapshot.length > 0) continue;
+    if (unreadable.has(id)) {
+      skippedUnreadable += 1;
+      continue;
+    }
     repairIds.push(id);
+  }
+  if (skippedUnreadable > 0) {
+    console.warn(
+      `[meta-yjs] stranded repair skipped ${skippedUnreadable} note(s) whose snapshot could not be decoded`,
+    );
   }
   let repaired = 0;
   let failed = 0;

@@ -101,8 +101,25 @@ export function applyUpdatesToDoc(doc, updates) {
   }
 }
 
-/** Ensure Yjs binary is Uint8Array. IPC delivers base64 strings, numeric arrays are legacy. */
+/**
+ * Ensure Yjs binary is Uint8Array. IPC delivers base64 strings, numeric arrays
+ * are legacy. Update payloads are never compressed — only stored *snapshots* are,
+ * and those must go through `snapshotBytes()` in `@/lib/native/yjs.js`. A stored
+ * snapshot that reaches this function is a bug at the call site, and yjs answers it
+ * with `contentRefs[info & 31] is not a function`, which names nothing: warn with
+ * the actual cause first so the next occurrence is one log line to diagnose.
+ */
 export function toUint8Array(data) {
+  const bytes = decodeBytes(data);
+  if (bytes.length > 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+    console.warn(
+      '[yjs] gzipped payload reached toUint8Array: this is a stored snapshot, decode it with snapshotBytes()',
+    );
+  }
+  return bytes;
+}
+
+function decodeBytes(data) {
   if (data instanceof Uint8Array) return data;
   if (typeof data === 'string') {
     if (data === '') return new Uint8Array(0);

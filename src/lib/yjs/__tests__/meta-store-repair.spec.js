@@ -6,12 +6,14 @@ const { docHolder, native } = vi.hoisted(() => ({
   native: {
     getSnapshots: vi.fn(),
     appendBatch: vi.fn(),
+    undecodableSnapshotIds: vi.fn(() => new Set()),
   },
 }));
 
 vi.mock('@/lib/native/yjs.js', () => ({
   getSnapshots: native.getSnapshots,
   appendBatch: native.appendBatch,
+  undecodableSnapshotIds: native.undecodableSnapshotIds,
 }));
 vi.mock('@/lib/yjs/meta-doc.js', () => ({
   getWorkspaceDoc: () => docHolder.doc,
@@ -56,5 +58,46 @@ describe('repairStrandedNotes (L3)', () => {
     expect(removeNoteMeta).not.toHaveBeenCalled();
     expect(result.dropped).toBe(0);
     expect(docHolder.doc.getMap('notes').has('n1')).toBe(true);
+  });
+});
+
+// A snapshot that exists but cannot be decoded must never be read as "this note
+// has no content": the repair writes into it, which would be a guess (C-51).
+describe('repairStrandedNotes (unreadable snapshot)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    docHolder.doc = new Y.Doc();
+    native.appendBatch.mockResolvedValue(undefined);
+    native.undecodableSnapshotIds.mockReturnValue(new Set());
+  });
+
+  it('skips a note whose snapshot could not be decoded', async () => {
+    const note = new Y.Map();
+    note.set('id', 'n1');
+    note.set('title', 'kept');
+    docHolder.doc.getMap('notes').set('n1', note);
+    // Present in the note meta, absent from the decoded map, reported as
+    // undecodable by getSnapshots.
+    native.getSnapshots.mockResolvedValue({});
+    native.undecodableSnapshotIds.mockReturnValue(new Set(['n1']));
+
+    const result = await repairStrandedNotes();
+
+    expect(native.appendBatch).not.toHaveBeenCalled();
+    expect(result.repaired).toBe(0);
+    expect(removeNoteMeta).not.toHaveBeenCalled();
+  });
+
+  it('still repairs a note that has no snapshot at all', async () => {
+    const note = new Y.Map();
+    note.set('id', 'n2');
+    note.set('title', 'empty');
+    docHolder.doc.getMap('notes').set('n2', note);
+    native.getSnapshots.mockResolvedValue({});
+
+    const result = await repairStrandedNotes();
+
+    expect(native.appendBatch).toHaveBeenCalledTimes(1);
+    expect(result.repaired).toBe(1);
   });
 });

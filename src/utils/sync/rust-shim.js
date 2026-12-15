@@ -1,7 +1,7 @@
 import { applyRemote, getActiveDoc } from '@/lib/yjs/shared.js';
+import { getSnapshot, getSnapshots, getUpdates, snapshotBytes } from '@/lib/native/yjs.js';
 import { base64ToBuf } from '@/utils/crypto/codec.js';
-import { getSettingSync } from '@/lib/settings';
-import { SYNC_TRANSPORT, normalizeSyncTransport } from '@/lib/api/types';
+import { resolveSyncTransport } from '@/lib/api/types';
 import { logger } from '@/utils/logger';
 
 let rustSyncActive = false;
@@ -84,9 +84,10 @@ async function getSyncConfig() {
   // only special-cases `"folder"` to disable the cloud path. A paid account
   // always syncs to the cloud, and never reads a folder left on this install.
   const paid = useAccountStore().isPaidPlan;
-  const transport = paid
-    ? SYNC_TRANSPORT.REMOTE
-    : normalizeSyncTransport(getSettingSync('syncTransport'));
+  // Plan-driven, like `useSyncTransport`: a stored "remote" the free plan may
+  // not run must fall back to folder, not point the engine at a cloud transport
+  // the server refuses with a 402 (SY-15).
+  const transport = resolveSyncTransport(paid);
   if (paid) folderId = '';
 
   // Never ingest a folder that belongs to another account: the folder format
@@ -160,7 +161,17 @@ async function hydrateAfterApply(noteIds) {
 // compaction), so applying only snapshots left a rebuilt list invisible until
 // the next boot replayed the updates. Apply whatever the doc actually has.
 async function applyStored(backend, noteId, snapshot) {
-  if (snapshot) applyRemote(noteId, base64ToBuf(snapshot));
+  // Snapshot payloads leave Rust gzipped then base64: `@/lib/native/yjs.js`
+  // inflates them. Handing the compressed bytes to `Y.applyUpdate` threw
+  // `fs[t&31] is not a function`, which skipped the note *and* the update
+  // replay below, so a pulled note never reached an open editor (F8).
+  // A raw base64 payload can still reach this function from an older caller.
+  // Decoding it here used to be enough only while payloads were uncompressed:
+  // now that Rust gzips every snapshot, a local base64 decode yields gzip bytes
+  // and `applyRemote` throws `fs[t&31]`, so go through the inflating helper.
+  if (snapshot?.length) {
+    applyRemote(noteId, await snapshotBytes(snapshot));
+  }
   // Only an open doc needs the update replay: buffering it for every closed
   // note churns the 8-entry pending buffer and the note reloads from disk on
   // open anyway (F24).
@@ -168,9 +179,18 @@ async function applyStored(backend, noteId, snapshot) {
   // Snapshot first, then every stored update. Yjs applies are idempotent, and
   // replaying the updates is what brings an already-open editor current: the
   // snapshot is only as fresh as the last compaction (F24).
-  const updates = await backend.invoke('yjs:getUpdates', noteId);
+  // Snapshots are gzipped, individual updates are not (yjs_get_updates returns
+  // them raw), so a plain base64 decode is right *here* — and only here. One
+  // rejected update must not abort the replay: the note would stay missing
+  // everything after it.
+  const updates = await getUpdates(noteId);
   for (const upd of Array.isArray(updates) ? updates : []) {
-    if (typeof upd === 'string' && upd) applyRemote(noteId, base64ToBuf(upd));
+    if (!upd) continue;
+    try {
+      applyRemote(noteId, base64ToBuf(upd));
+    } catch (err) {
+      logger.warn('[sync] skipping undecodable update for', noteId, err?.message);
+    }
   }
 }
 
@@ -179,11 +199,12 @@ export async function applySyncedNotes(noteIds) {
   logger.debug('[sync] applied notes from rust pull:', noteIds.join(','));
   const { backend } = await import('@/lib/tauri-bridge');
   try {
-    const { invoke } = await import('@/lib/tauri-bridge').catch(() => ({}));
-    void invoke;
-    const snapshots = await backend.invoke('yjs:getSnapshots', noteIds);
+    const snapshots = await getSnapshots(noteIds);
     const entries = Array.isArray(snapshots)
-      ? snapshots
+      ? snapshots.map((entry) => ({
+          noteId: entry?.noteId ?? entry?.[0],
+          snapshot: entry?.snapshot ?? entry?.[1],
+        }))
       : Object.entries(snapshots || {}).map(([noteId, snapshot]) => ({ noteId, snapshot }));
     // Meta first so workspace titles exist before content previews hydrate.
     entries.sort((a, b) => {
@@ -206,7 +227,7 @@ export async function applySyncedNotes(noteIds) {
   } catch {
     for (const noteId of noteIds) {
       try {
-        const snapshot = await backend.invoke('yjs:getSnapshot', noteId);
+        const snapshot = await getSnapshot(noteId);
         await applyStored(backend, noteId, snapshot);
       } catch (err) {
         logger.warn('[sync] snapshot apply failed for', noteId, err?.message);
