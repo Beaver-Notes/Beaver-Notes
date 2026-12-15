@@ -6,7 +6,44 @@ fn main() {
     #[cfg(target_os = "macos")]
     add_swift_concurrency_rpath();
 
+    #[cfg(all(target_os = "windows", target_env = "msvc"))]
+    {
+        let attributes = tauri_build::Attributes::new()
+            .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest());
+        tauri_build::try_build(attributes).expect("failed to run tauri-build");
+        embed_windows_test_manifest();
+    }
+
+    #[cfg(not(all(target_os = "windows", target_env = "msvc")))]
     tauri_build::build();
+}
+
+#[allow(dead_code)]
+const WINDOWS_TEST_MANIFEST: &str = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"
+      />
+    </dependentAssembly>
+  </dependency>
+</assembly>
+"#;
+
+#[allow(dead_code)]
+fn embed_windows_test_manifest() {
+    use std::{env, fs, path::PathBuf};
+
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR is set by Cargo"));
+    let manifest = out_dir.join("windows-test-manifest.xml");
+    fs::write(&manifest, WINDOWS_TEST_MANIFEST).expect("write Windows test manifest");
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
 }
 
 // Emits `-rpath` to the first Xcode/CLT dir that physically contains the
