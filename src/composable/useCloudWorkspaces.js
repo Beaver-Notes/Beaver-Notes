@@ -15,6 +15,7 @@ import {
   recoverWorkspaceKeyFromRecord as apiRecoverWorkspaceKeyFromRecord,
   getWorkspaceKeyRecord as apiGetWorkspaceKeyRecord,
   provisionWorkspaceKey as apiProvisionWorkspaceKey,
+  publishWorkspaceVaultKeys as apiPublishWorkspaceVaultKeys,
   getCachedWorkspaceKey,
 } from '@/lib/api/workspaces';
 import { normalizeWorkspaceList } from '@/lib/api/types';
@@ -92,8 +93,20 @@ async function reconcileRemovedSharedWorkspaces(backendWorkspaces) {
     // automatically if the backend lists it again. Intentional user deletion
     // goes through `deleteWorkspace`, which removes the local mirror only after
     // the server confirms the delete.
+    //
+    // The one case that is not a list miss is a removal the server confirms on
+    // its own route: a member dropped from a workspace (or an organisation) is
+    // answered 403/404 there while the workspace still exists, and the server
+    // has already deleted that account's key envelopes. Keeping the key here
+    // would leave the notes readable on a device that lost access, so a
+    // confirmed revocation forgets the key and retires the copy instead.
     for (const id of removed) {
       try {
+        const revoked = await isWorkspaceAccessRevoked(id);
+        if (revoked) {
+          await forgetRevokedWorkspace(id);
+          continue;
+        }
         await detachLocalWorkspace(id);
       } catch (err) {
         console.warn(
@@ -104,6 +117,49 @@ async function reconcileRemovedSharedWorkspaces(backendWorkspaces) {
     }
   } catch (err) {
     console.warn('[useCloudWorkspaces] local workspace reconciliation skipped:', err);
+  }
+}
+
+/**
+ * Ask the server whether this account still belongs to a workspace that the
+ * list no longer mentions. A 403/404 is an answer; a network failure is thrown,
+ * and the caller keeps the workspace as a mere detach (never a revocation).
+ */
+async function isWorkspaceAccessRevoked(workspaceId) {
+  try {
+    await apiGetWorkspacePublicKeys(workspaceId, { baseUrl: useAccountStore().serverUrl });
+    return false;
+  } catch (err) {
+    const status = err?.status;
+    return status === 403 || status === 404;
+  }
+}
+
+// The notes stay on disk (a revoked member may need their own copy as evidence),
+// but the key goes: the sealed payloads become unreadable, and the workspace
+// leaves the switcher the same way a moved copy does. Reversible only while the
+// kept copy exists, which is the ten-day window.
+async function forgetRevokedWorkspace(workspaceId) {
+  try {
+    const { forgetCachedWorkspaceKey } = await import('@/lib/api/workspaces');
+    forgetCachedWorkspaceKey(workspaceId);
+  } catch (err) {
+    console.warn('[useCloudWorkspaces] could not forget a revoked workspace key:', err);
+  }
+  try {
+    const { detachLocalWorkspace, archiveLocalWorkspace, getActiveLocalWorkspace } =
+      await import('@/lib/native/workspaces');
+    // Archive refuses the active workspace; detaching first is what the archive
+    // path expects, and the active one is moved away by the account switch that
+    // follows a revocation anyway.
+    await detachLocalWorkspace(workspaceId);
+    const active = await getActiveLocalWorkspace().catch(() => null);
+    if (active?.id !== workspaceId) await archiveLocalWorkspace(workspaceId);
+  } catch (err) {
+    console.warn(
+      `[useCloudWorkspaces] could not retire revoked workspace ${workspaceId}:`,
+      err?.message || err
+    );
   }
 }
 
@@ -243,6 +299,8 @@ export function useCloudWorkspaces() {
         await registerCloudWorkspaces(workspaces.value, accountStore);
         await ensureDeviceKeyRegistered();
         await recoverDeviceWorkspaceKeys();
+        await backfillVaultWrappedKeys();
+        await backfillAccountVaultKeyParams();
         // New fetch epoch: recovery already re-checked last epoch's retryable
         // misses against fresh records, so drop the rest and let the pass
         // below retry instead of skipping on a stale marker.
@@ -588,6 +646,57 @@ export function useCloudWorkspaces() {
       }
     } catch (err) {
       console.warn('[useCloudWorkspaces] device key registration failed:', err?.message || err);
+    }
+  }
+
+  // A workspace can be left without the passphrase-recoverable copy of its key:
+  // the paid personal workspace is provisioned server-side at signup, before this
+  // account has a vault key, so only per-device envelopes exist. Reinstalling
+  // then leaves every envelope addressed to a device that no longer exists and
+  // the workspace key is gone. Publish the AEK-wrapped copy from the first
+  // device that holds the key; the server keeps an existing copy (409), so this
+  // never rotates a vault's key or overwrites another device's envelope.
+  async function backfillVaultWrappedKeys() {
+    for (const ws of workspaces.value) {
+      if (!ws?.id || ws.vaultWrappedKeys) continue;
+      const key = getCachedWorkspaceKey(ws.id);
+      if (!key) continue;
+      try {
+        const saved = await apiPublishWorkspaceVaultKeys(ws.id, key, {
+          baseUrl: activeBaseUrl(),
+        });
+        if (saved) ws.vaultWrappedKeys = saved;
+      } catch (err) {
+        console.warn(
+          `[useCloudWorkspaces] could not publish the vault-wrapped key for ${ws.id}:`,
+          err?.message || err
+        );
+      }
+    }
+  }
+
+  // The account-scope params are published by onboarding's vault step, and a
+  // build whose folder-sync "Skip for now" advanced past that step left them
+  // published nowhere: the account's next device then had nothing to adopt and
+  // minted a vault of its own, so this device's notes stayed unreachable from
+  // it. Publish this device's copy from here; the server keeps an existing copy
+  // (409), so this never rewrites the account's vault or rotates its key.
+  // `force` skips the transport half of the gate only (a paid account on
+  // folder transport still has a vault a second device must be able to join).
+  async function backfillAccountVaultKeyParams() {
+    try {
+      const { publishCloudKeyParams } = await import(
+        '@/utils/sync/vault-key-params'
+      );
+      await publishCloudKeyParams({ force: true });
+    } catch (err) {
+      // 409: another device published a different vault first — keep its copy.
+      if (err?.status !== 409) {
+        console.warn(
+          '[useCloudWorkspaces] could not publish the account vault key params:',
+          err?.message || err
+        );
+      }
     }
   }
 

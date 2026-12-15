@@ -6,6 +6,8 @@ import { useNoteStore } from '@/store/note';
 import { useFolderStore } from '@/store/folder';
 import { useAppStore } from '@/store/app';
 import { useNoteSharing } from '@/composable/useNoteSharing';
+import { useUndoStore } from '@/store/undo';
+import { isEditableTarget } from '@/utils/ui/globalShortcuts';
 import { logger } from '@/utils/logger';
 
 export function useAppShellActions({ includeSettingsNav = false } = {}) {
@@ -118,6 +120,17 @@ export function useAppShellActions({ includeSettingsNav = false } = {}) {
       'mod+shift+w': openLastEdited,
       'mod+shift+n': () => router.push('/'),
       'mod+shift+a': () => router.push('/?archived=true'),
+      // The pill's Undo has a keyboard twin. A text field or the note editor
+      // keeps its own Cmd+Z, so this only restores a list action (a delete, a
+      // move, an archive) when nothing editable has focus, and answers false
+      // so the browser's own undo still runs there.
+      'mod+z': () => {
+        if (isEditableTarget(document.activeElement)) return false;
+        const undoStore = useUndoStore();
+        if (!undoStore.stack.length) return false;
+        void undoStore.undo();
+        return true;
+      },
       ...extraShortcuts,
     };
   }

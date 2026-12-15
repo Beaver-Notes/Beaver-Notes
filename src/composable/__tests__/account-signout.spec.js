@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 
-const { blobs, teardownSpy, switchSpy, runInitSpy, fetchWsSpy } = vi.hoisted(() => ({
+const { blobs, teardownSpy, switchSpy, detachSpy, listLocalSpy, activeLocalSpy, runInitSpy, fetchWsSpy } = vi.hoisted(() => ({
+  detachSpy: vi.fn(async () => {}),
+  listLocalSpy: vi.fn(async () => []),
+  activeLocalSpy: vi.fn(async () => null),
   blobs: new Map(),
   teardownSpy: vi.fn(async () => {}),
   switchSpy: vi.fn(async () => {}),
@@ -74,8 +77,9 @@ vi.mock('@/composable/useCloudWorkspaces', async (importOriginal) => {
 });
 vi.mock('@/lib/native/workspaces', () => ({
   switchLocalWorkspace: switchSpy,
-  listLocalWorkspaces: vi.fn(async () => []),
-  getActiveLocalWorkspace: vi.fn(async () => null),
+  listLocalWorkspaces: listLocalSpy,
+  getActiveLocalWorkspace: activeLocalSpy,
+  detachLocalWorkspace: detachSpy,
 }));
 vi.mock('@/composable/useAppShell', () => ({ runWorkspaceInit: runInitSpy }));
 vi.mock('@/utils/crypto/identity', () => ({
@@ -205,6 +209,9 @@ describe('signOutAccount', () => {
     vi.clearAllMocks();
     teardownSpy.mockImplementation(async () => {});
     switchSpy.mockImplementation(async () => {});
+    detachSpy.mockImplementation(async () => {});
+    listLocalSpy.mockImplementation(async () => []);
+    activeLocalSpy.mockImplementation(async () => null);
     runInitSpy.mockImplementation(async () => {});
     await clearIndex();
     useCloudWorkspaces().activeId.value = null;
@@ -226,6 +233,47 @@ describe('signOutAccount', () => {
     // The remaining account is re-initialised in place, on its own workspace.
     expect(result.switched).toBe(true);
     expect(switchSpy).toHaveBeenCalledWith('w-personal');
+  });
+
+  it('detaches the account workspace in place when it is the only one there is', async () => {
+    // The account adopted this device's workspace, so there is no local twin to
+    // return to: the workspace the user was reading *is* the cloud one. It stays
+    // put, readable, and simply stops syncing.
+    await saveIndex({ accounts: [PERSONAL], activeAccountId: 'p1' });
+    await saveSessionToken('session-p1', 'p1');
+    useCloudWorkspaces().workspaces.value = [{ id: 'w-cloud', name: 'Cloud' }];
+    useCloudWorkspaces().activeId.value = 'w-cloud';
+    listLocalSpy.mockResolvedValue([{ id: 'w-cloud', workspaceType: 'personal', cloudSync: true }]);
+    activeLocalSpy.mockResolvedValue({ id: 'w-cloud', workspaceType: 'personal', cloudSync: true });
+
+    const result = await signOutAccount('p1');
+
+    expect(result).toEqual({ switched: false, reason: 'no-accounts' });
+    expect(detachSpy).toHaveBeenCalledWith('w-cloud');
+    expect(switchSpy).not.toHaveBeenCalled();
+    expect(useCloudWorkspaces().workspaces.value).toEqual([]);
+    expect(useCloudWorkspaces().activeId.value).toBeNull();
+  });
+
+  it('returns to the local workspace when a copy left the real notes behind', async () => {
+    // C-74: a copy into the account left a local workspace holding everything
+    // while the account workspace held a subset, in its own folders. Signing out
+    // must land on the local one, not on that mirror.
+    await saveIndex({ accounts: [PERSONAL], activeAccountId: 'p1' });
+    await saveSessionToken('session-p1', 'p1');
+    useCloudWorkspaces().workspaces.value = [{ id: 'w-cloud', name: 'Cloud' }];
+    useCloudWorkspaces().activeId.value = 'w-cloud';
+    listLocalSpy.mockResolvedValue([
+      { id: 'w-cloud', workspaceType: 'personal', cloudSync: true },
+      { id: 'default', workspaceType: 'personal', cloudSync: false },
+    ]);
+    activeLocalSpy.mockResolvedValue({ id: 'w-cloud', workspaceType: 'personal', cloudSync: true });
+
+    const result = await signOutAccount('p1');
+
+    expect(result).toEqual({ switched: false, reason: 'no-accounts' });
+    expect(switchSpy).toHaveBeenCalledWith('default');
+    expect(detachSpy).not.toHaveBeenCalled();
   });
 
   it('leaves the active account alone when an inactive one signs out', async () => {

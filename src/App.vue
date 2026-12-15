@@ -65,6 +65,7 @@
           :content="updateBanner.content"
           :primary-text="updateBanner.primaryText"
           :secondary-text="updateBanner.secondaryText"
+          :progress="updateBanner.progress"
           @button-1="handleUpdateInstall"
           @button-2="handleUpdateDismiss"
         />
@@ -84,6 +85,22 @@
           @button-1="openAppEncryptionMigrationSettings"
           @button-2="dismissAppEncryptionMigrationBanner"
         />
+      <div
+        v-show="accountKeyCopyBanner.show"
+        class="fixed bottom-6 inset-x-0 z-[70] flex justify-center px-4 pointer-events-none"
+        :class="updateBanner.show || appEncryptionMigrationBanner.show ? 'mb-16' : ''"
+        :style="bottomBannerStyle"
+      >
+        <ui-banner
+          icon="riShieldKeyholeLine"
+          :content="accountKeyCopyBannerCopy.content"
+          :primary-text="accountKeyCopyBannerCopy.primaryText"
+          :secondary-text="accountKeyCopyBannerCopy.secondaryText"
+          @button-1="publishAccountKeyCopy"
+          @button-2="dismissAccountKeyCopyBanner"
+        />
+      </div>
+
       </div>
 
       <div
@@ -154,7 +171,7 @@ import { useDevicePasswordSetup } from './lib/device-password-setup';
 import AppNavbar from './components/app/AppNavbar.vue';
 import AppRail from './components/app/AppRail.vue';
 import { foldState } from '@/lib/foldable';
-import { getSetting, getSettingSync } from '@/lib/settings';
+import { getSettingSync, hasCompletedOnboarding } from '@/lib/settings';
 import { useTranslations } from '@/composable/useTranslations';
 import { backend } from '@/lib/tauri-bridge';
 import { PAID_FEATURES_ENABLED } from '@/utils/paid-features';
@@ -189,9 +206,7 @@ export default {
       async (retrieved) => {
         if (!retrieved || onboardingCompleted.value) return;
         try {
-          onboardingCompleted.value = Boolean(
-            await getSetting('onboardingCompleted'),
-          );
+          onboardingCompleted.value = await hasCompletedOnboarding();
         } catch (err) {
           console.warn('[app] onboarding recheck failed:', err);
         }
@@ -227,7 +242,7 @@ export default {
       async (name) => {
         if (name !== 'Onboarding' && !onboardingCompleted.value) {
           try {
-            const done = await getSetting('onboardingCompleted');
+            const done = await hasCompletedOnboarding();
             if (done) onboardingCompleted.value = true;
           } catch (err) {
             console.warn('[app] onboarding route recheck failed:', err);

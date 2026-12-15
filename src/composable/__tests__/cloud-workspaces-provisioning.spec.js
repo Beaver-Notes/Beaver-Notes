@@ -6,6 +6,8 @@ const apiGetWorkspacePublicKeys = vi.fn();
 const apiRecoverWorkspaceKeyHex = vi.fn();
 const apiRecoverWorkspaceKeyFromRecord = vi.fn();
 const apiProvisionWorkspaceKey = vi.fn();
+const apiPublishWorkspaceVaultKeys = vi.fn();
+const apiGetCachedWorkspaceKey = vi.fn();
 
 vi.mock('@/lib/api/workspaces', () => ({
   getWorkspaces: (...args) => apiGetWorkspaces(...args),
@@ -21,7 +23,8 @@ vi.mock('@/lib/api/workspaces', () => ({
   recoverWorkspaceKeyHex: (...args) => apiRecoverWorkspaceKeyHex(...args),
   recoverWorkspaceKeyFromRecord: (...args) => apiRecoverWorkspaceKeyFromRecord(...args),
   provisionWorkspaceKey: (...args) => apiProvisionWorkspaceKey(...args),
-  getCachedWorkspaceKey: vi.fn(),
+  publishWorkspaceVaultKeys: (...args) => apiPublishWorkspaceVaultKeys(...args),
+  getCachedWorkspaceKey: (...args) => apiGetCachedWorkspaceKey(...args),
 }));
 
 vi.mock('@/lib/api/types', () => ({
@@ -58,6 +61,8 @@ describe('useCloudWorkspaces provisioning issue', () => {
     apiGetWorkspacePublicKeys.mockResolvedValue([]);
     apiRecoverWorkspaceKeyHex.mockResolvedValue(null);
     apiProvisionWorkspaceKey.mockResolvedValue({});
+    apiPublishWorkspaceVaultKeys.mockResolvedValue(null);
+    apiGetCachedWorkspaceKey.mockReturnValue(null);
 
     const cloud = useCloudWorkspaces();
     cloud.workspaces.value = [];
@@ -139,5 +144,47 @@ describe('useCloudWorkspaces provisioning issue', () => {
     const [record, identity] = apiRecoverWorkspaceKeyFromRecord.mock.calls[0];
     expect(record.id).toBe('w2');
     expect(identity).toEqual({ privateKeyHex: 'priv' });
+  });
+
+  // A workspace provisioned before the account had a vault key is wrapped for
+  // devices only: a reinstall leaves no unwrappable envelope. The first device
+  // that holds the key publishes the passphrase-recoverable copy.
+  it('publishes the recoverable key copy for a workspace that has none', async () => {
+    const cloud = useCloudWorkspaces();
+    apiGetWorkspaces.mockResolvedValue([{ id: 'w3', name: 'W', role: 'owner' }]);
+    apiRecoverWorkspaceKeyFromRecord.mockResolvedValue(null);
+    apiGetCachedWorkspaceKey.mockReturnValue('key-hex');
+    apiPublishWorkspaceVaultKeys.mockResolvedValue('envelope');
+
+    await cloud.fetchWorkspaces();
+
+    expect(apiPublishWorkspaceVaultKeys).toHaveBeenCalledTimes(1);
+    const [workspaceId, keyHex, options] = apiPublishWorkspaceVaultKeys.mock.calls[0];
+    expect(workspaceId).toBe('w3');
+    expect(keyHex).toBe('key-hex');
+    expect(options.baseUrl).toBe('https://api.test');
+    // The record carries the envelope now, so recovery works on a cold device.
+    expect(cloud.workspaces.value[0].vaultWrappedKeys).toBe('envelope');
+
+    // A workspace that already has a copy is never rewritten.
+    apiPublishWorkspaceVaultKeys.mockClear();
+    apiGetWorkspaces.mockResolvedValue([
+      { id: 'w4', name: 'W', role: 'owner', vaultWrappedKeys: 'stored' },
+    ]);
+    await cloud.fetchWorkspaces();
+    expect(apiPublishWorkspaceVaultKeys).not.toHaveBeenCalled();
+  });
+
+  // Without the plaintext key this device cannot mint the copy: it must not
+  // publish a placeholder (the server keeps a real envelope, write-once).
+  it('does not publish a copy when this device holds no workspace key', async () => {
+    const cloud = useCloudWorkspaces();
+    apiGetWorkspaces.mockResolvedValue([{ id: 'w5', name: 'W', role: 'editor' }]);
+    apiRecoverWorkspaceKeyFromRecord.mockResolvedValue(null);
+    apiGetCachedWorkspaceKey.mockReturnValue(null);
+
+    await cloud.fetchWorkspaces();
+
+    expect(apiPublishWorkspaceVaultKeys).not.toHaveBeenCalled();
   });
 });

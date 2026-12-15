@@ -84,6 +84,7 @@ vi.mock('@/utils/onboarding/import-finalize.js', () => ({
 vi.mock('@/utils/onboarding/remote-vault-join.js', () => ({
   detectRemoteVaultJoin: vi.fn(async () => false),
   completeRemoteVaultJoin: vi.fn(async () => ({ ok: true })),
+  adoptActiveWorkspaceKeysFromVault: vi.fn(async () => false),
 }));
 
 vi.mock('@/utils/migration/legacyElectron.js', () => ({

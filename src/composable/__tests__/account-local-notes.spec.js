@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 
 // Adding an account moves the app to the arriving account's workspace. Notes
-// made before the account existed live in a local-only workspace the switcher
-// never lists, so they must be copied across or they vanish from the user's
-// side. This pins that copy: done for a local workspace, never twice.
+// made before the account existed live in a local-only workspace, and a new
+// account ADOPTS that workspace (the device renames it to the id the server
+// minted) instead of receiving a copy of its notes. This pins the adoption and
+// the settings marker that has to survive the pool swap; the move offer for an
+// account that already existed is pinned by workspace-twin.spec.js.
 const {
   blobs,
   noteData,
@@ -16,6 +18,7 @@ const {
   localNotesCopiedSpy,
   markCopiedSpy,
   archiveSpy,
+  adoptSpy,
   confirmSpy,
   fetchWorkspacesSpy,
   switchLocalWorkspaceSpy,
@@ -32,6 +35,12 @@ const {
   localNotesCopiedSpy: vi.fn(async () => false),
   markCopiedSpy: vi.fn(async () => {}),
   archiveSpy: vi.fn(async () => {}),
+  // Adoption is a native rename: the active workspace becomes the account's
+  // id and stops being local-only, which is what makes the copy unnecessary.
+  adoptSpy: vi.fn(async ({ targetId }) => {
+    localWorkspace.value = { id: targetId, cloudSync: true };
+    return { id: targetId, name: 'Default', cloudSync: true, workspaceType: 'personal' };
+  }),
   confirmSpy: vi.fn(),
   // Cloud workspaces only become switchable once the native registry knows
   // them. The app registers them through fetchWorkspaces(); a switch before
@@ -71,9 +80,12 @@ vi.mock('@/lib/api/auth', () => ({
   })),
   // Registration replies often carry only the session token and the created
   // organization, with the user id living in the profile fetched afterwards.
-  passwordRegister: vi.fn(async () => ({
+  // A server that accepts a client workspace id answers with that id as the
+  // account's workspace, which is what makes adoption verifiable.
+  passwordRegister: vi.fn(async (email, password, options) => ({
     token: 'tok',
     organization: { id: 'o1', workspaces: [{ id: 'w-new', name: 'Untitled Workspace' }] },
+    workspace: options?.workspaceId ? { id: options.workspaceId, role: 'owner' } : { id: 'w-new', role: 'owner' },
   })),
 }));
 vi.mock('@/lib/api/account', () => ({
@@ -138,6 +150,7 @@ vi.mock('@/lib/native/workspaces', () => ({
   localNotesCopied: localNotesCopiedSpy,
   markLocalNotesCopied: markCopiedSpy,
   archiveLocalWorkspace: archiveSpy,
+  adoptLocalWorkspace: adoptSpy,
 }));
 vi.mock('@/lib/dialog', () => ({
   useDialog: () => ({ confirm: confirmSpy, alert: vi.fn() }),
@@ -174,9 +187,12 @@ vi.mock('@/lib/settings', async (importOriginal) => {
   return {
     ...actual,
     setSetting: setSettingSpy,
+    // A real read goes to the active pool and falls back to the definition's
+    // default, never to the install-wide mirror: the arriving workspace's
+    // settings.db is empty, which is exactly the state the carry has to see.
     getSetting: vi.fn(async (key) => {
       const pool = settingsPools.value[activePool.value] || {};
-      return key in pool ? pool[key] : actual.getSettingSync(key);
+      return key in pool ? pool[key] : undefined;
     }),
   };
 });
@@ -193,12 +209,12 @@ vi.mock('@/lib/native/workspaces', async (importOriginal) => {
     localNotesCopied: localNotesCopiedSpy,
     markLocalNotesCopied: markCopiedSpy,
     archiveLocalWorkspace: archiveSpy,
+    adoptLocalWorkspace: adoptSpy,
   };
 });
 
 import { useAccountAuth } from '@/composable/useAccountAuth';
-import { clearIndex, saveIndex } from '@/lib/accounts-index';
-import { saveSessionToken } from '@/lib/account-storage';
+import { clearIndex } from '@/lib/accounts-index';
 
 describe('adding an account to an install with local notes', () => {
   let signIn = null;
@@ -228,65 +244,46 @@ describe('adding an account to an install with local notes', () => {
     signIn = useAccountAuth().signInWithPassword;
   });
 
-  it('copies the local workspace notes into the arriving workspace', async () => {
+  it('hands the workspace to a new account instead of copying its notes', async () => {
     noteData.n1 = { id: 'n1', title: 'Before the account' };
+    confirmSpy.mockImplementation(async (options) => {
+      await options.onConfirm();
+    });
 
-    await signIn('new@test.test', 'password');
+    await useAccountAuth().signUpWithPassword('new@test.test', 'password123456');
 
-    expect(appendBatchSpy).toHaveBeenCalledWith(['n1'], ['AAAA'], ['dev-1']);
-    expect(seedSpy).toHaveBeenCalledTimes(1);
-    expect(Object.keys(seedSpy.mock.calls[0][0])).toEqual(['n1']);
-    // One-shot: the local workspace is marked and the user is offered a delete
-    // that keeps the files restorable.
-    expect(markCopiedSpy).toHaveBeenCalledWith('default');
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
-    await confirmSpy.mock.calls[0][0].onConfirm();
-    expect(archiveSpy).toHaveBeenCalledWith('default');
-  });
-
-  it('copies a local workspace once, never into a second account workspace', async () => {
-    noteData.n1 = { id: 'n1', title: 'Already copied' };
-    localNotesCopiedSpy.mockResolvedValue(true);
-
-    await signIn('other@test.test', 'password');
-
+    // Adoption: the register call names the workspace, and the device renames
+    // its own workspace to that id. Nothing is copied and nothing is asked.
+    expect(adoptSpy).toHaveBeenCalledTimes(1);
+    const call = adoptSpy.mock.calls[0][0];
+    expect(call.id).toBe('default');
+    expect(call.targetId).toMatch(/^[0-9a-f-]{36}$/);
     expect(appendBatchSpy).not.toHaveBeenCalled();
     expect(seedSpy).not.toHaveBeenCalled();
     expect(confirmSpy).not.toHaveBeenCalled();
   });
 
-  it('does not copy when the leaving workspace belongs to the cloud', async () => {
-    localWorkspace.value = { id: 'w-personal', cloudSync: true };
-    noteData.n1 = { id: 'n1', title: 'Already synced' };
-
-    await signIn('new@test.test', 'password');
-
-    expect(appendBatchSpy).not.toHaveBeenCalled();
-    expect(seedSpy).not.toHaveBeenCalled();
-  });
-
-  it('skips ids the arriving workspace already holds, so a re-sign-in cannot duplicate', async () => {
-    noteData.n1 = { id: 'n1', title: 'Already copied' };
-    docNoteIds.value = ['n1'];
-
-    await signIn('new@test.test', 'password');
-
-    expect(appendBatchSpy).not.toHaveBeenCalled();
-    expect(seedSpy).not.toHaveBeenCalled();
-  });
-
-  it('copies local notes when a new account is created from Settings', async () => {
+  it('keeps the workspace local when the server did not adopt its id', async () => {
     noteData.n1 = { id: 'n1', title: 'Before the account' };
+    const { passwordRegister } = await import('@/lib/api/auth');
+    // An older server ignores the field and mints an id of its own. Renaming to
+    // the client's id would put the notes in a workspace no account can reach.
+    passwordRegister.mockResolvedValueOnce({
+      token: 'tok',
+      organization: { id: 'o1' },
+      workspace: { id: 'w-minted', role: 'owner' },
+    });
+    confirmSpy.mockImplementation(async (options) => {
+      await options.onCancel();
+    });
 
     await useAccountAuth().signUpWithPassword('new@test.test', 'password123456');
 
-    // Creating the account registers an empty cloud workspace; the notes that
-    // were already in 'default' must be moved into it, not left behind.
-    expect(appendBatchSpy).toHaveBeenCalledWith(['n1'], ['AAAA'], ['dev-1']);
-    expect(seedSpy).toHaveBeenCalledTimes(1);
-    expect(Object.keys(seedSpy.mock.calls[0][0])).toEqual(['n1']);
-    expect(markCopiedSpy).toHaveBeenCalledWith('default');
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(adoptSpy).not.toHaveBeenCalled();
+    // No rename, and nothing copied behind the user's back: the account moved to
+    // the workspace the server minted, and the move offer is the only way across.
+    expect(appendBatchSpy).not.toHaveBeenCalled();
+    expect(seedSpy).not.toHaveBeenCalled();
   });
 
   it('registers the cloud workspace before switching into it', async () => {
@@ -295,44 +292,21 @@ describe('adding an account to an install with local notes', () => {
     // registry until fetchWorkspaces() runs. Simulate the real native guard:
     // switching before registration throws "Workspace not found".
     requireRegistration.value = true;
+    confirmSpy.mockImplementation(async (options) => {
+      await options.onConfirm();
+    });
 
     await useAccountAuth().signUpWithPassword('new@test.test', 'password123456');
 
     expect(fetchWorkspacesSpy).toHaveBeenCalled();
-    expect(appendBatchSpy).toHaveBeenCalledWith(['n1'], ['AAAA'], ['dev-1']);
-    expect(seedSpy).toHaveBeenCalledTimes(1);
-    expect(markCopiedSpy).toHaveBeenCalledWith('default');
-  });
-
-  it('copies local notes into the account workspace when the session is restored on boot', async () => {
-    noteData.n1 = { id: 'n1', title: 'Before the account' };
-    await saveIndex({
-      accounts: [
-        {
-          id: 'n1',
-          email: 'new@test.test',
-          workspaces: [{ id: 'w-new' }],
-          activeWorkspaceId: 'w-new',
-        },
-      ],
-      activeAccountId: 'n1',
-    });
-    await saveSessionToken('tok', 'n1');
-
-    await useAccountAuth().hydrate();
-
-    // Restored sessions must run the same handover as an interactive sign-in:
-    // without it the local notes stay behind in 'default' and the new cloud
-    // workspace is registered empty.
-    expect(appendBatchSpy).toHaveBeenCalledWith(['n1'], ['AAAA'], ['dev-1']);
-    expect(seedSpy).toHaveBeenCalledTimes(1);
-    expect(Object.keys(seedSpy.mock.calls[0][0])).toEqual(['n1']);
-    expect(markCopiedSpy).toHaveBeenCalledWith('default');
+    expect(appendBatchSpy).not.toHaveBeenCalled();
+    expect(seedSpy).not.toHaveBeenCalled();
   });
 
   it('carries onboardingCompleted into the arriving workspace so a restart goes straight to Home', async () => {
-    noteData.n1 = { id: 'n1', title: 'Before the account' };
-
+    // The switch swaps the settings pool for the arriving workspace's own
+    // settings.db, which starts empty. The install-wide marker has to survive
+    // it, or the next restart opens onboarding over an intact vault.
     await signIn('new@test.test', 'password');
 
     // The native settings pool of the arriving cloud workspace must hold the
