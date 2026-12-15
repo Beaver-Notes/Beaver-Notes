@@ -772,46 +772,59 @@ mod path_access_tests {
 
     #[test]
     fn settings_path_gate_accepts_only_approved_roots() {
-        let granted = vec![
-            PathBuf::from("/Users/u/dialog-picked"),
-            PathBuf::from("/Users/u/granted-parent"),
-        ];
-        let app_dir = Some(Path::new("/Users/u/Library/Application Support/app"));
+        let root = if cfg!(windows) {
+            r"C:\Users\u"
+        } else {
+            "/Users/u"
+        };
+        let path = |rest: &str| PathBuf::from(root).join(rest);
+        let granted = vec![path("dialog-picked"), path("granted-parent")];
+        let app_dir = Some(path("Library").join("Application Support").join("app"));
 
         // Dialog-granted root and anything inside it pass.
         assert!(is_within_approved_roots(
             &granted,
-            app_dir,
-            Path::new("/Users/u/dialog-picked/vault")
+            app_dir.as_deref(),
+            &path("dialog-picked").join("vault")
         ));
         // The app's own storage passes.
         assert!(is_within_approved_roots(
             &granted,
-            app_dir,
-            Path::new("/Users/u/Library/Application Support/app/assets/a.png")
+            app_dir.as_deref(),
+            &path("Library")
+                .join("Application Support")
+                .join("app")
+                .join("assets")
+                .join("a.png")
         ));
-        // Home dir, /usr/local, anything ungranted is rejected.
+        // Home dir, unrelated system dirs and anything ungranted is rejected.
+        let usr_local = if cfg!(windows) {
+            r"C:\usr\local"
+        } else {
+            "/usr/local"
+        };
+        let etc = if cfg!(windows) { r"C:\etc" } else { "/etc" };
         assert!(!is_within_approved_roots(
             &granted,
-            app_dir,
-            Path::new("/Users/u")
+            app_dir.as_deref(),
+            &PathBuf::from(root)
         ));
         assert!(!is_within_approved_roots(
             &granted,
-            app_dir,
-            Path::new("/usr/local")
+            app_dir.as_deref(),
+            Path::new(usr_local)
         ));
         assert!(!is_within_approved_roots(
             &granted,
-            app_dir,
-            Path::new("/etc")
+            app_dir.as_deref(),
+            Path::new(etc)
         ));
-        // Prefix confusion must not grant: /Users/u/dialog-picked-evilsync is
+        // Prefix confusion must not grant: dialog-picked-evilsync is
         // a sibling, not a descendant.
         assert!(!is_within_approved_roots(
             &granted,
-            app_dir,
-            Path::new("/Users/u/dialog-picked-evilsync")
+            app_dir.as_deref(),
+            &path("dialog-picked-evilsync")
         ));
     }
 
