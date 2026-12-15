@@ -78,7 +78,12 @@
            applies when that transport is the chosen one. -->
       <div
         v-if="cloudSync.transport.transport.value === SYNC_TRANSPORT.FOLDER"
-        class="border-t border-neutral-200 dark:border-neutral-700 flex flex-col gap-3 px-4 py-3.5"
+        class="flex flex-col gap-3 px-4 py-3.5"
+        :class="
+          cloudSync.isAuthenticated
+            ? 'border-t border-neutral-200 dark:border-neutral-700'
+            : ''
+        "
       >
         <div class="min-w-0">
           <p class="text-sm font-medium text-neutral-800 dark:text-neutral-200">
