@@ -33,6 +33,7 @@ pub fn generate_bindings() {
                 specta::_fn_datatype!(crate::commands::app::change_menu_visibility)(&mut types),
                 specta::_fn_datatype!(crate::commands::app::app_ready)(&mut types),
                 specta::_fn_datatype!(crate::commands::app::helper_relaunch)(&mut types),
+                specta::_fn_datatype!(crate::commands::app::helper_quit)(&mut types),
                 specta::_fn_datatype!(crate::commands::app::helper_get_path)(&mut types),
                 specta::_fn_datatype!(crate::commands::app::helper_is_dark_theme)(&mut types),
                 specta::_fn_datatype!(crate::commands::app::show_edit_context_menu)(&mut types),
@@ -110,6 +111,7 @@ pub fn generate_bindings() {
                 specta::_fn_datatype!(crate::commands::security::encryption_enable)(&mut types),
                 specta::_fn_datatype!(crate::commands::security::encryption_unlock)(&mut types),
                 specta::_fn_datatype!(crate::commands::security::encryption_lock)(&mut types),
+                specta::_fn_datatype!(crate::commands::security::encryption_rotate_key)(&mut types),
                 specta::_fn_datatype!(crate::commands::security::encryption_encrypt_note_payload)(
                     &mut types,
                 ),
@@ -210,13 +212,24 @@ pub fn generate_bindings() {
                 specta::_fn_datatype!(crate::sync::scheduler::sync_cloud_note)(&mut types),
                 specta::_fn_datatype!(crate::commands::index::index_save)(&mut types),
                 specta::_fn_datatype!(crate::commands::index::index_load)(&mut types),
-                specta::_fn_datatype!(crate::commands::search::search_extract_index_data)(
-                    &mut types,
-                ),
+                specta::_fn_datatype!(crate::commands::index::links_replace)(&mut types),
+                specta::_fn_datatype!(crate::commands::index::links_all)(&mut types),
+                specta::_fn_datatype!(crate::commands::retrieval::search_query)(&mut types),
+                specta::_fn_datatype!(crate::commands::retrieval::retrieval_upsert)(&mut types),
+                specta::_fn_datatype!(crate::commands::retrieval::retrieval_remove)(&mut types),
+                specta::_fn_datatype!(crate::commands::retrieval::retrieval_rebuild)(&mut types),
+                specta::_fn_datatype!(crate::commands::retrieval::mcp_dispatch)(&mut types),
                 specta::_fn_datatype!(crate::commands::workspace::workspace_list)(&mut types),
                 specta::_fn_datatype!(crate::commands::workspace::workspace_get_active)(&mut types),
                 specta::_fn_datatype!(crate::commands::workspace::workspace_create)(&mut types),
                 specta::_fn_datatype!(crate::commands::workspace::workspace_register_cloud)(
+                    &mut types,
+                ),
+                specta::_fn_datatype!(crate::commands::workspace::workspace_adopt_cloud)(
+                    &mut types,
+                ),
+                specta::_fn_datatype!(crate::commands::workspace::workspace_compare)(&mut types),
+                specta::_fn_datatype!(crate::commands::workspace::workspace_read_snapshots)(
                     &mut types,
                 ),
                 specta::_fn_datatype!(crate::commands::workspace::workspace_switch)(&mut types),
@@ -232,6 +245,12 @@ pub fn generate_bindings() {
                     &mut types,
                 ),
                 specta::_fn_datatype!(crate::commands::workspace::workspace_mark_notes_copied)(
+                    &mut types,
+                ),
+                specta::_fn_datatype!(crate::commands::workspace::workspace_notes_merged)(
+                    &mut types,
+                ),
+                specta::_fn_datatype!(crate::commands::workspace::workspace_mark_notes_merged)(
                     &mut types,
                 ),
             ];

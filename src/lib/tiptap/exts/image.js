@@ -3,6 +3,7 @@ import { Plugin, PluginKey } from 'prosemirror-state';
 import { useStore } from '@/store';
 import copyImage from '@/utils/assets/storage.js';
 import { writeImageFile } from '@/utils/assets/storage.js';
+import { displayAssetSource } from '@/utils/assets/display.js';
 import {
   isAllowedContentMediaSrc,
   sanitizeImageSource,
@@ -80,6 +81,10 @@ function applyImageAttributes(nodeAttrs, imgElement) {
         imgElement.removeAttribute('src');
         return;
       }
+      // Stored refs stay `assets://`; Windows/Android only reach the custom
+      // protocol as `http://assets.localhost/…` (issue #479).
+      imgElement.setAttribute('src', displayAssetSource(value));
+      return;
     }
 
 

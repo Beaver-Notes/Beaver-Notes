@@ -81,6 +81,10 @@ export function relaunchApp() {
   return backend.invoke('helper:relaunch');
 }
 
+export function quitApp() {
+  return backend.invoke('helper:quit');
+}
+
 let _notifyPermission = null; // 'granted' | 'denied' | null (unknown)
 
 // Where a notification points, keyed by the notification's own id. iOS drops

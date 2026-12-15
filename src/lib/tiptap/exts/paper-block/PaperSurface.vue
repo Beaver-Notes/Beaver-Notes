@@ -280,7 +280,7 @@ export default {
   border-radius: 9999px;
   background: rgba(0, 0, 0, 0.22);
 }
-:global(.dark) .surface-handle::after {
+.dark .surface-handle::after {
   background: rgba(255, 255, 255, 0.28);
 }
 .surface-handle[data-handle='top'] { top: -11px; }
@@ -322,13 +322,13 @@ export default {
   background-image: radial-gradient(#d1d5db 2px, transparent 2px);
   background-size: 40px 40px;
 }
-:global(.dark) .paper-surface.grid {
+.dark .paper-surface.grid {
   background-image: url('data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"%3E%3Cpath fill="none" stroke="%236B7280" stroke-width="0.5" d="M40 0v40H0"/%3E%3C/svg%3E');
 }
-:global(.dark) .paper-surface.ruled {
+.dark .paper-surface.ruled {
   background-image: linear-gradient(transparent 95%, #6b7280 5%);
 }
-:global(.dark) .paper-surface.dotted {
+.dark .paper-surface.dotted {
   background-image: radial-gradient(#6b7280 2px, transparent 2px);
 }
 </style>

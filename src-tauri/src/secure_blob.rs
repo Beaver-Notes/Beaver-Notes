@@ -74,14 +74,26 @@ impl SecureBlobCache {
         self.write_disk(state, &disk)
     }
 
+    /// True when the durable file already holds this key, without the master key
+    /// that decrypting its value needs. Startup uses it as evidence that a blob
+    /// was stored on this device before (a vault key was set), so a missing
+    /// setup file is noticed instead of read as a first run.
+    pub(crate) fn has_blob_on_disk(&self, state: &AppState, key: &str) -> bool {
+        if allowed_blob_key(key).is_err() {
+            return false;
+        }
+        match self.read_disk(state) {
+            Ok(disk) => disk.blobs.contains_key(key),
+            Err(_) => false,
+        }
+    }
+
     fn storage_dir(state: &AppState) -> Result<PathBuf, AppError> {
         // Per-instance isolation: when the data dir is overridden (e.g. a second
         // instance for testing), keep this instance's secure blobs there too.
         // Otherwise both instances would read/write the same passphrase blob.
-        if let Some(dir) = std::env::var_os("BEAVER_NOTES_DATA_DIR").filter(|v| !v.is_empty()) {
-            let dir = PathBuf::from(dir);
-            fs::create_dir_all(&dir)?;
-            return Ok(dir);
+        if let Some(dir) = crate::shared::data_dir_override() {
+            return Ok(dir.clone());
         }
         if let Some(ref dir) = state.files.portable_storage_dir {
             return Ok(dir.clone());

@@ -109,6 +109,7 @@ const {
   buildVaultWrappedKeys,
   unwrapWorkspaceKeysFromVault,
   createWorkspace,
+  publishWorkspaceVaultKeys,
   getCachedWorkspaceKey,
   setCachedWorkspaceKey,
   clearWorkspaceKeyCache,
@@ -258,6 +259,37 @@ describe('vault-wrapped workspace keys', () => {
     expect(getCachedWorkspaceKey('ws-bad')).toBeNull();
     expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
+  });
+
+  // A workspace provisioned before the account had a vault key is wrapped for
+  // devices only; publishing this copy is what makes it recoverable after a
+  // reinstall, so it must reach the server and survive a competing copy.
+  test('publishWorkspaceVaultKeys PATCHes the recoverable envelope for the key', async () => {
+    clientMock.patch.mockResolvedValue({});
+
+    const saved = await publishWorkspaceVaultKeys('ws-old', HEX);
+
+    expect(clientMock.patch).toHaveBeenCalledTimes(1);
+    const [path, body] = clientMock.patch.mock.calls[0];
+    expect(path).toBe('/workspaces/ws-old');
+    expect(typeof body.vaultWrappedKeys).toBe('string');
+
+    // What was stored recovers exactly the key this device holds.
+    const recovered = await unwrapWorkspaceKeysFromVault(body.vaultWrappedKeys);
+    expect(recovered.workspaceKeyHex).toBe(HEX);
+    expect(saved).toBe(body.vaultWrappedKeys);
+  });
+
+  test('publishWorkspaceVaultKeys keeps an existing copy on 409 and skips a missing key', async () => {
+    const conflict = Object.assign(new Error('exists'), { status: 409 });
+    clientMock.patch.mockRejectedValue(conflict);
+
+    expect(await publishWorkspaceVaultKeys('ws-taken', HEX)).toBeNull();
+
+    // No key, no envelope: never a network round-trip.
+    clientMock.patch.mockClear();
+    expect(await publishWorkspaceVaultKeys('ws-empty', null)).toBeNull();
+    expect(clientMock.patch).not.toHaveBeenCalled();
   });
 });
 

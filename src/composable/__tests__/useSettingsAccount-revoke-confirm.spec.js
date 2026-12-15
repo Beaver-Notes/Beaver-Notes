@@ -6,6 +6,8 @@ const h = vi.hoisted(() => ({
   revokeDevice: null,
   revokeActiveSession: null,
   listSessions: null,
+  // Sign-out copy depends on how many notes the store holds (C-72).
+  localNotes: 0,
 }));
 
 vi.mock('@/store/account', () => ({
@@ -34,7 +36,7 @@ vi.mock('@/lib/api/account', () => ({
   getAccountExport: vi.fn(async () => ({})),
 }));
 
-vi.mock('@/utils/notes/local-note-count.js', () => ({ localNoteCount: () => 0 }));
+vi.mock('@/utils/notes/local-note-count.js', () => ({ localNoteCount: () => h.localNotes }));
 
 vi.mock('@/composable/useAccountAuth', () => ({
   useAccountAuth: () => {
@@ -67,6 +69,39 @@ function makeDialog() {
 describe('useSettingsAccount revoke confirmations', () => {
   beforeEach(() => {
     h.confirm.length = 0;
+    h.localNotes = 0;
+  });
+
+  // C-72: the sign-out dialog said "Signing out clears this device's local copy
+  // of N note(s)", which is false — nothing on disk is removed — and it made a
+  // user with notes avoid signing out at all, the one action that removes an
+  // account.
+  it('says the notes stay when signing out with notes on the device', () => {
+    h.localNotes = 12;
+    const account = useSettingsAccount({
+      dialog: makeDialog(),
+      translations: ref({ account: {}, dialog: { cancel: 'Cancel' } }),
+    });
+
+    account.handleSignOut();
+
+    expect(h.confirm).toHaveLength(1);
+    const { body } = h.confirm[0];
+    expect(body).toContain('12');
+    expect(body).not.toMatch(/clears/i);
+    expect(body).not.toMatch(/local copy/i);
+    expect(body).toMatch(/stay/i);
+  });
+
+  it('keeps the plain copy when the device holds no notes', () => {
+    const account = useSettingsAccount({
+      dialog: makeDialog(),
+      translations: ref({ account: {}, dialog: { cancel: 'Cancel' } }),
+    });
+
+    account.handleSignOut();
+
+    expect(h.confirm[0].body).toMatch(/stay on this device/i);
   });
 
   it('confirms a device revoke and labels it with the device name', async () => {

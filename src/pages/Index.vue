@@ -104,6 +104,7 @@
 
             <home-note-masonry
               :notes="notes[name] || []"
+              :date-key="state.sortBy === 'updatedAt' ? 'updatedAt' : 'createdAt'"
               :selected-items="selectedItems"
               :selection-mode="selectionMode"
               :pulse="isFiltering"
@@ -158,7 +159,6 @@
       @clear="clearSelection"
     />
     <join-invite-dialog
-      v-if="paidFeaturesEnabled"
       :show="showJoinDialog"
       :token="joinToken"
       @close="closeJoinDialog"
@@ -168,7 +168,7 @@
 </template>
 
 <script>
-import { computed, reactive, ref, watch, onMounted, onUnmounted } from 'vue';
+import { computed, reactive, ref, watch, onMounted, onUnmounted, toRef } from 'vue';
 import emitter from 'tiny-emitter/instance';
 import { useTranslations } from '@/composable/useTranslations';
 import { useRoute, useRouter } from 'vue-router';
@@ -177,7 +177,7 @@ import { useDialog } from '@/lib/dialog';
 import { useUiState } from '@/composable/useUiState';
 import { sortArray } from '@/utils/helpers/index.js';
 import { memoizedSort } from '@/utils/helpers/memoized-sort.js';
-import { matchNoteIdsByQuery } from '@/utils/note/search-matches.js';
+import { useSearchResults } from '@/composable/useSearchResults.js';
 import { resolveMoveModalParams } from '@/utils/ui/move-modal-params.js';
 import { useNoteMove } from '@/composable/useNoteMove';
 import HomeNoteMasonry from '@/components/home/HomeNoteMasonry.vue';
@@ -194,7 +194,6 @@ import JoinInviteDialog from '../components/app/JoinInviteDialog.vue';
 import { isMobileRuntime } from '@/lib/tauri/runtime';
 import { foldState } from '@/lib/foldable';
 import { useSelectionBar } from '@/composable/useSelectionBar';
-import { PAID_FEATURES_ENABLED } from '@/utils/paid-features';
 
 export default {
   components: {
@@ -226,15 +225,40 @@ export default {
       sortOrder: 'asc',
     });
 
-    const sortedNotes = computed(() =>
-      memoizedSort({
-        data: noteStore.notes,
-        order: state.sortOrder,
-        key: state.sortBy,
-      })
+    // The note list has no paging yet, so one query has to return the whole
+    // vault: a low ceiling silently hid notes (C-75).
+    const LIST_LIMIT = 2000;
+
+    const { results: searchResults } = useSearchResults(
+      toRef(state, 'query'),
+      computed(() => ({
+        label: state.activeLabel,
+        // The list shows the vault root, so a note that lives in a folder is
+        // not listed twice. The archive is different: it has to show every
+        // archived note wherever it lives, so it asks for no folder scope.
+        folderId: route.query.archived === 'true' ? undefined : null,
+        // The list has no paging, so this is the whole list's ceiling: at 50 a
+        // vault of 243 root notes showed the first 50 and the archive the first
+        // 50 of 148, with no way to reach the rest (C-75). Raise the ceiling
+        // until the list pages properly.
+        limit: LIST_LIMIT,
+      })),
     );
 
-    const notes = computed(() => filterNotes(sortedNotes.value));
+    const notes = computed(() => {
+      const ranked = searchResults.value.map((r) => r.note);
+      // Empty and label-only queries have no score signal; keep the sort.
+      const q = state.query.trim();
+      const ordered =
+        q === '' || /^#\S*$/.test(q)
+          ? memoizedSort({
+              data: ranked,
+              order: state.sortOrder,
+              key: state.sortBy,
+            })
+          : ranked;
+      return filterNotes(ordered);
+    });
 
     const folders = computed(() => {
       const isArchiveView = route.query.archived === 'true';
@@ -284,64 +308,11 @@ export default {
 
     function filterNotes(notes) {
       const filteredNotes = { all: [], archived: [], bookmarked: [] };
-      const queryLower = state.query.trim().toLocaleLowerCase();
-      const isLabelQuery = queryLower.startsWith('#');
-      const labelQuery = isLabelQuery ? queryLower.slice(1) : queryLower;
-      const matchedIds =
-        queryLower !== ''
-          ? matchNoteIdsByQuery(notes, state.query)
-          : null;
 
-      for (let i = 0; i < notes.length; i++) {
-        const note = notes[i];
-        const { title, isArchived, isBookmarked, labels } = note;
+      for (const note of notes) {
+        const { isArchived, isBookmarked, labels } = note;
 
-        const labelFilter = state.activeLabel
-          ? labels.includes(state.activeLabel)
-          : true;
-
-        if (!labelFilter) continue;
-
-        if (queryLower !== '') {
-          let matchesQuery = false;
-
-          if (matchedIds === null) {
-            // Index unavailable: linear fallback.
-            if (isLabelQuery) {
-              for (let j = 0; j < labels.length; j++) {
-                if (labels[j].toLocaleLowerCase().includes(labelQuery)) {
-                  matchesQuery = true;
-                  break;
-                }
-              }
-            } else {
-              const normalizedTitle =
-                title && title.trim() !== ''
-                  ? title
-                  : translations.value.card?.untitledNote || '';
-
-              if (normalizedTitle.toLocaleLowerCase().includes(queryLower)) {
-                matchesQuery = true;
-              } else {
-                const searchText = note.searchText || '';
-                if (searchText.toLowerCase().includes(queryLower)) {
-                  matchesQuery = true;
-                } else {
-                  for (let j = 0; j < labels.length; j++) {
-                    if (labels[j].toLocaleLowerCase().includes(queryLower)) {
-                      matchesQuery = true;
-                      break;
-                    }
-                  }
-                }
-              }
-            }
-          } else if (matchedIds.has(note.id)) {
-            matchesQuery = true;
-          }
-
-          if (!matchesQuery) continue;
-        }
+        if (state.activeLabel && !labels?.includes(state.activeLabel)) continue;
 
         if (isArchived) {
           filteredNotes.archived.push(note);
@@ -408,13 +379,12 @@ export default {
     const showCustomizeModal = ref(false);
     const customizeFolder = ref(null);
 
-    const paidFeaturesEnabled = PAID_FEATURES_ENABLED;
     const showJoinDialog = ref(false);
     const joinToken = ref('');
     watch(
       () => route.query.join,
       (token) => {
-        if (paidFeaturesEnabled && typeof token === 'string' && token) {
+        if (typeof token === 'string' && token) {
           joinToken.value = token;
           showJoinDialog.value = true;
         } else if (token) {
@@ -458,7 +428,6 @@ export default {
       showCustomizeModal,
       customizeFolder,
       openCustomizeFor,
-      paidFeaturesEnabled,
       showJoinDialog,
       joinToken,
       closeJoinDialog,

@@ -131,6 +131,7 @@
         <h1
           ref="titleDiv"
           data-testid="note-title-input"
+          dir="auto"
           :contenteditable="canEdit(noteRole) && !uiState.inReaderMode"
           class="outline-none bg-transparent cursor-text title-placeholder"
           :data-placeholder="translations.editor.untitledNote"

@@ -1,8 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { gzipSync } from 'node:zlib';
 import * as Y from 'yjs';
 import {
   deterministicClientId,
   seedDeterministically,
+  toUint8Array,
 } from '@/lib/yjs/helpers.js';
 
 describe('deterministicClientId', () => {
@@ -43,5 +45,43 @@ describe('seedDeterministically', () => {
     expect(text).toHaveLength(2);
     expect(text).toContain('A');
     expect(text).toContain('B');
+  });
+});
+
+// Only stored snapshots are gzipped, and they must be decoded with
+// `snapshotBytes()`. A snapshot reaching this update decoder is a call-site bug
+// that yjs reports as `contentRefs[info & 31] is not a function`; the warning
+// names the real cause instead (C-48).
+describe('toUint8Array', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('decodes base64 update payloads', () => {
+    const doc = new Y.Doc();
+    doc.getText('t').insert(0, 'update');
+    const bytes = Y.encodeStateAsUpdate(doc);
+    const b64 = Buffer.from(bytes).toString('base64');
+
+    expect(toUint8Array(b64)).toEqual(bytes);
+  });
+
+  it('warns when a gzipped snapshot reaches it', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const gz = new Uint8Array(gzipSync(new Uint8Array([1, 2, 3])));
+
+    toUint8Array(gz);
+
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('snapshotBytes()'),
+    );
+  });
+
+  it('stays quiet for a normal update', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const doc = new Y.Doc();
+    doc.getText('t').insert(0, 'x');
+
+    toUint8Array(Y.encodeStateAsUpdate(doc));
+
+    expect(warn).not.toHaveBeenCalled();
   });
 });

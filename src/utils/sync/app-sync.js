@@ -1,9 +1,7 @@
 import { startRustSync, kickRustSync } from './rust-shim.js';
-import { getSettingSync } from '@/lib/settings';
 import { useAccountStore } from '@/store/account';
 import { useSyncProgressStore } from '@/store/sync-progress';
 import { getSyncPath } from './path.js';
-import { SYNC_TRANSPORT, normalizeSyncTransport } from '@/lib/api/types';
 import { logger } from '@/utils/logger';
 import { backend } from '@/lib/tauri-bridge';
 import { isIOSNetworkUnlocked, unlockIOSNetwork } from '@/lib/sync/ws-sync.js';
@@ -23,12 +21,9 @@ export async function initAppSync({ userInitiated = false } = {}) {
   if (userInitiated) unlockIOSNetwork();
 
   const syncPath = await getSyncPath();
-  // A paid account syncs to the cloud whatever the stored transport says:
-  // folder sync is the free/anonymous transport.
-  const wantsCloud =
-    useAccountStore().isPaidPlan ||
-    normalizeSyncTransport(getSettingSync('syncTransport')) !==
-      SYNC_TRANSPORT.FOLDER;
+  // Plan-driven, like `getSyncConfig`: a stored "remote" the free plan may not
+  // run counts as folder sync, not as a cloud target it cannot reach (SY-15).
+  const wantsCloud = useAccountStore().isPaidPlan;
   const hasSyncTarget =
     Boolean(syncPath) || (wantsCloud && useAccountStore().isAuthenticated);
   if (!hasSyncTarget) return;

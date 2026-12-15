@@ -70,6 +70,14 @@ describe('describeStatus', () => {
     expect(isPlanUpgradeRequired('sync: pull failed')).toBe(false)
   })
 
+  it('reports a full storage quota as an action, not as a busy server', () => {
+    // The server answers 507 when the workspace is over its plan quota. It is a
+    // 5xx, so the Rust client classified it as a throttle and the strip read
+    // "Server is busy — retrying shortly" while retrying forever.
+    expect(describeStatus('storage-full').tone).toBe('action')
+    expect(describeStatus('storage-full').text).toMatch(/storage is full/i)
+  })
+
   it('an oversized item surfaces a message instead of failing silently', () => {
     // The Rust push engine reports item-too-large rather than advancing past a
     // rejected row. Unmapped, the sync strip would show nothing at all.
@@ -151,6 +159,24 @@ describe('sync progress store action persistence', () => {
     store.dismissError()
     expect(store.lastAction).toBeNull()
     expect(store.attention).toBeNull()
+  })
+
+  it('clears only the expired-session banner when a sign-in replaces the credential', () => {
+    const store = makeStore()
+    emitStatus({ status: 'authorization-failed', message: 'token revoked' })
+    expect(store.attention?.status).toBe('authorization-failed')
+
+    store.clearAuthFailure()
+    expect(store.lastAction).toBeNull()
+    expect(store.attention).toBeNull()
+  })
+
+  it('keeps an action that is still true after a sign-in', () => {
+    const store = makeStore()
+    emitStatus({ status: 'storage-full' })
+
+    store.clearAuthFailure()
+    expect(store.attention?.status).toBe('storage-full')
   })
 
   it('a new action-class status replaces the previous one', () => {

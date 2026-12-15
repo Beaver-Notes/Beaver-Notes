@@ -33,6 +33,12 @@ export const commands = {
 	changeMenuVisibility: (visible: boolean) => typedError<null, AppError>(__TAURI_INVOKE("change_menu_visibility", { visible })),
 	appReady: () => typedError<null, AppError>(__TAURI_INVOKE("app_ready")),
 	helperRelaunch: () => typedError<null, AppError>(__TAURI_INVOKE("helper_relaunch")),
+	/**
+	 *  Quit for real. The encryption gate has no way out by design (a locked vault
+	 *  must not show notes behind it), so it needs this: a window the user cannot
+	 *  close must never force them to kill the process.
+	 */
+	helperQuit: () => typedError<null, AppError>(__TAURI_INVOKE("helper_quit")),
 	helperGetPath: (name: string) => typedError<string, AppError>(__TAURI_INVOKE("helper_get_path", { name })),
 	helperIsDarkTheme: () => typedError<boolean, AppError>(__TAURI_INVOKE("helper_is_dark_theme")),
 	showEditContextMenu: (x: number | null, y: number | null) => typedError<null, AppError>(__TAURI_INVOKE("show_edit_context_menu", { x, y })),
@@ -50,17 +56,26 @@ export const commands = {
 	/**
 	 *  Import a backup folder from `backup_export`: every workspace in the bundle
 	 *  has its live rows replaced (legacy root-level DBs restore into the active
-	 *  workspace) and the assets directory is swapped atomically. The bundled payloads are
+	 *  workspace) and the assets directory is swapped last. The bundled payloads are
 	 *  first probed against the current vault key; when they belong to a different
 	 *  vault, `vault_key` (the source vault key) derives the source items key from
 	 *  the bundle's manifest and the staged copies are re-encrypted to the current
 	 *  key before anything live is touched. Returns `VaultKeyRequired` when a
-	 *  different key is needed but none was supplied. Caller must relaunch
-	 *  afterwards so cached state rehydrates.
+	 *  different key is needed but none was supplied. Every workspace applied is
+	 *  recorded in `IMPORT_JOURNAL` as it lands, so an interrupted import resumes
+	 *  with the workspaces that are left instead of leaving a mixed vault (IR-02).
+	 *  Caller must relaunch afterwards so cached state rehydrates.
 	 */
 	backupImport: (dir: string, vaultKey: string | null) => typedError<null, AppError>(__TAURI_INVOKE("backup_import", { dir, vaultKey })),
 	openFileExternal: (src: string) => typedError<string, AppError>(__TAURI_INVOKE("open_file_external", { src })),
 	fsCopy: (path: string, dest: string) => typedError<null, AppError>(__TAURI_INVOKE("fs_copy", { path, dest })),
+	/**
+	 *  Import a .bea note natively: walk the JSON on the Rust side and write each
+	 *  base64 asset to disk as it is read. The renderer never sees the payloads,
+	 *  and neither the file nor its assets are ever held whole: one asset is in
+	 *  memory at a time, so a multi-hundred-megabyte note imports in a few MB.
+	 */
+	importBea: (path: string) => typedError<RawJson, AppError>(__TAURI_INVOKE("import_bea", { path })),
 	fsOutputJson: (path: string, data: RawJson) => typedError<null, AppError>(__TAURI_INVOKE("fs_output_json", { path, data })),
 	fsReadJson: (path: string) => typedError<RawJson, AppError>(__TAURI_INVOKE("fs_read_json", { path })),
 	fsEnsureDir: (path: string) => typedError<null, AppError>(__TAURI_INVOKE("fs_ensure_dir", { path })),
@@ -307,10 +322,17 @@ export const commands = {
 	signaturesJson: string,
 } | null, AppError>(__TAURI_INVOKE("index_load")),
 	/**
-	 *  Extract search-index data from all notes in the data store, off-main-thread
-	 *  via `spawn_blocking`; entries are MiniSearch-ready on the JS side.
+	 *  Replace one note's outgoing edges. A save rewrites only the note it saved,
+	 *  instead of the whole graph the `_index:links` blob used to carry.
 	 */
-	searchExtractIndexData: () => typedError<SearchEntry[], AppError>(__TAURI_INVOKE("search_extract_index_data")),
+	linksReplace: (sourceId: string, targets: string[]) => typedError<null, AppError>(__TAURI_INVOKE("links_replace", { sourceId, targets })),
+	/**  Every edge in this workspace database. */
+	linksAll: () => typedError<LinkEdge[], AppError>(__TAURI_INVOKE("links_all")),
+	searchQuery: (params: SearchQueryParams) => typedError<SearchResult[], AppError>(__TAURI_INVOKE("search_query", { params })),
+	retrievalUpsert: (doc: SearchDoc) => typedError<null, AppError>(__TAURI_INVOKE("retrieval_upsert", { doc })),
+	retrievalRemove: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("retrieval_remove", { id })),
+	retrievalRebuild: (docs: SearchDoc[]) => typedError<null, AppError>(__TAURI_INVOKE("retrieval_rebuild", { docs })),
+	mcpDispatch: (method: string, params: RawJson) => typedError<JsonRpcResponse_Serialize, AppError>(__TAURI_INVOKE("mcp_dispatch", { method, params })),
 	workspaceList: () => typedError<WorkspaceInfo_Serialize[], AppError>(__TAURI_INVOKE("workspace_list")),
 	workspaceGetActive: () => typedError<WorkspaceInfo_Serialize, AppError>(__TAURI_INVOKE("workspace_get_active")),
 	/**  Create a new workspace and switch to it. */
@@ -321,6 +343,36 @@ export const commands = {
 	 *  directory + DBs on first registration; never changes the active workspace.
 	 */
 	workspaceRegisterCloud: (id: string, name: string, orgId: string | null, ownerId: string | null, workspaceType: string | null, createdAt: string | null) => typedError<WorkspaceInfo_Serialize, AppError>(__TAURI_INVOKE("workspace_register_cloud", { id, name, orgId, ownerId, workspaceType, createdAt })),
+	/**
+	 *  Adopt a local-only workspace as the account's cloud workspace, in place.
+	 * 
+	 *  The account gets the workspace it already has instead of a copy of its
+	 *  notes: the directory is renamed to the id the server just minted for it, the
+	 *  registry row takes that id and becomes cloud-synced, and the pools reopen at
+	 *  the new path. Nothing is copied, so there is no second copy to diverge from
+	 *  it and no "delete the local copy?" question afterwards.
+	 * 
+	 *  The id must change because the server owns cloud ids (a local `default` would
+	 *  collide with every other install adopting one), and because folder transport
+	 *  keys its commits by note id rather than by workspace id, renaming does not
+	 *  disturb a sync folder.
+	 */
+	workspaceAdoptCloud: (id: string, targetId: string, orgId: string | null, ownerId: string | null, name: string | null) => typedError<WorkspaceInfo_Serialize, AppError>(__TAURI_INVOKE("workspace_adopt_cloud", { id, targetId, orgId, ownerId, name })),
+	/**
+	 *  Compare a device's local workspace with an account workspace it was copied
+	 *  into, so the repair can be shown before anything is moved.
+	 */
+	workspaceCompare: (localId: string, cloudId: string) => typedError<WorkspaceDivergence, AppError>(__TAURI_INVOKE("workspace_compare", { localId, cloudId })),
+	/**
+	 *  Note bodies held by a workspace that is *not* the active one, base64-gzipped
+	 *  exactly as `yjs_get_snapshots` returns them for the active workspace.
+	 * 
+	 *  The repair of a copied workspace has to read the local original's notes while
+	 *  the account's workspace is the one open; switching to it first would tear the
+	 *  live editor down under an open dialog, and moving the directory is the wrong
+	 *  tool for a read.
+	 */
+	workspaceReadSnapshots: (id: string, noteIds: string[]) => typedError<{ [key in string]: string }, AppError>(__TAURI_INVOKE("workspace_read_snapshots", { id, noteIds })),
 	/**  Switch the active workspace. The frontend must reload stores after this. */
 	workspaceSwitch: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("workspace_switch", { id })),
 	workspaceRename: (id: string, name: string) => typedError<null, AppError>(__TAURI_INVOKE("workspace_rename", { id, name })),
@@ -351,6 +403,9 @@ export const commands = {
 	 */
 	workspaceNotesCopied: (id: string) => typedError<boolean, AppError>(__TAURI_INVOKE("workspace_notes_copied", { id })),
 	workspaceMarkNotesCopied: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("workspace_mark_notes_copied", { id })),
+	/**  Whether this workspace's copy was already repaired, so the merge runs once. */
+	workspaceNotesMerged: (id: string) => typedError<boolean, AppError>(__TAURI_INVOKE("workspace_notes_merged", { id })),
+	workspaceMarkNotesMerged: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("workspace_mark_notes_merged", { id })),
 };
 
 /* Types */
@@ -404,6 +459,11 @@ export type EncryptionStateResult = {
 	unlocked: boolean,
 	appEnabled: boolean,
 	appUnlocked: boolean,
+	/**
+	 *  True when a vault key was set on this device but its setup file is gone:
+	 *  the notes it encrypted are still on disk and cannot be opened.
+	 */
+	setupMissing: boolean,
 };
 
 export type EncryptionSubmitResult = {
@@ -437,6 +497,31 @@ export type IndexSnapshot = {
 
 export type InstallationSource = "standalone" | "scoop" | "brew" | "linux" | "appStore";
 
+/**  JSON-RPC 2.0 error envelope. */
+export type JsonRpcError = {
+	code: number,
+	message: string,
+};
+
+/**  JSON-RPC 2.0 response envelope. Exactly one of `result`/`error` is set. */
+export type JsonRpcResponse = JsonRpcResponse_Serialize | JsonRpcResponse_Deserialize;
+
+/**  JSON-RPC 2.0 response envelope. Exactly one of `result`/`error` is set. */
+export type JsonRpcResponse_Deserialize = {
+	jsonrpc: string,
+	id: RawJson,
+	result: RawJson | null,
+	error: JsonRpcError | null,
+};
+
+/**  JSON-RPC 2.0 response envelope. Exactly one of `result`/`error` is set. */
+export type JsonRpcResponse_Serialize = {
+	jsonrpc: string,
+	id: RawJson,
+	result?: RawJson | null,
+	error?: JsonRpcError | null,
+};
+
 export type LegacyMigrationResult = {
 	legacyDir: string | null,
 	appDir: string | null,
@@ -451,6 +536,12 @@ export type LegacyMigrationStatus = {
 	hasLegacyData: boolean,
 	alreadyMigrated: boolean,
 	targetHasData: boolean,
+};
+
+/**  One link edge, for hydrating the in-memory index at startup. */
+export type LinkEdge = {
+	sourceId: string,
+	targetId: string,
 };
 
 export type LocalStats = {
@@ -473,10 +564,16 @@ export type LocalStats = {
 
 /**
  *  Which secure backend currently protects the master key: OS keychain on
- *  macOS/Windows/iOS, Secret Service / kernel keyring on Linux, Android
- *  Keystore on Android. `EncryptedFile` is the Linux device-password fallback.
+ *  macOS/Windows/iOS, Secret Service / kernel keyring / portal secret on Linux,
+ *  Android Keystore on Android. `EncryptedFile` is the Linux device-password
+ *  fallback.
  */
-export type MasterKeyBackendKind = "keychain" | "secretService" | "kernelKeyring" | "encryptedFile" | "androidKeystore" | "none";
+export type MasterKeyBackendKind = "keychain" | "secretService" | 
+/**
+ *  `org.freedesktop.portal.Secret`: the per-app secret a Flatpak has
+ *  where the Secret Service socket is not on the bus.
+ */
+"portalSecret" | "kernelKeyring" | "encryptedFile" | "androidKeystore" | "none";
 
 export type MessageDialogOptions = {
 	title: string | null,
@@ -523,11 +620,47 @@ export type SaveDialogResult = {
 	filePath: string | null,
 };
 
-export type SearchEntry = {
+/**
+ *  A note indexed for full-text search. `locked` marks notes whose content is
+ *  currently encrypted-at-rest and must be excluded from results.
+ */
+export type SearchDoc = {
 	id: string,
 	title: string,
-	searchText: string,
-	labelsText: string,
+	body: string,
+	labels: string[],
+	folderId: string | null,
+	updatedAt: number,
+	locked: boolean,
+};
+
+/**
+ *  Parameters for a full-text search query.
+ * 
+ *  Every filter is optional and defaults to "no filter", so a caller that only
+ *  sends `query` (the app, an older client) keeps working. `labels` is an
+ *  all-of filter: a hit must carry every label listed. `updatedAfter` /
+ *  `updatedBefore` are inclusive `updated_at` bounds in milliseconds.
+ */
+export type SearchQueryParams = {
+	query: string,
+	label: string | null,
+	labels?: string[],
+	folderId: string | null,
+	updatedAfter?: number | null,
+	updatedBefore?: number | null,
+	limit: number,
+};
+
+/**  A single search result. */
+export type SearchResult = {
+	id: string,
+	title: string,
+	labels: string[],
+	folderId: string | null,
+	snippet: string,
+	score: number | null,
+	updatedAt: number,
 };
 
 /**  One entry of [`sync_register_shared_keys`]. */
@@ -573,6 +706,26 @@ export type UpdateInfo = {
 	isBusy: boolean,
 };
 
+/**
+ *  How two workspaces of one device differ, for the repair of a workspace that
+ *  was copied into an account before adoption existed.
+ */
+export type WorkspaceDivergence = {
+	localId: string,
+	cloudId: string,
+	/**
+	 *  Note ids (with titles where the meta doc decodes) held only by the local
+	 *  workspace: the ones a repair would move into the account's workspace.
+	 */
+	localOnly: WorkspaceNoteRef[],
+	/**
+	 *  Held only by the account's workspace. Never removed by a repair; listed so
+	 *  the choice is made on what is actually there.
+	 */
+	cloudOnly: WorkspaceNoteRef[],
+	shared: number,
+};
+
 export type WorkspaceInfo = WorkspaceInfo_Serialize | WorkspaceInfo_Deserialize;
 
 export type WorkspaceInfo_Deserialize = {
@@ -597,6 +750,12 @@ export type WorkspaceInfo_Serialize = {
 	cloudSync: boolean,
 	/**  Set when the workspace was deleted but its files are still restorable. */
 	archivedAt?: string | null,
+};
+
+/**  One note that one side of a workspace pair has and the other does not. */
+export type WorkspaceNoteRef = {
+	id: string,
+	title: string,
 };
 
 /* Tauri Specta runtime */

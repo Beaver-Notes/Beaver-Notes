@@ -196,6 +196,18 @@ export function setCachedWorkspaceKey(workspaceId, workspaceKeyHex) {
 }
 
 /**
+ * Forget one workspace's key, in memory and on disk. Used when the server
+ * confirms this account is no longer a member: the notes already on this device
+ * stay where they are, but without the key the sealed payloads are unreadable,
+ * so a revoked member cannot keep reading a workspace they were removed from.
+ */
+export function forgetCachedWorkspaceKey(workspaceId) {
+  if (!workspaceId || !workspaceKeyCache.has(workspaceId)) return;
+  workspaceKeyCache.delete(workspaceId);
+  queuePersistWorkspaceKeys();
+}
+
+/**
  * Drop every cached workspace key, on disk too. The cache outlives sign-out
  * otherwise, so the next account inherits the previous account's key material.
  */
@@ -353,6 +365,35 @@ export async function renameWorkspace(id, nameEncrypted, { baseUrl, signal } = {
 export async function updateWorkspaceDecoration(id, { emoji, color, baseUrl, signal } = {}) {
   const client = getClient(baseUrl);
   return client.patch(`/workspaces/${encodeURIComponent(id)}`, { emoji, color }, { signal });
+}
+
+/**
+ * Publish the passphrase-recoverable copy of a workspace key this device holds.
+ *
+ * A workspace provisioned before the account had a vault key (the paid personal
+ * workspace, created server-side) is wrapped for devices only: reinstalling
+ * leaves no envelope any device can unwrap, and the key is lost with the app
+ * data. This stores the AEK-wrapped copy once, so any device that unlocks the
+ * vault recovers it through `recoverWorkspaceKeyFromRecord`. Returns the stored
+ * envelope, or null when the server already holds one (409) — the existing copy
+ * stays authoritative.
+ */
+export async function publishWorkspaceVaultKeys(id, workspaceKeyHex, { baseUrl, signal } = {}) {
+  if (!id || !workspaceKeyHex) return null;
+  const vaultWrappedKeys = await buildVaultWrappedKeys(workspaceKeyHex);
+  const client = getClient(baseUrl);
+  try {
+    const res = await client.patch(
+      `/workspaces/${encodeURIComponent(id)}`,
+      { vaultWrappedKeys },
+      { signal }
+    );
+    return res?.vaultWrappedKeys || vaultWrappedKeys;
+  } catch (err) {
+    // 409: another device published a different envelope first. Keep its copy.
+    if (err?.status === 409) return null;
+    throw err;
+  }
 }
 
 export async function deleteWorkspace(id, { baseUrl, signal } = {}) {

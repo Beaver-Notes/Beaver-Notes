@@ -42,6 +42,9 @@ vi.mock('@/lib/yjs/shared.js', () => ({
   registerActiveDoc: vi.fn(),
   unregisterActiveDoc: vi.fn(),
   applyRemote: vi.fn(),
+  // The composable subscribes so a received change refreshes the chunk index;
+  // the mock must keep the module's surface or every test in this file throws.
+  onRemoteApplied: vi.fn(() => () => {}),
 }));
 
 import { useNoteYjs, flushAllNoteYjsPending } from '@/composable/useNoteYjs';

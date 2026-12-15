@@ -10,7 +10,12 @@ import {
   upsertAccount,
 } from '@/lib/accounts-index';
 import { clearAllAccountStorage, loadSessionToken } from '@/lib/account-storage';
-import { OFFICIAL_SERVER_ORIGIN, isOfficialServer } from '@/lib/server-url';
+import {
+  OFFICIAL_SERVER_ORIGIN,
+  isOfficialServer,
+  IS_TEST_BUILD,
+  LOCAL_SYNC_API_URL,
+} from '@/lib/server-url';
 
 const PLAN_LIMITS_KEY = 'accountPlanLimits';
 
@@ -28,8 +33,12 @@ function getCachedPlanLimits() {
 export const useAccountStore = defineStore('account', {
   state: () => ({
     status: 'anonymous',
+    // A dev or duo build starts on the local test API: built by hand (no
+    // `.env.development`) this default was production, and the client's own
+    // guard then refused every request.
     serverUrl:
-      getSettingSync('beaverAccountServerUrl') || OFFICIAL_SERVER_ORIGIN,
+      getSettingSync('beaverAccountServerUrl') ||
+      (IS_TEST_BUILD ? LOCAL_SYNC_API_URL : OFFICIAL_SERVER_ORIGIN),
     token: null,
     accounts: [],
     activeAccountId: null,

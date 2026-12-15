@@ -145,14 +145,23 @@
           / {{ toolbar.totalCount.value }}
           {{ translations.toolbarCustomizer?.visible || 'visible' }}
         </span>
-        <ui-button
-          variant="primary"
-          size="lg"
-          class="rounded-full px-6"
-          @click="$emit('close')"
-        >
-          {{ translations.toolbarCustomizer?.done || 'Done' }}
-        </ui-button>
+        <div class="flex items-center gap-2">
+          <ui-button
+            size="lg"
+            class="rounded-full px-4"
+            @click="toolbar.reset()"
+          >
+            {{ translations.toolbarCustomizer?.reset || 'Reset' }}
+          </ui-button>
+          <ui-button
+            variant="primary"
+            size="lg"
+            class="rounded-full px-6"
+            @click="$emit('close')"
+          >
+            {{ translations.toolbarCustomizer?.done || 'Done' }}
+          </ui-button>
+        </div>
       </div>
     </div>
   </ui-modal>

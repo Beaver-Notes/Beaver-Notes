@@ -1,4 +1,5 @@
 import { getActiveDoc } from '@/lib/yjs/shared.js';
+import { snapshotBytes } from '@/lib/native/yjs.js';
 import * as Y from 'yjs';
 
 let _yXmlToJsonPromise = null;
@@ -18,8 +19,8 @@ async function getGenerateHTML() {
       import('@/lib/tiptap'),
     ]);
   }
-  const [{ generateHTML }, { extensions }] = await _tiptapPromise;
-  return (json) => generateHTML(json, extensions);
+  const [{ generateHTML }, { snapshotExtensions }] = await _tiptapPromise;
+  return (json) => generateHTML(json, snapshotExtensions);
 }
 
 /** Capture a note's content/title as HTML from the active Yjs doc; null if unloaded or empty. */
@@ -34,7 +35,9 @@ export async function captureNoteSnapshotFromBytes(noteId, updateBytes) {
   if (!updateBytes || updateBytes.length === 0) return null;
   const doc = new Y.Doc();
   try {
-    Y.applyUpdate(doc, updateBytes instanceof Uint8Array ? updateBytes : new Uint8Array(updateBytes));
+    // Every stored payload is gzipped by Rust: inflating here keeps a caller
+    // that passes the raw snapshot from throwing `fs[t&31]` inside yjs.
+    Y.applyUpdate(doc, await snapshotBytes(updateBytes));
     return await snapshotFromDoc(doc);
   } catch {
     return null;

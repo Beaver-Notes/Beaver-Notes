@@ -77,6 +77,20 @@ export function generateRecoveryCode() {
   return backend.invoke('encryption:generateRecoveryCode');
 }
 
+/** Count a wrong vault key; the native side applies the lockout threshold. */
+export function recordFailure() {
+  return backend.invoke('passwd:recordFailure');
+}
+
+/** Clear the wrong-key count after a successful unlock. */
+export function resetFailures() {
+  return backend.invoke('passwd:resetFailures');
+}
+
+export function revokeRecoveryCode() {
+  return backend.invoke('encryption:revokeRecoveryCode');
+}
+
 export function recoverWithCode(code) {
   return backend.invoke('encryption:recoverWithCode', { code });
 }

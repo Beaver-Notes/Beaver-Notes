@@ -9,11 +9,13 @@ const source = readFileSync(
 
 describe('settings recovery code dialog', () => {
   it('puts the button in Security and opens the dialog with the generated code', () => {
-    const detailsIndex = source.indexOf('<details');
+    const securityIndex = source.indexOf("translations.settings.security || 'Security'");
     const buttonIndex = source.indexOf('translations.settings.showRecoveryCode');
-    expect(buttonIndex).toBeGreaterThan(-1);
-    expect(detailsIndex).toBeGreaterThan(-1);
-    expect(buttonIndex).toBeLessThan(detailsIndex);
+    const securityEnd = source.indexOf('</settings-group>', securityIndex);
+    expect(securityIndex).toBeGreaterThan(-1);
+    expect(buttonIndex).toBeGreaterThan(securityIndex);
+    // In the Security group, beside the vault key — not behind a menu.
+    expect(buttonIndex).toBeLessThan(securityEnd);
 
     expect(source).not.toMatch(/body:\s*\(?t\.settings\.recoveryCodeBody/);
     expect(source).toContain("const recoveryCode = ref('')");

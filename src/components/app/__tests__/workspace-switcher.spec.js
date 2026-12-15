@@ -17,8 +17,11 @@ const { blobs, ctl, accountState } = vi.hoisted(() => ({
     listArchived: vi.fn(async () => []),
     restoreLocal: vi.fn(async () => {}),
     renameLocal: vi.fn(async () => {}),
+    saveDecoration: vi.fn(async () => {}),
     updateDecoration: vi.fn(async () => ({})),
     storeRename: vi.fn(async () => {}),
+    storeCreate: vi.fn(async () => ({ id: 'ws-new', name: 'Projects' })),
+    deleteWorkspace: vi.fn(async () => {}),
   },
 }));
 
@@ -61,7 +64,7 @@ vi.mock('@/store/account', () => ({
 }));
 
 vi.mock('@/store/workspace', () => ({
-  saveLocalWorkspaceDecoration: vi.fn(async () => {}),
+  saveLocalWorkspaceDecoration: ctl.saveDecoration,
   useWorkspaceStore: () => ({
     workspaces: [
       { id: 'ws1', name: 'Personal', role: 'owner' },
@@ -70,7 +73,7 @@ vi.mock('@/store/workspace', () => ({
     activeId: 'ws1',
     loading: false,
     retrieve: vi.fn(async () => {}),
-    create: vi.fn(),
+    create: ctl.storeCreate,
     rename: ctl.storeRename,
   }),
 }));
@@ -81,6 +84,9 @@ vi.mock('@/composable/useCloudWorkspaces', () => ({
     fetchMyPendingRequests: vi.fn(async () => []),
     joinWorkspace: vi.fn(async () => ({})),
     updateWorkspaceDecoration: ctl.updateDecoration,
+    workspaces: ref([{ id: 'ws1' }, { id: 'ws2' }]),
+    activeId: ref('ws1'),
+    deleteWorkspace: ctl.deleteWorkspace,
   }),
 }));
 
@@ -164,20 +170,19 @@ describe('WorkspaceSwitcher accounts', () => {
     expect(wrapper.find('[data-testid="workspace-option"]').exists()).toBe(true);
   });
 
-  it('shows customize for owners but gates the gear on the dashboard flag', async () => {
+  it('is a destination list: no rename, settings or delete on a workspace row', async () => {
+    accountState.planLimits = { flags: { dashboard: true } };
     const wrapper = mountSwitcher();
     await flushPromises();
 
-    // Free/pro plans have no dashboard, so team settings is unreachable.
-    expect(wrapper.find('[aria-label="Customize Personal"]').exists()).toBe(true);
-    expect(wrapper.find('[aria-label="Team settings for Personal"]').exists()).toBe(
-      false,
-    );
-    // Team/enterprise plans carry flags.dashboard from GET /plans.
-    accountState.planLimits = { flags: { dashboard: true } };
-    expect(wrapper.vm.canManageWorkspace({ role: 'owner' })).toBe(true);
-    expect(wrapper.vm.canManageWorkspace({ role: 'admin' })).toBe(true);
-    expect(wrapper.vm.canManageWorkspace({ role: 'editor' })).toBe(false);
+    // One row is a place to go. Rename, team settings and delete live on the
+    // Workspace settings page, so a mis-click cannot cost a workspace.
+    const labels = wrapper.findAll('[aria-label]').map((el) => el.attributes('aria-label'));
+    expect(labels.some((label) => label.startsWith('Customize '))).toBe(false);
+    expect(labels.some((label) => label.startsWith('Team settings for '))).toBe(false);
+    expect(labels.some((label) => label.startsWith('Delete '))).toBe(false);
+    // Switching still works, and that is the whole job of a row.
+    expect(wrapper.find('[data-testid="workspace-option"]').exists()).toBe(true);
   });
 
   it('switching account goes through switchAccount without a reload', async () => {
@@ -220,49 +225,21 @@ describe('WorkspaceSwitcher accounts', () => {
     expect(ctl.restoreLocal).toHaveBeenCalledWith('default');
   });
 
-  it('renames a local workspace without touching the cloud', async () => {
+  it('creates a workspace in place and opens it', async () => {
     const wrapper = mountSwitcher();
     await flushPromises();
 
-    wrapper.vm.formDialogMode = 'edit';
-    wrapper.vm.formDialogWorkspace = { id: 'ws-local', name: 'Old', local: true };
-    await wrapper.vm.handleFormConfirm({ name: 'New', emoji: '📁', color: null });
+    await wrapper.vm.handleFormConfirm({ name: 'Projects', emoji: '📁', color: null });
 
-    expect(ctl.renameLocal).toHaveBeenCalledWith('ws-local', 'New');
-    expect(ctl.storeRename).not.toHaveBeenCalled();
-  });
-
-  it('routes a cloud edit through decoration and rename', async () => {
-    const wrapper = mountSwitcher();
-    await flushPromises();
-
-    wrapper.vm.formDialogMode = 'edit';
-    wrapper.vm.formDialogWorkspace = { id: 'ws1', name: 'Personal' };
-    await wrapper.vm.handleFormConfirm({ name: 'New', emoji: '📁', color: null });
-
-    expect(ctl.updateDecoration).toHaveBeenCalledWith('ws1', {
+    expect(ctl.storeCreate).toHaveBeenCalledWith('Projects', {
+      copySettings: true,
       emoji: '📁',
       color: null,
     });
-    expect(ctl.storeRename).toHaveBeenCalledWith('ws1', 'New');
-    expect(ctl.renameLocal).not.toHaveBeenCalled();
-  });
-
-  it('lets local workspaces customize but not manage', () => {
-    const wrapper = mountSwitcher();
-
-    expect(wrapper.vm.canCustomizeWorkspace({ name: 'L', local: true })).toBe(
-      true,
-    );
-    expect(wrapper.vm.canManageWorkspace({ name: 'L', local: true })).toBe(
-      false,
-    );
-    expect(wrapper.vm.canCustomizeWorkspace({ name: 'C', role: 'editor' })).toBe(
-      false,
-    );
-    expect(wrapper.vm.canCustomizeWorkspace({ name: 'C', role: 'admin' })).toBe(
-      true,
-    );
+    expect(ctl.switchAccount).toHaveBeenCalledWith({
+      accountId: 'p1',
+      workspaceId: 'ws-new',
+    });
   });
 
   it('asks before signing an account out', async () => {

@@ -56,3 +56,48 @@ pub(crate) async fn index_load(
     .await
     .map_err(|e| AppError::Other(e.to_string()))?
 }
+
+/// One link edge, for hydrating the in-memory index at startup.
+#[derive(serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LinkEdge {
+    pub(crate) source_id: String,
+    pub(crate) target_id: String,
+}
+
+/// Replace one note's outgoing edges. A save rewrites only the note it saved,
+/// instead of the whole graph the `_index:links` blob used to carry.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn links_replace(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    source_id: String,
+    targets: Vec<String>,
+) -> Result<(), AppError> {
+    let pool = data_pool(&app, &state)?;
+    tokio::task::spawn_blocking(move || crate::db::links_replace(&pool, &source_id, &targets))
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))?
+}
+
+/// Every edge in this workspace database.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn links_all(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<LinkEdge>, AppError> {
+    let pool = data_pool(&app, &state)?;
+    tokio::task::spawn_blocking(move || {
+        Ok(crate::db::links_all(&pool)?
+            .into_iter()
+            .map(|(source_id, target_id)| LinkEdge {
+                source_id,
+                target_id,
+            })
+            .collect())
+    })
+    .await
+    .map_err(|e| AppError::Other(e.to_string()))?
+}

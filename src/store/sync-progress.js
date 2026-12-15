@@ -52,6 +52,11 @@ const STATUS_TAXONOMY = {
     tone: 'action',
     text: 'Upgrade required to sync this workspace',
   },
+  // A 507, not a busy server: retrying cannot free space.
+  'storage-full': {
+    tone: 'action',
+    text: 'Workspace storage is full — free space or upgrade to sync.',
+  },
   // A sync folder carries no workspace identity, so it belongs to one account.
   'folder-owned-by-other-account': {
     tone: 'action',
@@ -162,6 +167,19 @@ export const useSyncProgressStore = defineStore('syncProgress', {
   actions: {
     dismissError() {
       this.lastAction = null;
+    },
+
+    // A successful sign-in replaces the credential the "Session expired" text
+    // describes, so that banner must not outlive it. Only that status: a plan
+    // block or a full workspace is still true after the sign-in.
+    clearAuthFailure() {
+      if (this.lastAction?.status === 'authorization-failed') {
+        this.lastAction = null;
+      }
+      // The getter also reads the status when no action is stored.
+      if (this.status === 'authorization-failed') {
+        this.status = 'idle';
+      }
     },
 
     startListening() {

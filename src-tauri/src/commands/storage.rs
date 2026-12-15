@@ -129,6 +129,17 @@ pub(crate) fn storage_aad(row_key: &str) -> String {
     format!("beaver-notes:data-store:{row_key}")
 }
 
+/// True when a stored value is still a sealed envelope (`ae: 4`) instead of a
+/// decrypted plaintext value. A row still in this shape after a load is one the
+/// loaded key cannot open, so a write has to carry its bytes through untouched
+/// (C-01/IR-04).
+pub(crate) fn is_enveloped_store_row(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Object(map) if map.get("ae").and_then(Value::as_u64) == Some(4)
+    )
+}
+
 pub(crate) fn encrypt_store_row_with_key(
     row_key: &str,
     value: Value,
@@ -171,12 +182,14 @@ fn load_store_root_inner(
     let mut plain = Map::new();
     let mut decrypted_ok = 0usize;
     let mut decrypted_failed = 0usize;
+    // Rows sealed with a key this device does not hold. Their ciphertext is
+    // returned untouched and the migration below never re-seals it: sealing
+    // ciphertext again replaces the only copy with bytes no key can open, and
+    // the notes are gone for good (C-01/IR-04).
+    let mut unreadable: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for (row_key, value) in flat {
-        let is_enveloped = matches!(
-            value,
-            Value::Object(ref map) if map.get("ae").and_then(Value::as_u64) == Some(4)
-        );
+        let is_enveloped = is_enveloped_store_row(&value);
 
         let decrypted = if let Some(ref key) = app_key {
             match decrypt_json_from_storage(key, &value, &storage_aad(&row_key)) {
@@ -184,14 +197,13 @@ fn load_store_root_inner(
                     decrypted_ok += 1;
                     dec
                 }
-                Ok(None) => {
-                    decrypted_failed += 1;
-                    value.clone()
-                }
+                // No envelope: plaintext, already the value.
+                Ok(None) => value.clone(),
                 Err(e) => {
                     decrypted_failed += 1;
+                    unreadable.insert(row_key.clone());
                     crate::rs_log!(
-                        "[storage] load_store_root_inner: decrypt failed for {row_key}: {e} — returning raw row"
+                        "[storage] load_store_root_inner: {row_key} is sealed with a key this device does not hold: {e} — keeping its ciphertext"
                     );
                     value.clone()
                 }
@@ -216,7 +228,7 @@ fn load_store_root_inner(
         );
     }
 
-    if needs_migration && is_data {
+    if needs_migration && is_data && unreadable.is_empty() {
         let mut encrypted = Map::new();
         for (row_key, value) in plain.clone() {
             if let Some(ref key) = app_key {
@@ -227,6 +239,14 @@ fn load_store_root_inner(
             }
         }
         crate::db::db_replace_all(pool, encrypted, *app_key)?;
+    } else if needs_migration && is_data {
+        // The rewrite replaces every row, so it cannot run while one of them
+        // holds a key this device does not: the row is left exactly as it is
+        // and the migration retries once the right key is loaded.
+        crate::rs_log!(
+            "[storage] migration deferred: {} row(s) are sealed with another key",
+            unreadable.len()
+        );
     }
 
     Ok(nested_store_value(plain))
@@ -339,10 +359,20 @@ fn storage_get_value(
         let value = raw
             .and_then(|r| serde_json::from_str::<Value>(&r).ok())
             .map(|v| {
-                if is_data {
-                    decrypt_store_row_with_key(&flat_key, v, &decrypt_key).unwrap_or(Value::Null)
-                } else {
-                    v
+                if !is_data {
+                    return v;
+                }
+                match decrypt_store_row_with_key(&flat_key, v.clone(), &decrypt_key) {
+                    Ok(decrypted) => decrypted,
+                    Err(e) => {
+                        // The row exists and holds ciphertext this device
+                        // cannot open: answer the default, and the write
+                        // guard below refuses to replace it (C-01/IR-04).
+                        crate::rs_log!(
+                            "[storage] {flat_key} is sealed with a key this device does not hold: {e} — answering the default"
+                        );
+                        def.clone()
+                    }
                 }
             })
             .unwrap_or(def);
@@ -374,6 +404,22 @@ fn storage_set_value(
     let db_key = if is_data { app_key } else { None };
 
     if let Some(flat_key) = flat_db_key(&segments) {
+        if is_data {
+            // Replacing a row this device cannot open destroys the only copy of
+            // ciphertext a key it does not hold can read (C-01/IR-04). Refuse
+            // instead: a failed save the caller can see beats silent loss.
+            if let Some(existing) = crate::db::db_get(&pool, &flat_key, db_key)? {
+                if let Ok(existing_value) = serde_json::from_str::<Value>(&existing) {
+                    if is_enveloped_store_row(&existing_value)
+                        && decrypt_store_row_with_key(&flat_key, existing_value, &app_key).is_err()
+                    {
+                        return Err(AppError::Crypto(format!(
+                            "storage key '{flat_key}' is sealed with a key this device does not hold and cannot be overwritten"
+                        )));
+                    }
+                }
+            }
+        }
         let payload = if is_data {
             match &app_key {
                 Some(k) => encrypt_store_row_with_key(&flat_key, value, k, &key_id)?,
@@ -393,13 +439,20 @@ fn storage_set_value(
     if is_data {
         let mut encrypted = Map::new();
         for (row_key, value) in flattened {
-            encrypted.insert(
-                row_key.clone(),
+            // A value that still carries an envelope could not be decrypted on
+            // load, so it is written back byte for byte: re-sealing it would
+            // replace the only copy a key this device does not hold can read
+            // (C-01/IR-04). `db_replace_all` rewrites every row, so the
+            // untouched ciphertext has to travel with the rest.
+            let payload = if is_enveloped_store_row(&value) {
+                value
+            } else {
                 match &app_key {
                     Some(k) => encrypt_store_row_with_key(&row_key, value, k, &key_id)?,
                     None => value,
-                },
-            );
+                }
+            };
+            encrypted.insert(row_key, payload);
         }
         flattened = encrypted;
     }
@@ -437,13 +490,17 @@ fn storage_delete_value(
     if is_data {
         let mut encrypted = Map::new();
         for (row_key, value) in flattened {
-            encrypted.insert(
-                row_key.clone(),
+            // Same rule as the nested write: a row that is still an envelope
+            // could not be decrypted, so its ciphertext is kept exactly.
+            let payload = if is_enveloped_store_row(&value) {
+                value
+            } else {
                 match &app_key {
                     Some(k) => encrypt_store_row_with_key(&row_key, value, k, &key_id)?,
                     None => value,
-                },
-            );
+                }
+            };
+            encrypted.insert(row_key, payload);
         }
         flattened = encrypted;
     }
@@ -559,8 +616,11 @@ fn ensure_settings_path_approved(
             "[storage] rejected {key}: not an absolute path"
         )));
     }
-    let canonical = std::fs::canonicalize(path)
-        .map_err(|e| AppError::Other(format!("[storage] rejected {key}: cannot canonicalize: {e}")))?;
+    let canonical = std::fs::canonicalize(path).map_err(|e| {
+        AppError::Other(format!(
+            "[storage] rejected {key}: cannot canonicalize: {e}"
+        ))
+    })?;
     if !canonical.is_dir() {
         return Err(AppError::Other(format!(
             "[storage] rejected {key}: not a directory"
@@ -693,7 +753,7 @@ pub(crate) async fn storage_reencrypt_legacy_rows(
 pub(crate) const LEGACY_SECRET_SETTINGS_KEYS: &[&str] = &["sharedKey"];
 
 /// One-time: move retired plaintext credentials in `settings.db` onto the
-/// encrypted KV path used by `windowStateMain`/`autoUpdateEnabled` (`BNY1`
+/// encrypted KV path used by `autoUpdateEnabled` (`BNY1`
 /// blob). The value is re-written, never deleted. Idempotent: already-sealed
 /// and empty rows are skipped, so a retry cannot lose or re-encrypt a value.
 pub(crate) fn seal_legacy_settings_secrets(
@@ -825,7 +885,9 @@ pub(crate) async fn storage_set(
     value: RawJson,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    if (name == SETTINGS_STORE || name == "settings") && matches!(key.as_str(), "syncPath" | "defaultPath" | "default-path") {
+    if (name == SETTINGS_STORE || name == "settings")
+        && matches!(key.as_str(), "syncPath" | "defaultPath" | "default-path")
+    {
         if let Some(s) = value.0.as_str() {
             ensure_settings_path_approved(&app, state.inner(), &key, s)?;
         }
@@ -948,8 +1010,8 @@ mod tests {
         crate::db::db_set(&pool, "sync:cloud:pushed:n1", "7", None).expect("seed cursor");
 
         let guard = begin_cycle().expect("acquire the cycle guard");
-        let err = clear_store(pool.clone())
-            .expect_err("clearing during a sync cycle must be refused");
+        let err =
+            clear_store(pool.clone()).expect_err("clearing during a sync cycle must be refused");
         assert!(
             err.to_string().contains("sync cycle already running"),
             "unexpected error: {err}"
@@ -979,13 +1041,7 @@ mod tests {
         let pool = crate::db::open_pool(&db_path).expect("pool");
 
         // A real push cursor, as store_push_acks would write it.
-        crate::db::db_set(
-            &pool,
-            "sync:cloud:pushed:n1",
-            "7",
-            None,
-        )
-        .expect("seed cursor");
+        crate::db::db_set(&pool, "sync:cloud:pushed:n1", "7", None).expect("seed cursor");
 
         let err = storage_set_value(
             pool.clone(),
@@ -1016,7 +1072,11 @@ mod tests {
 
         // Untouched: the cursor the sync engine owns is still there.
         let kept = crate::db::db_get(&pool, "sync:cloud:pushed:n1", None).expect("read");
-        assert_eq!(kept.as_deref(), Some("7"), "the live cursor must be unchanged");
+        assert_eq!(
+            kept.as_deref(),
+            Some("7"),
+            "the live cursor must be unchanged"
+        );
     }
 
     fn unique_temp_dir(prefix: &str) -> PathBuf {
@@ -1068,10 +1128,7 @@ mod tests {
         let root_value =
             load_store_root_inner(&pool, DATA_STORE, &app_key, &key_id).expect("load root");
         let notes = root_value.get("notes").expect("notes root");
-        assert_eq!(
-            notes.get("note-1").and_then(Value::as_object).is_some(),
-            true
-        );
+        assert!(notes.get("note-1").and_then(Value::as_object).is_some());
         assert_eq!(
             notes
                 .get("note-1")
@@ -1160,7 +1217,10 @@ mod tests {
         crate::db::db_set(&pool, "sharedKey", "\"\"", None).expect("seed empty legacy key");
 
         let key = [12u8; 32];
-        assert_eq!(seal_legacy_settings_secrets(pool.clone(), key).expect("seal"), 0);
+        assert_eq!(
+            seal_legacy_settings_secrets(pool.clone(), key).expect("seal"),
+            0
+        );
 
         // Non-secret preference is untouched and still readable plaintext.
         assert_eq!(
@@ -1224,6 +1284,117 @@ mod tests {
         let second = reencrypt_legacy_store_rows(pool.clone(), key, key_id.to_string())
             .expect("reencrypt 2");
         assert_eq!(second, 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// C-01/IR-04: a row sealed with a key this device does not hold reads as
+    /// the default (never `Null`, which a caller writes back), and a write over
+    /// it is refused, so a read can never destroy its ciphertext.
+    #[test]
+    fn undecryptable_row_is_never_overwritten() {
+        let root = unique_temp_dir("beaver-notes-storage-other-key");
+        let _ = fs::create_dir_all(&root);
+        let pool = crate::db::open_pool(&root.join("data.db")).expect("pool");
+
+        let sealed = encrypt_store_row_with_key(
+            "notes.note-9",
+            serde_json::json!({"id": "note-9", "title": "Another vault"}),
+            &[9u8; 32],
+            "kid-a",
+        )
+        .expect("seal");
+        let sealed_text = serde_json::to_string(&sealed).expect("serialize");
+        crate::db::db_set(&pool, "notes.note-9", &sealed_text, None).expect("seed");
+
+        let key_b = [3u8; 32];
+        let read = storage_get_value(
+            pool.clone(),
+            DATA_STORE.to_string(),
+            "notes.note-9".to_string(),
+            Value::Null,
+            Some(key_b),
+            "kid-b".to_string(),
+        )
+        .expect("read");
+        assert!(
+            read.is_null(),
+            "an unreadable row answers the default, not a guessed value"
+        );
+
+        let err = storage_set_value(
+            pool.clone(),
+            DATA_STORE.to_string(),
+            "notes.note-9".to_string(),
+            serde_json::json!({"id": "note-9", "title": "Rewritten"}),
+            Some(key_b),
+            "kid-b".to_string(),
+        )
+        .expect_err("the write must be refused, not replace the ciphertext");
+        assert!(
+            err.to_string().contains("does not hold"),
+            "unexpected error: {err}"
+        );
+
+        let stored = crate::db::db_get(&pool, "notes.note-9", None).expect("get");
+        assert_eq!(
+            stored,
+            Some(sealed_text),
+            "the ciphertext must be untouched"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// C-01/IR-04, whole-store half: the legacy migration rewrites every row,
+    /// so it must not run while one row is sealed with a key this device does
+    /// not hold — re-sealing that row would replace the only ciphertext the
+    /// right key can read. Once the right key loads, the migration runs.
+    #[test]
+    fn migration_never_reseals_an_undecryptable_row() {
+        let root = unique_temp_dir("beaver-notes-storage-migration");
+        let _ = fs::create_dir_all(&root);
+        let pool = crate::db::open_pool(&root.join("data.db")).expect("pool");
+
+        // A legacy plaintext row and a row sealed under another vault's key.
+        let mut plain = Map::new();
+        plain.insert("labels".to_string(), serde_json::json!(["alpha"]));
+        crate::db::db_replace_all(&pool, plain, None).expect("seed plaintext");
+        let sealed = encrypt_store_row_with_key(
+            "notes.note-9",
+            serde_json::json!({"id": "note-9", "title": "Another vault"}),
+            &[9u8; 32],
+            "kid-a",
+        )
+        .expect("seal");
+        let sealed_text = serde_json::to_string(&sealed).expect("serialize");
+        crate::db::db_set(&pool, "notes.note-9", &sealed_text, None).expect("seed sealed");
+
+        let wrong = Some([3u8; 32]);
+        load_store_root_inner(&pool, DATA_STORE, &wrong, "kid-b").expect("load with the wrong key");
+        let stored = crate::db::db_get(&pool, "notes.note-9", None).expect("get");
+        assert_eq!(
+            stored,
+            Some(sealed_text.clone()),
+            "the migration must not re-seal a row it cannot open"
+        );
+        let legacy = crate::db::db_get(&pool, "labels", None).expect("get labels");
+        assert_eq!(
+            legacy.as_deref(),
+            Some("[\"alpha\"]"),
+            "the deferred migration must leave the plaintext rows as they are"
+        );
+
+        // With the right key the migration runs and the row still decrypts.
+        load_store_root_inner(&pool, DATA_STORE, &Some([9u8; 32]), "kid-a")
+            .expect("load with the right key");
+        let migrated =
+            crate::db::db_get(&pool, "labels", Some([9u8; 32])).expect("get migrated labels");
+        let parsed: Value = serde_json::from_str(&migrated.expect("labels row")).expect("parse");
+        assert!(
+            parsed.get("ae").and_then(Value::as_u64) == Some(4),
+            "the plaintext row is sealed once the right key loads"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

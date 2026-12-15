@@ -19,6 +19,10 @@ export {
   writeStoresFromWorkspace,
   backfillNotePreviews,
   repairStrandedNotes,
+  repairLegacyTimestamps,
+  repairImportedTimestamps,
+  repairUndatedTimestamps,
+  hasImplausibleNoteTimestamps,
 } from './meta-store.js';
 
 const NOTE_META_FIELDS = [

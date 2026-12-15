@@ -127,7 +127,6 @@ import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useTranslations } from '@/composable/useTranslations';
 import { useAccountStore } from '@/store/account';
-import { PLAN_NAMES } from '@/lib/api/types';
 import { PAID_FEATURES_ENABLED } from '@/utils/paid-features';
 
 const { translations } = useTranslations();
@@ -140,13 +139,11 @@ const searchQuery = ref('');
 // section; this flag tracks explicit entry into General since the URL doesn't change.
 const enteredGeneralOnMobile = ref(false);
 
-// Team admin lives here; nothing on the page makes sense without a team
-// plan, so the nav entry itself stays hidden for solo/pro accounts.
-const hasTeamPlan = computed(
-  () =>
-    accountStore.isAuthenticated &&
-    [PLAN_NAMES.TEAM, PLAN_NAMES.ENTERPRISE].includes(accountStore.plan),
-);
+// The Workspace settings page holds the name, icon, color and delete control for
+// the workspace you are in — so it is reachable whenever there is an account, not
+// only on a team plan. Its team-only blocks (members, devices, audit, SSO) gate
+// themselves on the dashboard/audit flags inside the page.
+const hasWorkspaceSettings = computed(() => accountStore.isAuthenticated);
 
 const settings = computed(() => {
   const t = translations.value;
@@ -171,6 +168,7 @@ const settings = computed(() => {
         'accessibility',
       ],
     },
+    // No account page in a release build; dev and duo builds keep it.
     ...(PAID_FEATURES_ENABLED
       ? {
           'Settings-Account': {
@@ -181,13 +179,27 @@ const settings = computed(() => {
           },
         }
       : {}),
-    ...(PAID_FEATURES_ENABLED && hasTeamPlan.value
+    ...(hasWorkspaceSettings.value
       ? {
           'Settings-Workspace': {
             name: t.settings.workspace || 'Workspace',
             icon: 'riGroupLine',
             path: '/settings/workspace',
-            keywords: ['workspace', 'team', 'members', 'invite', 'roles'],
+            keywords: [
+              'workspace',
+              'sync',
+              'cloud',
+              'folder',
+              'rename',
+              'delete workspace',
+              'team',
+              'members',
+              'invite',
+              'roles',
+              'organisation',
+              'organization',
+              'seats',
+            ],
           },
         }
       : {}),

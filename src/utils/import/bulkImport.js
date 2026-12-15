@@ -5,6 +5,11 @@ import { onImportComplete, onImportProgress } from '@/lib/native/imports';
 import { useNoteStore } from '@/store/note';
 import { useFolderStore } from '@/store/folder';
 import { convertMarkdownToTiptap } from '@/utils/markdown';
+import {
+  isLinkHref,
+  isLocalAssetSrc,
+  localAssetFileName,
+} from '@/utils/assets/paths.js';
 // Real UI yield between import batches: the batch loop's `typeof yieldToUi`
 // check referenced an unimported name, so vault imports never yielded and the
 // UI froze for the whole run.
@@ -194,7 +199,7 @@ function convertHtmlNodeToTiptap(node, noteId, resources = []) {
       return content.map((child) => applyMarkToNode(child, { type: 'strike' }));
     case 'A': {
       const href = node.getAttribute('href') || '';
-      if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) {
+      if (isLinkHref(href)) {
         return content.map((child) =>
           applyMarkToNode(child, {
             type: 'link',
@@ -207,7 +212,12 @@ function convertHtmlNodeToTiptap(node, noteId, resources = []) {
         );
       }
 
-      const fileName = node.textContent?.trim() || path.basename(href);
+      // A scheme this app does not serve (file:, javascript:, data:) is never
+      // turned into a file embed or a link: keep the label only (#479).
+      if (!isLocalAssetSrc(href)) return content;
+
+      const fileName =
+        node.textContent?.trim() || localAssetFileName(href);
       return {
         // Pdf blocks are dev-only for now: prod imports keep fileEmbed.
         type:
@@ -666,6 +676,14 @@ export async function importGenericMarkdown(
   const files = await listFilesRecursive(folderPath, ['.md'], {
     ignoreHidden: true,
   });
+  if (files.length === 0) {
+    // A silent "0 folders 0 files" leaves the user with nothing to go on: an
+    // unreadable folder (a sandbox scope that never applied, or a pick that
+    // landed on an empty parent) is reported with the path that was searched.
+    throw new Error(
+      `No Markdown files found in "${folderPath}". The folder was read but holds no .md file (directly or in a subfolder), or this app cannot list it.`,
+    );
+  }
   const errors = [];
   const createdFolderIds = new Set();
   let imported = 0;

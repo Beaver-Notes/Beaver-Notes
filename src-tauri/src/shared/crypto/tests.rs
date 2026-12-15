@@ -409,4 +409,203 @@ mod vault_join {
         };
         assert!(derive_items_key_from_params(&params, PW).is_err());
     }
+
+    /// IR-03: the manifest is the only copy of the salt, the wrapped items key
+    /// and the recovery wrap, so a write that cannot finish must leave the
+    /// previous file byte-identical instead of truncating it.
+    #[test]
+    fn manifest_write_keeps_the_previous_file_when_it_fails() {
+        use crate::shared::crypto::keys::{create_encryption_manifest, write_encryption_manifest};
+
+        let root = std::env::temp_dir().join(format!(
+            "beaver-notes-manifest-atomic-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        let path = root.join("manifest.v2.json");
+        let (manifest, _, _) =
+            create_encryption_manifest("app", "check", "passphrase").expect("manifest");
+        write_encryption_manifest(&path, &manifest).expect("first write");
+        let before = std::fs::read(&path).expect("read back");
+
+        // A directory where the temp file goes makes the write fail. The target
+        // is only replaced by the rename, so the previous bytes survive.
+        let staging = root.join(".manifest.v2.json.tmp");
+        std::fs::create_dir_all(&staging).expect("staging dir");
+        assert!(write_encryption_manifest(&path, &manifest).is_err());
+        assert_eq!(std::fs::read(&path).expect("read again"), before);
+
+        // And the successful path replaces it in one step.
+        std::fs::remove_dir_all(&staging).expect("clear staging");
+        write_encryption_manifest(&path, &manifest).expect("second write");
+        let parsed = crate::shared::crypto::keys::load_encryption_manifest(&path)
+            .expect("load")
+            .expect("present");
+        assert_eq!(parsed.current_key_id, manifest.current_key_id);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod recovery_ring {
+    use crate::shared::crypto::keys::{
+        archive_and_install_key, create_encryption_manifest, encrypt_bytes_with_key,
+        ensure_previous_keys_recoverable, generate_key_id, generate_recovery_code,
+        populate_key_ring, populate_key_ring_from_active, random_key, recover_key_from_code,
+        unlock_key_from_manifest, PreviousWrappedKey, APP_ENCRYPTION_SCOPE, APP_PASSWORD_CHECK,
+    };
+    use crate::shared::AppState;
+
+    const PW: &str = "correct horse battery staple";
+
+    fn new_state() -> AppState {
+        AppState::new(std::path::PathBuf::new(), std::path::PathBuf::new(), None)
+    }
+
+    fn rotate(
+        manifest: &mut crate::shared::crypto::keys::EncryptionManifest,
+        kek: &[u8; 32],
+        old_id: &str,
+        old_key: &[u8; 32],
+    ) -> ([u8; 32], String) {
+        let next_key = random_key();
+        let next_id = generate_key_id();
+        archive_and_install_key(manifest, kek, old_id, old_key, &next_id, &next_key).unwrap();
+        (next_key, next_id)
+    }
+
+    // C-04: a code minted before two rotations yields the oldest key. It must
+    // walk the successor links to the active key and still fill the ring with
+    // every retired key, and the new passphrase must open the rotated vault.
+    #[test]
+    fn a_code_minted_before_two_rotations_opens_the_active_key_and_the_whole_ring() {
+        let (mut manifest, k0, kek) =
+            create_encryption_manifest(APP_ENCRYPTION_SCOPE, APP_PASSWORD_CHECK, PW).unwrap();
+        let code = generate_recovery_code(&mut manifest, &k0).unwrap();
+        let id0 = manifest.current_key_id.clone();
+        let (k1, id1) = rotate(&mut manifest, &kek, &id0, &k0);
+        let (k2, id2) = rotate(&mut manifest, &kek, &id1, &k1);
+        assert_eq!(manifest.current_key_id, id2);
+
+        let (unlocked, _) =
+            unlock_key_from_manifest(&manifest, PW, APP_ENCRYPTION_SCOPE, APP_PASSWORD_CHECK)
+                .expect("the rotated vault opens with its passphrase");
+        assert_eq!(unlocked, k2);
+
+        let retired = recover_key_from_code(&manifest, &code).unwrap();
+        assert_eq!(retired, k0);
+
+        let state = new_state();
+        let active = populate_key_ring_from_active(&state, &manifest, &retired).unwrap();
+        assert_eq!(active, k2);
+        let s = state.crypto.session.read().unwrap();
+        assert_eq!(s.items_keys.get(&id0), Some(&k0));
+        assert_eq!(s.items_keys.get(&id1), Some(&k1));
+        assert_eq!(s.current_items_key_id, id2);
+    }
+
+    // C-04: a code minted between two rotations yields the middle key. It must
+    // still reach the newer active key and recover the older key as well.
+    #[test]
+    fn a_code_minted_between_rotations_reaches_the_active_key() {
+        let (mut manifest, k0, kek) =
+            create_encryption_manifest(APP_ENCRYPTION_SCOPE, APP_PASSWORD_CHECK, PW).unwrap();
+        let id0 = manifest.current_key_id.clone();
+        let (k1, id1) = rotate(&mut manifest, &kek, &id0, &k0);
+        let code = generate_recovery_code(&mut manifest, &k1).unwrap();
+        let (k2, id2) = rotate(&mut manifest, &kek, &id1, &k1);
+
+        let retired = recover_key_from_code(&manifest, &code).unwrap();
+        assert_eq!(retired, k1);
+
+        let state = new_state();
+        let active = populate_key_ring_from_active(&state, &manifest, &retired).unwrap();
+        assert_eq!(active, k2);
+        let s = state.crypto.session.read().unwrap();
+        assert_eq!(s.items_keys.get(&id0), Some(&k0));
+        assert_eq!(s.items_keys.get(&id1), Some(&k1));
+        assert_eq!(s.current_items_key_id, id2);
+    }
+
+    // C-04 companion repair: a manifest rotated before the links existed is
+    // refused (never mistaken for the active key), then repaired idempotently
+    // on the next passphrase unlock by adding only the missing wraps.
+    #[test]
+    fn a_legacy_rotated_manifest_is_refused_then_repaired_once() {
+        let (mut manifest, k0, kek) =
+            create_encryption_manifest(APP_ENCRYPTION_SCOPE, APP_PASSWORD_CHECK, PW).unwrap();
+        let _code = generate_recovery_code(&mut manifest, &k0).unwrap();
+        let id0 = manifest.current_key_id.clone();
+        let (k1, id1) = rotate(&mut manifest, &kek, &id0, &k0);
+        let (k2, id2) = rotate(&mut manifest, &kek, &id1, &k1);
+        for prev in &mut manifest.previous_keys {
+            prev.recovery_nonce = None;
+            prev.recovery_cipher = None;
+            prev.next_nonce = None;
+            prev.next_cipher = None;
+        }
+
+        let state = new_state();
+        let err = populate_key_ring_from_active(&state, &manifest, &k0).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("retired vault key"),
+            "an unlinked retired key must not be taken as active: {err:?}"
+        );
+
+        assert!(ensure_previous_keys_recoverable(&mut manifest, &k2, &kek).unwrap());
+        assert!(!ensure_previous_keys_recoverable(&mut manifest, &k2, &kek).unwrap());
+        for prev in &manifest.previous_keys {
+            assert!(prev.recovery_nonce.is_some() && prev.recovery_cipher.is_some());
+            assert!(prev.next_nonce.is_some() && prev.next_cipher.is_some());
+        }
+
+        let active = populate_key_ring_from_active(&state, &manifest, &k0).unwrap();
+        assert_eq!(active, k2);
+        let s = state.crypto.session.read().unwrap();
+        assert_eq!(s.items_keys.get(&id0), Some(&k0));
+        assert_eq!(s.items_keys.get(&id1), Some(&k1));
+        assert_eq!(s.current_items_key_id, id2);
+
+        // The passphrase unlock path still opens the repaired manifest.
+        let (unlocked, _) =
+            unlock_key_from_manifest(&manifest, PW, APP_ENCRYPTION_SCOPE, APP_PASSWORD_CHECK)
+                .expect("passphrase unlock after repair");
+        assert_eq!(unlocked, k2);
+    }
+
+    #[test]
+    fn repair_keeps_an_existing_recovery_wrap() {
+        let (mut manifest, k0, kek) =
+            create_encryption_manifest(APP_ENCRYPTION_SCOPE, APP_PASSWORD_CHECK, PW).unwrap();
+        let id0 = manifest.current_key_id.clone();
+        let (k1, _id1) = rotate(&mut manifest, &kek, &id0, &k0);
+        let before = manifest.previous_keys[0].recovery_cipher.clone();
+        manifest.previous_keys[0].next_nonce = None;
+        manifest.previous_keys[0].next_cipher = None;
+
+        assert!(ensure_previous_keys_recoverable(&mut manifest, &k1, &kek).unwrap());
+        assert_eq!(manifest.previous_keys[0].recovery_cipher, before);
+        assert!(manifest.previous_keys[0].next_nonce.is_some());
+    }
+
+    #[test]
+    fn a_short_wrapped_previous_key_is_an_error_not_a_panic() {
+        let (mut manifest, _data_key, kek) =
+            create_encryption_manifest(APP_ENCRYPTION_SCOPE, APP_PASSWORD_CHECK, PW).unwrap();
+        let short = encrypt_bytes_with_key(&kek, b"short").unwrap();
+        manifest.previous_keys.push(PreviousWrappedKey {
+            id: generate_key_id(),
+            nonce: short.nonce,
+            cipher: short.cipher,
+            recovery_nonce: None,
+            recovery_cipher: None,
+            next_nonce: None,
+            next_cipher: None,
+        });
+        let state = new_state();
+        assert!(populate_key_ring(&state, &manifest, &kek).is_err());
+        assert!(ensure_previous_keys_recoverable(&mut manifest, &random_key(), &kek).is_err());
+    }
 }

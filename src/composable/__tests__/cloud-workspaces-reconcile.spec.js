@@ -3,6 +3,8 @@ import { setActivePinia, createPinia } from 'pinia';
 
 const apiGetWorkspaces = vi.fn();
 const apiDeleteWorkspace = vi.fn();
+const apiGetWorkspacePublicKeys = vi.fn();
+const forgetCachedWorkspaceKey = vi.fn();
 const normalizeWorkspaceList = vi.fn((raw) => raw);
 
 vi.mock('@/lib/api/workspaces', () => ({
@@ -12,6 +14,14 @@ vi.mock('@/lib/api/workspaces', () => ({
   addMember: vi.fn(),
   removeMember: vi.fn(),
   joinWorkspace: vi.fn(),
+  // The fetch backfills the passphrase-recoverable key copy; these tests run
+  // with no cached key, so it never publishes here.
+  publishWorkspaceVaultKeys: vi.fn(async () => null),
+  getCachedWorkspaceKey: vi.fn(() => null),
+  // Reconciliation probes the workspace's key route to tell a list miss from a
+  // removal the server confirms.
+  getWorkspacePublicKeys: (...args) => apiGetWorkspacePublicKeys(...args),
+  forgetCachedWorkspaceKey: (...args) => forgetCachedWorkspaceKey(...args),
 }));
 
 vi.mock('@/lib/api/types', () => ({
@@ -35,6 +45,7 @@ const native = vi.hoisted(() => ({
   deleteLocalWorkspace: vi.fn(),
   registerLocalWorkspace: vi.fn(),
   detachLocalWorkspace: vi.fn(),
+  archiveLocalWorkspace: vi.fn(),
 }));
 
 vi.mock('@/lib/native/workspaces', () => native);
@@ -54,6 +65,48 @@ describe('register + reconcile cloud workspaces', () => {
     native.switchLocalWorkspace.mockResolvedValue({});
     native.deleteLocalWorkspace.mockResolvedValue({});
     native.detachLocalWorkspace.mockResolvedValue({});
+    native.archiveLocalWorkspace.mockResolvedValue({});
+    // A successful probe means the account is still a member.
+    apiGetWorkspacePublicKeys.mockResolvedValue([]);
+  });
+
+  it('forgets the key and retires the copy when the server confirms a removal', async () => {
+    // An admin removed this account from the workspace (or its organisation).
+    // The server already deleted the key envelopes; a client that kept its own
+    // cached key would leave those notes readable on a device that lost access.
+    apiGetWorkspacePublicKeys.mockRejectedValue(
+      Object.assign(new Error('Not a member of this workspace.'), { status: 403 }),
+    );
+    apiGetWorkspaces.mockResolvedValue([]);
+    native.listLocalWorkspaces.mockResolvedValue([
+      { id: 'default', workspaceType: 'personal', cloudSync: false },
+      { id: 'shared-1', workspaceType: 'shared', cloudSync: true },
+    ]);
+
+    const cloud = useCloudWorkspaces();
+    await cloud.fetchWorkspaces();
+    await vi.waitFor(() => expect(forgetCachedWorkspaceKey).toHaveBeenCalledWith('shared-1'));
+    await vi.waitFor(() =>
+      expect(native.archiveLocalWorkspace).toHaveBeenCalledWith('shared-1'),
+    );
+
+    expect(native.detachLocalWorkspace).toHaveBeenCalledWith('shared-1');
+  });
+
+  it('keeps the key when the probe cannot answer, so a blip is not a revocation', async () => {
+    apiGetWorkspacePublicKeys.mockRejectedValue(new Error('getaddrinfo ENOTFOUND'));
+    apiGetWorkspaces.mockResolvedValue([]);
+    native.listLocalWorkspaces.mockResolvedValue([
+      { id: 'default', workspaceType: 'personal', cloudSync: false },
+      { id: 'shared-1', workspaceType: 'shared', cloudSync: true },
+    ]);
+
+    const cloud = useCloudWorkspaces();
+    await cloud.fetchWorkspaces();
+    await vi.waitFor(() => expect(native.detachLocalWorkspace).toHaveBeenCalledWith('shared-1'));
+
+    expect(forgetCachedWorkspaceKey).not.toHaveBeenCalled();
+    expect(native.archiveLocalWorkspace).not.toHaveBeenCalled();
   });
 
   

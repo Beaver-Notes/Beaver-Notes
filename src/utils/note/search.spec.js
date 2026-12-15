@@ -1,93 +1,74 @@
-import { beforeEach, describe, expect, it } from 'vitest';
-import {
-  buildSearchIndex,
-  clearSearchIndex,
-  getSearchIndexJSON,
-  loadSearchIndex,
-  removeSearchEntry,
-  searchNotesIndex,
-  upsertSearchEntry,
-} from '@/utils/note/search.js';
+import { describe, expect, it } from 'vitest';
+import { noteToSearchDoc } from '@/utils/note/search.js';
 
-describe('useSearch', () => {
-  beforeEach(() => {
-    clearSearchIndex();
-  });
-
-  it('finds notes by title, body, and labels', () => {
-    buildSearchIndex({
-      a: {
-        id: 'a',
-        title: 'Apple Pie',
-        searchText: 'classic dessert recipe',
-        labels: ['Food'],
-      },
-      b: {
-        id: 'b',
-        title: 'Garden Journal',
-        searchText: 'tomatoes and basil',
-        labels: ['Home', 'Plants'],
-      },
-      c: {
-        id: 'c',
-        title: 'Vue Notes',
-        searchText: 'search index integration',
-        labels: ['Coding', 'Recipe'],
-      },
+describe('noteToSearchDoc (v2 snapshot serialization)', () => {
+  it('serializes a note to the SearchDoc shape field-for-field', () => {
+    const doc = noteToSearchDoc({
+      id: 'n1',
+      title: 'Title',
+      searchText: 'body text',
+      labels: ['a', 'b'],
+      folderId: 'f1',
+      updatedAt: 1234,
+      isLocked: false,
+      content: { type: 'doc', content: [] },
     });
-
-    expect(searchNotesIndex('apple')).toEqual(['a']);
-    expect(searchNotesIndex('basil')).toEqual(['b']);
-    expect(searchNotesIndex('recipe')).toEqual(expect.arrayContaining(['a', 'c']));
+    expect(doc).toEqual({
+      id: 'n1',
+      title: 'Title',
+      body: 'body text',
+      labels: ['a', 'b'],
+      folderId: 'f1',
+      updatedAt: 1234,
+      locked: false,
+    });
+    expect(Object.keys(doc).sort()).toEqual([
+      'body',
+      'folderId',
+      'id',
+      'labels',
+      'locked',
+      'title',
+      'updatedAt',
+    ]);
   });
 
-  it('updates and removes entries in place', () => {
-    upsertSearchEntry({
-      id: 'a',
-      title: 'First Draft',
-      searchText: 'old content',
+  it('marks locked notes as locked so Rust excludes them', () => {
+    const locked = noteToSearchDoc({
+      id: 'n2',
+      title: 'Locked',
+      searchText: 'secret',
       labels: [],
+      folderId: null,
+      updatedAt: 1,
+      isLocked: true,
+      content: 'plaintext',
     });
+    expect(locked.locked).toBe(true);
 
-    expect(searchNotesIndex('first')).toEqual(['a']);
-
-    upsertSearchEntry({
-      id: 'a',
-      title: 'Second Draft',
-      searchText: 'new content',
-      labels: ['Updated'],
+    const encrypted = noteToSearchDoc({
+      id: 'n3',
+      title: 'Encrypted',
+      searchText: 'secret',
+      labels: [],
+      folderId: null,
+      updatedAt: 1,
+      isLocked: false,
+      content: { ae: 6 },
     });
-
-    expect(searchNotesIndex('first')).toEqual([]);
-    expect(searchNotesIndex('second')).toEqual(['a']);
-    expect(searchNotesIndex('updated')).toEqual(['a']);
-
-    removeSearchEntry('a');
-    expect(searchNotesIndex('second')).toEqual([]);
+    expect(encrypted.locked).toBe(true);
   });
 
-  it('round-trips the index through the persisted JSON format', () => {
-    buildSearchIndex({
-      a: {
-        id: 'a',
-        title: 'Apple Pie',
-        searchText: 'classic dessert recipe',
-        labels: ['Food'],
-      },
-      b: {
-        id: 'b',
-        title: 'Garden Journal',
-        searchText: 'tomatoes and basil',
-        labels: ['Home'],
-      },
+  it('defaults missing fields to safe empty values', () => {
+    const doc = noteToSearchDoc({ id: 'n4' });
+    expect(doc).toEqual({
+      id: 'n4',
+      title: '',
+      body: '',
+      labels: [],
+      folderId: null,
+      updatedAt: 0,
+      locked: false,
     });
-
-    const json = getSearchIndexJSON();
-    clearSearchIndex();
-    expect(searchNotesIndex('dessert')).toEqual([]);
-
-    loadSearchIndex(json);
-    expect(searchNotesIndex('dessert')).toEqual(['a']);
-    expect(searchNotesIndex('garden')).toEqual(['b']);
   });
 });

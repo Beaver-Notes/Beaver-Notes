@@ -50,7 +50,10 @@ pub fn init(app: &AppHandle) {
     let (dir, path): (PathBuf, PathBuf) = match std::env::var("BEAVER_LOG_FILE") {
         Ok(p) if !p.trim().is_empty() => {
             let path = PathBuf::from(p);
-            let dir = path.parent().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+            let dir = path
+                .parent()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
             (dir, path)
         }
         _ => match app.path().app_log_dir() {

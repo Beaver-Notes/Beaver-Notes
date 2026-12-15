@@ -1,16 +1,21 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as Y from 'yjs';
 
-const { folderStoreMock, labelStoreMock, noteStoreMock, docHolder } = vi.hoisted(() => {
-  const folderStoreMock = { data: {}, deletedIds: {}, _rebuildIndex: vi.fn() };
-  const labelStoreMock = { data: [], colors: {} };
-  const noteStoreMock = { data: {}, deletedIds: {}, rebuildFolderCounts: vi.fn() };
-  const docHolder = { doc: null };
-  return { folderStoreMock, labelStoreMock, noteStoreMock, docHolder };
-});
+const { folderStoreMock, labelStoreMock, noteStoreMock, docHolder, nativeCtl, searchCtl } =
+  vi.hoisted(() => {
+    const folderStoreMock = { data: {}, deletedIds: {}, _rebuildIndex: vi.fn() };
+    const labelStoreMock = { data: [], colors: {} };
+    const noteStoreMock = { data: {}, deletedIds: {}, rebuildFolderCounts: vi.fn() };
+    const docHolder = { doc: null };
+    const nativeCtl = { getSnapshots: vi.fn() };
+    const searchCtl = { sync: vi.fn() };
+    return { folderStoreMock, labelStoreMock, noteStoreMock, docHolder, nativeCtl, searchCtl };
+  });
 
 vi.mock('@/lib/native/yjs.js', () => ({
-  getSnapshots: vi.fn().mockResolvedValue({}),
+  getSnapshots: (...a) => nativeCtl.getSnapshots(...a),
+  appendBatch: vi.fn(),
+  undecodableSnapshotIds: vi.fn(() => new Set()),
 }));
 vi.mock('@/store/folder', () => ({ useFolderStore: () => folderStoreMock }));
 vi.mock('@/store/label', () => ({ useLabelStore: () => labelStoreMock }));
@@ -18,10 +23,14 @@ vi.mock('@/store/note', () => ({ useNoteStore: () => noteStoreMock }));
 vi.mock('@/store/workspace.ts', () => ({ useWorkspaceStore: () => ({ activeId: null }) }));
 vi.mock('@/store/note/index', () => ({
   saveNote: vi.fn(),
-  syncSearchIndex: vi.fn(),
+  syncSearchIndex: (...a) => searchCtl.sync(...a),
   isSearchIndexCurrent: vi.fn(() => false),
 }));
 vi.mock('@/lib/yjs/meta-doc.js', () => ({ getWorkspaceDoc: () => docHolder.doc }));
+// The preview loader writes the built preview back through this module; the
+// real one pulls the whole workspace doc graph, which the projection suite does
+// not exercise.
+vi.mock('@/lib/yjs/workspace-doc.js', () => ({ syncNoteMeta: vi.fn() }));
 
 import { writeStoresFromWorkspace } from '@/lib/yjs/meta-store.js';
 
@@ -54,6 +63,9 @@ function seedNoteStore(id) {
 }
 
 beforeEach(() => {
+  nativeCtl.getSnapshots.mockReset();
+  nativeCtl.getSnapshots.mockResolvedValue({});
+  searchCtl.sync.mockReset();
   folderStoreMock.data = {};
   folderStoreMock.deletedIds = {};
   folderStoreMock._rebuildIndex.mockClear();
@@ -75,6 +87,37 @@ describe('writeStoresFromWorkspace incremental folder/label rebuilds', () => {
     expect(labelStoreMock.data).toEqual(['alpha', 'beta']);
     expect(labelStoreMock.colors).toEqual({ alpha: '#112233' });
     expect(noteStoreMock.data['note-1']).toBeDefined();
+  });
+
+  it('re-indexes a note whose preview is rebuilt from its snapshot (S-4)', async () => {
+    seedDoc();
+
+    // No store entry and no persisted preview: the projection has to load the
+    // note's snapshot to build one.
+    const contentDoc = new Y.Doc();
+    const fragment = contentDoc.getXmlFragment('content');
+    const paragraph = new Y.XmlElement('paragraph');
+    const text = new Y.XmlText();
+    text.insert(0, 'Fresh body text');
+    paragraph.insert(0, [text]);
+    fragment.insert(0, [paragraph]);
+
+    const note = new Y.Map();
+    note.set('id', 'note-2');
+    note.set('title', 'Edited note');
+    note.set('updatedAt', 2000);
+    docHolder.doc.getMap('notes').set('note-2', note);
+    nativeCtl.getSnapshots.mockResolvedValue({
+      'note-2': Y.encodeStateAsUpdate(contentDoc),
+    });
+
+    await writeStoresFromWorkspace(new Set(['note-2']));
+
+    expect(noteStoreMock.data['note-2'].searchText).toContain('Fresh body text');
+    expect(searchCtl.sync).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'note-2' }),
+    );
+    contentDoc.destroy();
   });
 
   it('a note-only change does not touch folders or labels', async () => {

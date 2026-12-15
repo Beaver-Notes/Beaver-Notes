@@ -3,33 +3,59 @@ use serde::{Deserialize, Serialize};
 
 pub const APP_GROUP: &str = "group.com.beavernotes.beaver-notes";
 
-fn default_content_mode() -> String { "full".into() }
+fn default_content_mode() -> String {
+    "full".into()
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct PendingShare {
     pub id: String,
-    #[serde(default)] pub url: String,
-    #[serde(default)] pub title: String,
-    #[serde(default)] pub text: String,
-    #[serde(default)] pub kind: String,
-    #[serde(default)] pub mime_type: Option<String>,
-    #[serde(default)] pub file_paths: Vec<String>,
-    #[serde(default)] pub folder_id: Option<String>,
-    #[serde(default)] pub workspace_id: Option<String>,
-    #[serde(default)] pub target_note_id: Option<String>,
-    #[serde(default = "default_content_mode")] pub content_mode: String,
-    #[serde(default)] pub confirmed: bool,
-    #[serde(default)] pub added_at: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub file_paths: Vec<String>,
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub target_note_id: Option<String>,
+    #[serde(default = "default_content_mode")]
+    pub content_mode: String,
+    #[serde(default)]
+    pub confirmed: bool,
+    #[serde(default)]
+    pub added_at: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
-pub struct ShareFolderRef { pub id: String, pub name: String, pub icon: String }
+pub struct ShareFolderRef {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+}
 
 #[derive(Serialize, Deserialize, Clone)]
-pub struct ShareWorkspaceRef { pub id: String, pub name: String }
+pub struct ShareWorkspaceRef {
+    pub id: String,
+    pub name: String,
+}
 
 #[derive(Serialize, Deserialize, Clone)]
-pub struct ShareNoteRef { pub id: String, pub title: String, #[serde(default)] pub updated_at: i64 }
+pub struct ShareNoteRef {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub updated_at: i64,
+}
 
 const CHROME_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
@@ -183,8 +209,7 @@ mod platform {
         let d = defaults()?;
         unsafe {
             let k = NSString::from_str(key);
-            let s: Option<objc2::rc::Retained<NSString>> =
-                msg_send![&d, stringForKey: &*k];
+            let s: Option<objc2::rc::Retained<NSString>> = msg_send![&d, stringForKey: &*k];
             Ok(s.map(|v| v.to_string()))
         }
     }
@@ -214,13 +239,21 @@ mod platform {
     pub fn clear_via(app: &tauri::AppHandle) -> Result<(), String> {
         app.sharesheet().clear_pending().map_err(|e| e.to_string())
     }
-    pub fn write_app_group_key<T>(_key: &str, _value: &T) -> Result<(), String> { Ok(()) }
+    pub fn write_app_group_key<T>(_key: &str, _value: &T) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod platform {
     use super::*;
-    pub fn read_pending(_app: &tauri::AppHandle) -> Result<Vec<PendingShare>, String> { Ok(vec![]) }
-    pub fn clear_via(_app: &tauri::AppHandle) -> Result<(), String> { Ok(()) }
-    pub fn write_app_group_key<T>(_key: &str, _value: &T) -> Result<(), String> { Ok(()) }
+    pub fn read_pending(_app: &tauri::AppHandle) -> Result<Vec<PendingShare>, String> {
+        Ok(vec![])
+    }
+    pub fn clear_via(_app: &tauri::AppHandle) -> Result<(), String> {
+        Ok(())
+    }
+    pub fn write_app_group_key<T>(_key: &str, _value: &T) -> Result<(), String> {
+        Ok(())
+    }
 }

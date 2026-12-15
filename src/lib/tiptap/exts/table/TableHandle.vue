@@ -1,7 +1,7 @@
 <template>
   <div
     v-if="state?.show"
-    class="fixed inset-0 z-10 pointer-events-none"
+    class="fixed inset-0 z-20 pointer-events-none"
   >
     <div
       v-if="showRowHandle"
@@ -295,18 +295,27 @@ export default {
 .table-handle-floating .ui-popover,
 .table-handle-floating .ui-popover__trigger { pointer-events: auto; }
 .thandle {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
   cursor: pointer;
   pointer-events: auto;
   border: 1px solid theme('colors.neutral.300');
   background: theme('colors.white');
   color: theme('colors.neutral.500');
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+/* A forgiving hit area: the visible box stays compact, but a near miss on the
+   handle (it sits right next to the table edge) still grabs it. */
+.thandle::before {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  border-radius: inherit;
 }
 :root.dark .thandle {
   border-color: theme('colors.neutral.600');
@@ -337,7 +346,7 @@ export default {
   transform: scale(0.92);
 }
 .thandle-icon {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
 }
 </style>

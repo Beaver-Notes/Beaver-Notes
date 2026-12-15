@@ -30,13 +30,14 @@ export const useI18nStore = defineStore('i18n', () => {
     return _cachedMessages;
   });
 
-  async function setLanguage(newLang: string) {
+  // Apply a language to the DOM, dayjs and the native menu. It never persists:
+  // this store is created before the settings namespace resolves, so `lang` was
+  // initialized from the mirror's default, and persisting that read here reset
+  // the user's language on every launch (C-62, the shape of C-60/C-61).
+  async function applyLanguage(newLang: string) {
     lang.value = newLang;
-    await setSetting('selectedLanguage', newLang);
     document.documentElement.setAttribute('lang', newLang);
-    const dir = getLanguageDirection(newLang);
-    await setSetting('directionPreference', dir);
-    document.documentElement.setAttribute('dir', dir);
+    document.documentElement.setAttribute('dir', getLanguageDirection(newLang));
     if (newLang !== 'en') {
       try {
         await dayjsLocales[`../../node_modules/dayjs/locale/${newLang}.js`]?.();
@@ -55,9 +56,16 @@ export const useI18nStore = defineStore('i18n', () => {
     }
   }
 
-  setLanguage(lang.value).catch((error) => {
+  // A user choice: apply it and remember it.
+  async function setLanguage(newLang: string) {
+    await applyLanguage(newLang);
+    await setSetting('selectedLanguage', newLang);
+    await setSetting('directionPreference', getLanguageDirection(newLang));
+  }
+
+  applyLanguage(lang.value).catch((error) => {
     console.error('[i18n] failed to initialize language:', error);
   });
 
-  return { lang, messages, setLanguage };
+  return { lang, messages, setLanguage, applyLanguage };
 });

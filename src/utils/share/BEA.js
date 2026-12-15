@@ -4,6 +4,7 @@ import { useI18nStore } from '@/store/i18n';
 import { readNoteContents } from '@/lib/yjs/meta-store.js';
 import { path } from '@/lib/tauri-bridge';
 import { getAppDirectory } from '@/lib/native/app';
+import { readDir } from '@/lib/native/fs';
 import {
   chooseExportDirectory,
   readExportData,
@@ -196,7 +197,7 @@ async function processImportedNote(noteData, router, folderId = null) {
     const isLocked =
       typeof noteData.isLocked === 'boolean'
         ? noteData.isLocked
-        : !!(noteData.lockedNotes && noteData.lockedNotes[claimedId]);
+        : !!(noteData.lockedNotes && noteData.lockedNotes[noteId]);
     const content = sanitizeNoteContent(noteData.content);
     const notePayload = {
       id: noteId,

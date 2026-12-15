@@ -45,6 +45,7 @@ vi.mock('@/lib/sync/ws-sync.js', () => ({
 vi.mock('@/lib/yjs/shared.js', () => ({
   registerActiveDoc: vi.fn(),
   unregisterActiveDoc: vi.fn(),
+  onRemoteApplied: vi.fn(() => () => {}),
 }));
 
 import { useNoteYjs } from '@/composable/useNoteYjs.js';

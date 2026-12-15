@@ -88,6 +88,20 @@ vi.mock('@/utils/sync/rust-shim.js', () => ({
   kickRustSync: vi.fn(),
   kickRustDirty: vi.fn(),
 }));
+// A tier change re-fetches the workspace list. Left real, that call goes
+// through the API client, which answers 401 for the fixture session (and then
+// signs the account out, wiping the very plan limits this file asserts):
+// a unit test must not depend on whether a local backend happens to run.
+vi.mock('@/composable/useCloudWorkspaces', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    useCloudWorkspaces: () => ({
+      ...actual.useCloudWorkspaces(),
+      fetchWorkspaces: vi.fn(async () => {}),
+    }),
+  };
+});
 vi.mock('@/utils/ui/menuContext', () => ({
   buildMenuContext: vi.fn(),
   pushMenuContext: vi.fn(),

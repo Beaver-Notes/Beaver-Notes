@@ -238,12 +238,126 @@ export function useSettingsAccount({ dialog, translations }) {
             });
           },
         });
+      } else {
+        // A brand-new account has no vault in its sync source: create this
+        // device's vault key now, with the onboarding's steps, or the account
+        // can never change one and its next device has nothing to join (C-44).
+        await promptCreateVaultKey();
       }
     } catch (e) {
       logger.warn('[auth] vault detection failed:', e);
       return false;
     }
     return true;
+  }
+
+  /**
+   * Create the first vault key on a freshly signed-in account. The account has
+   * no vault in its sync source, so the onboarding's steps run here: at least
+   * eight characters, confirmed, then the account-scope copy is published so
+   * this account's next device can join (C-44). Without this, "Change vault
+   * key" has nothing to change and no account-scope row to rewrap.
+   */
+  async function promptCreateVaultKey() {
+    const { isKeyLoaded, setupEncryption } = await import(
+      '@/utils/crypto/encryption.js'
+    );
+    const { publishCloudKeyParams } = await import(
+      '@/utils/sync/vault-key-params.js'
+    );
+    if (isKeyLoaded()) {
+      // The device already holds this vault's key (its local notes are
+      // encrypted with it): the account only lacks its own account-scope copy,
+      // so publish that instead of asking for a key that already exists. This
+      // is the row "Change vault key" later rewraps; without it the account
+      // has nothing to change (C-44).
+      const published = await publishCloudKeyParams({ force: true }).catch(
+        () => false,
+      );
+      if (!published) {
+        logger.warn(
+          '[settings] account key params not published for a device that already holds the key',
+        );
+      }
+      return;
+    }
+
+    const t = translations.value;
+    const baseBody =
+      t.account?.createVaultKeyBody ||
+      'Choose a vault key for this account. It encrypts your notes and lets your other devices join.';
+    const promptKey = (errorText = '') =>
+      dialog.prompt({
+        title: t.settings?.setPassphrase || 'Set a vault key',
+        body: errorText ? `${baseBody}\n\n${errorText}` : baseBody,
+        icon: 'riLockLine',
+        okText: t.settings?.next || 'Next',
+        cancelText: t.dialog?.cancel || 'Cancel',
+        placeholder: t.settings?.vaultKeyPlaceholder || 'Vault key',
+        password: true,
+        onConfirm: async (vaultKey) => {
+          if (!vaultKey) {
+            promptKey(t.settings?.vaultKeyPlaceholder || 'Enter a vault key.');
+            return;
+          }
+          if (vaultKey.length < 8) {
+            promptKey(
+              t.settings?.passwordTooShort ||
+                'Vault key must be at least 8 characters.',
+            );
+            return;
+          }
+          dialog.prompt({
+            title: t.settings?.confirmPassphrase || 'Confirm vault key',
+            body:
+              t.settings?.confirmPassphraseDesc || 'Enter the vault key again.',
+            icon: 'riLockLine',
+            okText: t.settings?.setPassword || 'Set vault key',
+            cancelText: t.dialog?.cancel || 'Cancel',
+            placeholder:
+              t.settings?.confirmPassphrasePlaceholder || 'Confirm vault key',
+            password: true,
+            onConfirm: async (confirmKey) => {
+              if (vaultKey !== confirmKey) {
+                promptKey('Vault keys do not match.');
+                return;
+              }
+              try {
+                const result = await setupEncryption(vaultKey);
+                if (!result.ok) {
+                  dialog.alert({
+                    title: t.settings?.alertTitle || 'Alert',
+                    body: result.error || 'Failed to set up the vault key.',
+                    okText: t.dialog?.close || 'Close',
+                  });
+                  return;
+                }
+              } catch (e) {
+                dialog.alert({
+                  title: t.settings?.alertTitle || 'Alert',
+                  body: e?.message || 'Failed to set up the vault key.',
+                  okText: t.dialog?.close || 'Close',
+                });
+                return;
+              }
+              const published = await publishCloudKeyParams({
+                force: true,
+              }).catch(() => false);
+              dialog.alert({
+                title: t.account?.vaultKeyCreated || 'Vault key set',
+                body: published
+                  ? t.account?.vaultKeyCreatedBody ||
+                    'This account now has a vault key. Sync will use it from now on.'
+                  : t.account?.vaultKeyCreatedLocalBody ||
+                    'The vault key is set on this device but not in your account. Check that you are signed in and online.',
+                okText: t.dialog?.close || 'Close',
+              });
+            },
+          });
+        },
+      });
+
+    promptKey();
   }
 
   async function handleSignOut() {
@@ -262,11 +376,19 @@ export function useSettingsAccount({ dialog, translations }) {
       return;
     }
 
+    // Signing out deletes nothing: `teardownLocalAccountState` clears only
+    // memory and `clearAllAccountStorage` only the credentials, while every
+    // workspace stays in `workspaces/<id>` and is read again on the next start.
+    // The old copy said the device's local copy would be cleared, which is
+    // false and made signing out look like a data loss (C-72).
     const localNotes = localNoteCount();
     const body =
       localNotes > 0
-        ? translations.value.account?.signOutClearBody ||
-          `Signing out clears this device's local copy of ${localNotes} note(s) from this account. Sign back in to sync them again.`
+        ? tpl(
+            translations.value.account?.signOutKeepBody ||
+              'Signing out stops syncing. The {count} note(s) on this device stay here, and changes sync again when you sign back in.',
+            { count: localNotes },
+          )
         : translations.value.account?.signOutBody ||
           'You can sign back in at any time. Local notes stay on this device.';
 

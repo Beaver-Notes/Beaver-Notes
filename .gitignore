@@ -55,4 +55,8 @@ src-tauri/.duo/
 # Local-only agent docs — never commit
 /AGENTS.md
 /CLOUD_REVIEW_GUIDE.md
+/HANDOVER.md
+/RELEASE_BACKLOG.md
+# Audit notes (readiness tracker/changelog/test matrix) — never commit
+audit/
 .stryker-tmp/

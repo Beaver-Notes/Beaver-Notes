@@ -66,6 +66,47 @@ describe('history API', () => {
     expect(opts.headers['X-Note-Id']).toBe('note-abc');
   });
 
+  it('binds a workspace note commit with the X-Workspace-Id header', async () => {
+    const { useNoteStore } = await import('@/store/note');
+    useNoteStore().data = { 'note-abc': { id: 'note-abc', workspaceId: 'ws-1' } };
+
+    const mockPost = vi.fn().mockResolvedValue({ commitId: '123' });
+    getApiClient.mockReturnValue({ get: vi.fn(), post: mockPost });
+
+    await createCommit('note-abc', { content: '<p>Hello</p>', title: 'My Note' });
+
+    const [, , opts] = mockPost.mock.calls[0];
+    expect(opts.headers['X-Workspace-Id']).toBe('ws-1');
+  });
+
+  it('falls back to the active cloud workspace when the note carries no workspace id', async () => {
+    const { useNoteStore } = await import('@/store/note');
+    const { useWorkspaceStore } = await import('@/store/workspace');
+    useNoteStore().data = { 'note-abc': { id: 'note-abc' } };
+    useWorkspaceStore().activeId = 'ws-active';
+
+    const mockPost = vi.fn().mockResolvedValue({ commitId: '123' });
+    getApiClient.mockReturnValue({ get: vi.fn(), post: mockPost });
+
+    await createCommit('note-abc', { content: '<p>Hello</p>', title: 'My Note' });
+
+    const [, , opts] = mockPost.mock.calls[0];
+    expect(opts.headers['X-Workspace-Id']).toBe('ws-active');
+  });
+
+  it('leaves a local note commit account-scoped', async () => {
+    const { useNoteStore } = await import('@/store/note');
+    useNoteStore().data = { 'note-abc': { id: 'note-abc' } };
+
+    const mockPost = vi.fn().mockResolvedValue({ commitId: '123' });
+    getApiClient.mockReturnValue({ get: vi.fn(), post: mockPost });
+
+    await createCommit('note-abc', { content: '<p>Hello</p>', title: 'My Note' });
+
+    const [, , opts] = mockPost.mock.calls[0];
+    expect(opts.headers['X-Workspace-Id']).toBeUndefined();
+  });
+
   it('getCommitSnapshot decrypts the server response and binds noteId as AAD', async () => {
     const { decryptJSON } = await import('@/utils/sync/crypto');
 

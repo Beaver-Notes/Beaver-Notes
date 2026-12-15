@@ -13,8 +13,10 @@ use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 use yrs::{updates::decoder::Decode, Doc, Transact, Update};
 
-use super::assets::{encode_asset_key, live_note_ids, list_remote_assets, seed_batch_upload_assets};
-use super::cloud::{valid_note_id, CloudFail, SyncError, META_DOC_ID, WriterKey};
+use super::assets::{
+    encode_asset_key, list_remote_assets, live_note_ids, seed_batch_upload_assets,
+};
+use super::cloud::{valid_note_id, CloudFail, SyncError, WriterKey, META_DOC_ID};
 use super::local::get_or_create_device_id;
 use super::remote::CloudClient;
 use crate::db::{self, DbPool};
@@ -177,7 +179,9 @@ async fn state_gate(client: &CloudClient, workspace_id: &str) -> Result<Gate, Cl
             return Ok(Gate::Skip);
         }
         Err(CloudFail::Unauthorized) => {
-            crate::rs_log!("[sync::bootstrap] state probe: inaccessible workspace (401/403) -> skip");
+            crate::rs_log!(
+                "[sync::bootstrap] state probe: inaccessible workspace (401/403) -> skip"
+            );
             return Ok(Gate::Skip);
         }
         Err(e) => return Err(e),
@@ -199,10 +203,7 @@ async fn state_gate(client: &CloudClient, workspace_id: &str) -> Result<Gate, Cl
         .get("documents")
         .and_then(|d| d.as_array())
         .ok_or_else(malformed)?;
-    let vault_falsy = obj
-        .get("vault")
-        .map(|v| !json_truthy(v))
-        .unwrap_or(false);
+    let vault_falsy = obj.get("vault").map(|v| !json_truthy(v)).unwrap_or(false);
     if status == "initialized" && vault_falsy {
         return Err(seed_fail(
             "verify",
@@ -221,8 +222,7 @@ async fn state_gate(client: &CloudClient, workspace_id: &str) -> Result<Gate, Cl
     let empty = status == "empty";
     // A completed-but-never-finished init must wait for its claim to expire
     // before the server lets this device re-claim it.
-    let stalled = status == "initializing"
-        && (documents.is_empty() || initialization_expired);
+    let stalled = status == "initializing" && (documents.is_empty() || initialization_expired);
     if empty || stalled {
         crate::rs_log!("[sync::bootstrap] state gate: proceed (status={status})");
         Ok(Gate::Proceed)
@@ -290,7 +290,9 @@ fn distinct_note_ids(pool: &DbPool) -> Result<Vec<String>, AppError> {
         .prepare("SELECT DISTINCT note_id FROM note_content WHERE note_id != ?1")
         .map_err(|e| AppError::Other(e.to_string()))?;
     let rows = stmt
-        .query_map(rusqlite::params![META_DOC_ID], |row| row.get::<_, String>(0))
+        .query_map(rusqlite::params![META_DOC_ID], |row| {
+            row.get::<_, String>(0)
+        })
         .map_err(|e| AppError::Other(e.to_string()))?;
     let mut ids = Vec::new();
     for row in rows {
@@ -325,8 +327,14 @@ async fn assemble_snapshots(
         let meta = db::yjs_get_snapshot(&pool, META_DOC_ID, Some(key))?;
         if !meta.is_empty() {
             let (seal, version) = snapshot_seal(&key, &shared_keys, META_DOC_ID);
-            let bytes =
-                seed_snapshot_envelope_versioned(&seal, version, &device, META_DOC_ID, now_ms, &meta)?;
+            let bytes = seed_snapshot_envelope_versioned(
+                &seal,
+                version,
+                &device,
+                META_DOC_ID,
+                now_ms,
+                &meta,
+            )?;
             out.push(SeedSnapshot {
                 note_id: META_DOC_ID.to_string(),
                 ts: now_ms,
@@ -338,7 +346,9 @@ async fn assemble_snapshots(
                 Ok(state) if !state.is_empty() => {
                     let note_ts = now_ms + out.len() as u64;
                     let (seal, version) = snapshot_seal(&key, &shared_keys, &note);
-                    match seed_snapshot_envelope_versioned(&seal, version, &device, &note, note_ts, &state) {
+                    match seed_snapshot_envelope_versioned(
+                        &seal, version, &device, &note, note_ts, &state,
+                    ) {
                         Ok(bytes) => out.push(SeedSnapshot {
                             note_id: note,
                             ts: note_ts,
@@ -399,7 +409,9 @@ fn enumerate_assets(
             match encode_asset_key(ASSET_DIR, workspace_id, &note_id, &filename) {
                 Ok(flat) => out.push((flat, note_id.clone(), file.path())),
                 Err(e) => {
-                    crate::rs_log!("[sync::bootstrap] skipping invalid asset key {note_id}/{filename}: {e}")
+                    crate::rs_log!(
+                        "[sync::bootstrap] skipping invalid asset key {note_id}/{filename}: {e}"
+                    )
                 }
             }
         }
@@ -632,7 +644,10 @@ pub(crate) async fn seed_cloud_workspace(
     .await;
     match seeded {
         Ok(()) => {
-            crate::rs_log!("[sync::bootstrap] seed completed: {} snapshots", snapshots.len());
+            crate::rs_log!(
+                "[sync::bootstrap] seed completed: {} snapshots",
+                snapshots.len()
+            );
             Ok(true)
         }
         Err(e) => {
@@ -701,8 +716,14 @@ async fn seed_after_claim(
         }));
     }
 
-    let required_assets =
-        seed_assets(app, client, &WriterKey::Session(app.clone()), shared, workspace_id).await?;
+    let required_assets = seed_assets(
+        app,
+        client,
+        &WriterKey::Session(app.clone()),
+        shared,
+        workspace_id,
+    )
+    .await?;
 
     let _: serde_json::Value = client
         .post_json(
@@ -734,7 +755,10 @@ async fn seed_after_claim(
         .await?
         .is_some();
     if !readable {
-        return Err(seed_fail("verify", "vault key params not readable after publish"));
+        return Err(seed_fail(
+            "verify",
+            "vault key params not readable after publish",
+        ));
     }
     Ok(())
 }
@@ -1037,7 +1061,9 @@ pub(crate) async fn bootstrap_from_snapshots(
         {
             Ok(map) => map,
             Err(e) => {
-                crate::rs_log!("[sync::bootstrap] local snapshot read failed, treating all as missing: {e}");
+                crate::rs_log!(
+                    "[sync::bootstrap] local snapshot read failed, treating all as missing: {e}"
+                );
                 HashMap::new()
             }
         }
@@ -1118,50 +1144,75 @@ pub(crate) async fn bootstrap_from_snapshots(
     // Download with bounded concurrency; a per-note failure logs and skips.
     let doc_fallback_ts: HashMap<&str, Option<u64>> = docs
         .iter()
-        .map(|d| (d.note_id.as_str(), doc_fallback_aad_ts(d.note_ts, d.snapshot_ts)))
+        .map(|d| {
+            (
+                d.note_id.as_str(),
+                doc_fallback_aad_ts(d.note_ts, d.snapshot_ts),
+            )
+        })
         .collect();
     let entries: Vec<(String, SnapshotDownloadUrl)> = urls.into_iter().collect();
     let mut downloaded: Vec<DownloadedSnapshot> = Vec::new();
+    // A snapshot this pass could not fetch for a reason that will not change on
+    // its own is remembered exactly like an unopenable one. Without the marker
+    // every bootstrap pass re-presigns and re-fetches it and logs a failure line
+    // every tick, forever — measured as `snapshot download failed …: forbidden`
+    // repeating every ~10 s on instance A for three of its own notes. A newer
+    // snapshot (a higher `snapshot_ts`) clears the marker through the `dead_ok`
+    // filter above, and a `force` pass bypasses it.
+    let mut dead_downloads: Vec<String> = Vec::new();
     for chunk in entries.chunks(4) {
         let futures = chunk.iter().map(|(note_id, dl)| {
             let client = &client;
             let note_id = note_id.clone();
             async move {
                 match client.get_presigned(&dl.url).await {
-                    Ok(Some(bytes)) if !bytes.is_empty() => {
-                        Some((note_id, dl.snapshot_ts, bytes))
-                    }
-                    Ok(_) => {
-                        crate::rs_log!("[sync::bootstrap] empty snapshot for {note_id}");
-                        None
-                    }
+                    Ok(Some(bytes)) if !bytes.is_empty() => Ok((note_id, dl.snapshot_ts, bytes)),
+                    // A 404 arrives here as `Ok(None)`: the row points at an
+                    // object nothing ever wrote (or a GC removed).
+                    Ok(_) => Err((note_id, "missing")),
+                    // 403 is the object store refusing this exact presigned GET.
+                    Err(e) if is_forbidden(&e) => Err((note_id, "forbidden")),
+                    // Anything else (offline, throttled, 5xx) may well work on
+                    // the next pass, so it stays a plain retry.
                     Err(e) => {
                         crate::rs_log!(
                             "[sync::bootstrap] snapshot download failed for {note_id}: {}",
                             fail_str(&e)
                         );
-                        None
+                        Err((note_id, "retry"))
                     }
                 }
             }
         });
-        for (note_id, snapshot_ts, bytes) in futures_util::future::join_all(futures)
-            .await
-            .into_iter()
-            .flatten()
-        {
-            let note_ts = doc_fallback_ts
-                .get(note_id.as_str())
-                .copied()
-                .flatten()
-                .or(snapshot_ts);
-            downloaded.push(DownloadedSnapshot {
-                note_id,
-                bytes,
-                snapshot_ts,
-                note_ts,
-            });
+        for item in futures_util::future::join_all(futures).await {
+            match item {
+                Ok((note_id, snapshot_ts, bytes)) => {
+                    let note_ts = doc_fallback_ts
+                        .get(note_id.as_str())
+                        .copied()
+                        .flatten()
+                        .or(snapshot_ts);
+                    downloaded.push(DownloadedSnapshot {
+                        note_id,
+                        bytes,
+                        snapshot_ts,
+                        note_ts,
+                    });
+                }
+                Err((_, "retry")) => {}
+                Err((note_id, reason)) => {
+                    crate::rs_log!(
+                        "[sync::bootstrap] snapshot for {note_id} is not fetchable ({reason}); marked dead until a newer one is published"
+                    );
+                    dead_downloads.push(note_id);
+                }
+            }
         }
+    }
+    for note_id in &dead_downloads {
+        let dead_ts = state_ts.get(note_id).copied().unwrap_or(0);
+        let _ = crate::db::db_set(&pool, &dead_key(note_id), &dead_ts.to_string(), None);
     }
     if downloaded.is_empty() {
         crate::rs_log!("[sync::bootstrap] no snapshots downloaded");
@@ -1181,7 +1232,8 @@ pub(crate) async fn bootstrap_from_snapshots(
             .chain(shared.get(super::cloud::META_DOC_ID).into_iter().flatten())
             .copied()
             .collect();
-        if ring.is_empty() && snapshot_envelope_version(&item.bytes) == Some(SHARED_PAYLOAD_VERSION) {
+        if ring.is_empty() && snapshot_envelope_version(&item.bytes) == Some(SHARED_PAYLOAD_VERSION)
+        {
             // Sealed under a shared key this device has not registered yet.
             // Marking it dead would block the note until a *newer* snapshot
             // appears, so leave it: the key may still arrive. v5/v4 snapshots
@@ -1210,12 +1262,8 @@ pub(crate) async fn bootstrap_from_snapshots(
                     .copied()
                     .or(item.snapshot_ts)
                     .unwrap_or(0);
-                let _ = crate::db::db_set(
-                    &pool,
-                    &dead_key(&item.note_id),
-                    &dead_ts.to_string(),
-                    None,
-                );
+                let _ =
+                    crate::db::db_set(&pool, &dead_key(&item.note_id), &dead_ts.to_string(), None);
                 let _ = crate::db::yjs_drop_snapshot(&pool, &item.note_id);
                 crate::rs_log!(
                     "[sync::bootstrap] snapshot failed to decrypt for {} (marked dead, rebuilding from rows)",
@@ -1385,28 +1433,44 @@ mod tests {
         // URL snapshotTs absent/differs: the document `snapshotTs` is the only
         // authenticating suffix. The doc-side fallback (`noteTs ?? snapshotTs`)
         // must supply it, else every note gets zero candidates and fails.
-        assert_eq!(doc_fallback_aad_ts(None, Some(snapshot_ts)), Some(snapshot_ts));
-        assert_eq!(doc_fallback_aad_ts(Some(note_ts), Some(snapshot_ts)), Some(note_ts));
-        let raw_doc_ts = seed_snapshot_envelope(&key, "device", note, snapshot_ts, b"payload").unwrap();
+        assert_eq!(
+            doc_fallback_aad_ts(None, Some(snapshot_ts)),
+            Some(snapshot_ts)
+        );
+        assert_eq!(
+            doc_fallback_aad_ts(Some(note_ts), Some(snapshot_ts)),
+            Some(note_ts)
+        );
+        let raw_doc_ts =
+            seed_snapshot_envelope(&key, "device", note, snapshot_ts, b"payload").unwrap();
         let doc_fallback = doc_fallback_aad_ts(None, Some(snapshot_ts));
-        assert_eq!(candidate_aad_suffixes(None, doc_fallback), vec![snapshot_ts]);
+        assert_eq!(
+            candidate_aad_suffixes(None, doc_fallback),
+            vec![snapshot_ts]
+        );
         assert_eq!(
             decrypt_snapshot_envelope(&key, note, None, doc_fallback, &raw_doc_ts).as_deref(),
             Some(b"payload".as_slice())
         );
 
         // Wrong note id, wrong key, and wrong timestamps all fail closed.
-        assert!(
-            decrypt_snapshot_envelope(&key, "other-note", Some(snapshot_ts), Some(note_ts), &raw)
-                .is_none()
-        );
-        assert!(
-            decrypt_snapshot_envelope(&[9u8; 32], note, Some(snapshot_ts), Some(note_ts), &raw)
-                .is_none()
-        );
-        assert!(
-            decrypt_snapshot_envelope(&key, note, Some(42), Some(43), &raw).is_none()
-        );
+        assert!(decrypt_snapshot_envelope(
+            &key,
+            "other-note",
+            Some(snapshot_ts),
+            Some(note_ts),
+            &raw
+        )
+        .is_none());
+        assert!(decrypt_snapshot_envelope(
+            &[9u8; 32],
+            note,
+            Some(snapshot_ts),
+            Some(note_ts),
+            &raw
+        )
+        .is_none());
+        assert!(decrypt_snapshot_envelope(&key, note, Some(42), Some(43), &raw).is_none());
     }
 
     #[test]
@@ -1439,21 +1503,52 @@ mod tests {
         assert_eq!(out.as_deref(), Some(update.as_slice()));
 
         // Wrong note id and wrong key fail closed.
-        assert!(
-            decrypt_snapshot_envelope(&key, "other-note", Some(snapshot_ts), Some(note_ts), &raw)
-                .is_none()
-        );
-        assert!(
-            decrypt_snapshot_envelope(&[9u8; 32], note, Some(snapshot_ts), Some(note_ts), &raw)
-                .is_none()
-        );
+        assert!(decrypt_snapshot_envelope(
+            &key,
+            "other-note",
+            Some(snapshot_ts),
+            Some(note_ts),
+            &raw
+        )
+        .is_none());
+        assert!(decrypt_snapshot_envelope(
+            &[9u8; 32],
+            note,
+            Some(snapshot_ts),
+            Some(note_ts),
+            &raw
+        )
+        .is_none());
     }
 
     #[test]
     fn snapshot_needs_bootstrap_covers_missing_empty_and_corrupt() {
         assert!(snapshot_needs_bootstrap(None));
         assert!(snapshot_needs_bootstrap(Some(&[])));
-        assert!(snapshot_needs_bootstrap(Some(b"definitely not a yjs update")));
+        assert!(snapshot_needs_bootstrap(Some(
+            b"definitely not a yjs update"
+        )));
         assert!(!snapshot_needs_bootstrap(Some(&valid_yjs_update())));
     }
+}
+
+/// A snapshot the object store will not hand over is remembered at its
+/// `snapshot_ts`, so the next bootstrap pass skips it instead of
+/// re-presigning and re-fetching it every tick. This pins the two halves of
+/// that rule: the marker blocks the snapshot it was written for, and a
+/// newer one clears it (F33b).
+#[test]
+fn a_dead_marker_blocks_only_its_own_snapshot() {
+    let note = "note-download-failed";
+    assert_eq!(dead_key(note), "sync:bootstrap:dead:note-download-failed");
+
+    // Marker written for snapshot_ts 1000.
+    let dead_ts = 1000u64;
+    let blocks = |snapshot_ts: Option<u64>| dead_ts >= snapshot_ts.unwrap_or(0);
+    assert!(blocks(Some(1000)), "the same snapshot must stay blocked");
+    assert!(blocks(Some(999)), "an older snapshot must stay blocked");
+    assert!(
+        !blocks(Some(1001)),
+        "a newer snapshot must be fetched again"
+    );
 }

@@ -14,6 +14,7 @@ import { parseItemId, areSetsEqual } from '@/utils/helpers/index.js';
 import { useSelection, patchSelectionSet } from '@/composable/selection';
 import { useDragAndDrop } from '@/composable/dragAndDrop';
 import { useUndoStore } from '@/store/undo';
+import { useToastStore } from '@/store/ui-toast';
 import { useNotesBrowserTouch } from '@/utils/ui/notes-browser-touch';
 
 export function useNotesBrowser({
@@ -35,6 +36,7 @@ export function useNotesBrowser({
   listenForLabelEvents = false,
 }) {
   const undoStack = useUndoStore();
+  const toast = useToastStore();
   const keyboardNavigation = shallowRef(null);
   const suppressNextClick = ref(false);
   const isSorting = ref(false);
@@ -334,6 +336,10 @@ export function useNotesBrowser({
       cancelText: translations.value.dialog.cancel,
       onConfirm: async () => {
         undoStack.startBatch();
+        // A delete can fail (locked file, folder transaction, a note another
+        // device already moved). Clearing the selection regardless made the
+        // failure invisible: the items stayed, unselected, and nothing said so.
+        const failed = [];
         for (const item of items) {
           const { type, id } = parseItemId(item);
           try {
@@ -343,11 +349,24 @@ export function useNotesBrowser({
               if (folderStore.getById(id)) await folderStore.delete(id, { deleteContents: true });
             }
           } catch (e) {
+            failed.push(item);
             console.warn('[bulkDelete] skip', type, id, e);
           }
         }
         undoStack.commitBatch();
-        clearSelection();
+        if (failed.length === 0) {
+          clearSelection();
+          return;
+        }
+        // Keep only what is still there, so a retry is one click away.
+        selectedItems.value = new Set(failed);
+        toast.push({
+          kind: 'danger',
+          title: (
+            translations.value.card?.bulkDeleteFailed ||
+            "Couldn't delete {count} items. They remain selected so you can retry."
+          ).replace('{count}', failed.length),
+        });
       },
     });
   }

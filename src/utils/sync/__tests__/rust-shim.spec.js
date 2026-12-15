@@ -49,6 +49,7 @@ vi.mock('@/store/sync-progress', async () => {
 
 vi.mock('@/lib/yjs/shared.js', () => ({
   applyRemote: vi.fn(),
+  getActiveDoc: vi.fn(() => null),
 }));
 
 vi.mock('@/lib/yjs/meta-store.js', () => ({
@@ -59,7 +60,10 @@ vi.mock('@/utils/logger', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
+import { gzipSync } from 'node:zlib';
+
 import { backend } from '@/lib/tauri-bridge';
+import { applyRemote } from '@/lib/yjs/shared.js';
 import { writeStoresFromWorkspace } from '@/lib/yjs/meta-store.js';
 import { logger } from '@/utils/logger';
 import { readJson, writeJson } from '@/lib/native/fs';
@@ -104,6 +108,22 @@ describe('applySyncedNotes', () => {
       '[sync] store refresh after rust pull failed:',
       'boom',
     );
+  });
+
+  // Rust gzips snapshot bytes before base64: applying the compressed payload
+  // threw `fs[t&31] is not a function` and skipped the note's update replay.
+  it('inflates a gzipped snapshot before handing it to yjs', async () => {
+    const update = new Uint8Array([1, 2, 3, 4]);
+    const payload = gzipSync(Buffer.from(update)).toString('base64');
+    backend.invoke.mockImplementation(async (command) =>
+      command === 'yjs:getSnapshots' ? { a: payload } : [],
+    );
+
+    await applySyncedNotes(['a']);
+
+    expect(applyRemote).toHaveBeenCalledWith('a', expect.anything());
+    const applied = applyRemote.mock.calls[0][1];
+    expect(Array.from(applied)).toEqual([1, 2, 3, 4]);
   });
 });
 

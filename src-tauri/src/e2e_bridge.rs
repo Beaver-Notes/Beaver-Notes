@@ -93,10 +93,7 @@ fn handle(
                     );
                 }
                 Some(window) => match window.eval(&js) {
-                    Ok(()) => eprintln!(
-                        "[e2e-bridge] eval queued on window '{}'",
-                        window.label()
-                    ),
+                    Ok(()) => eprintln!("[e2e-bridge] eval queued on window '{}'", window.label()),
                     Err(err) => eprintln!("[e2e-bridge] eval failed: {err}"),
                 },
             }

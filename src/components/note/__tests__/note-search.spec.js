@@ -153,7 +153,29 @@ describe('NoteSearch', () => {
 
     expect(desktopButton(wrapper, 'Previous result').attributes('disabled')).toBeDefined();
     expect(desktopButton(wrapper, 'Next result').attributes('disabled')).toBeDefined();
-    expect(wrapper.text()).toContain('0/0');
+    // A query that finds nothing says so instead of showing a bare "0/0".
+    expect(wrapper.text()).toContain('No results');
+  });
+
+  it('toggles regex through the extension instead of a local flag', async () => {
+    const editor = makeEditor();
+    editor.commands.setUseRegex = vi.fn();
+    const wrapper = mountSearch(editor);
+
+    wrapper.vm.toggleRegex();
+    await nextTick();
+
+    expect(wrapper.vm.state.useRegex).toBe(true);
+    expect(editor.commands.setUseRegex).toHaveBeenCalledWith(true);
+  });
+
+  it('closes from the bar on desktop', async () => {
+    const editor = makeEditor();
+    const wrapper = mountSearch(editor);
+
+    await desktopButton(wrapper, 'Close').trigger('click');
+
+    expect(wrapper.emitted('close')).toHaveLength(1);
   });
 
   it('starts searching when a selection seeds the query on mount', async () => {

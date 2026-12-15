@@ -9,8 +9,6 @@ import {
 } from './note/index';
 import {
   getFolderContents,
-  searchNotes,
-  searchNotesSql,
 } from './note/index';
 import {
   lockNote,
@@ -54,15 +52,11 @@ export const useNoteStore = defineStore('note', {
     getNotesCountByFolder,
     notesCountByFolder,
     getFolderContents,
-    searchNotes,
     getBacklinks,
     getBacklinkCount,
   },
 
   actions: {
-    // Search
-    searchNotesSql,
-
     // Load & hydration
     retrieve,
 

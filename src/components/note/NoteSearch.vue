@@ -4,7 +4,7 @@
     :style="wrapperStyle"
   >
     <div
-      class="pointer-events-auto w-full bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-2xl shadow-lg p-2 search-card"
+      class="pointer-events-auto w-full max-w-4xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-2xl shadow-lg p-2 search-card"
     >
       <div class="search-surface">
         <div class="desktop-bar flex items-center gap-2 search-row">
@@ -25,17 +25,19 @@
             <ui-input
               v-model="state.query"
               ref="desktopSearchInput"
+              autofocus
               prepend-icon="riSearchLine"
               :placeholder="translations.search.searchPlaceholder"
               class="w-full editor-search"
             />
             <span
-              class="absolute right-2 rtl:left-2 top-1/2 -translate-y-1/2 text-sm font-medium opacity-40"
+              class="pointer-events-none absolute right-2 rtl:left-2 top-1/2 -translate-y-1/2 text-xs font-medium tabular-nums"
+              :class="noResults ? 'text-red-500 dark:text-red-400' : 'opacity-40'"
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              >{{ resultLabel }}</span
             >
-              {{ state.resultCount === 0 ? 0 : state.resultIndex + 1 }}/{{
-                state.resultCount
-              }}
-            </span>
           </div>
 
           <ui-input
@@ -104,6 +106,15 @@
           >
             <v-remixicon name="riArrowDownLine" class="size-5" />
           </ui-button>
+          <ui-button
+            v-keep-focus
+            icon
+            :aria-label="translations.common?.close || 'Close'"
+            class="shrink-0"
+            @click="$emit('close')"
+          >
+            <v-remixicon name="riCloseLine" class="size-5" />
+          </ui-button>
         </div>
 
         <div class="mobile-bar">
@@ -112,17 +123,19 @@
               <ui-input
                 v-model="state.query"
                 ref="mobileSearchInput"
+                autofocus
                 prepend-icon="riSearchLine"
                 :placeholder="translations.search.searchPlaceholder"
                 class="w-full editor-search"
               />
               <span
-                class="absolute right-2 rtl:left-2 top-1/2 -translate-y-1/2 text-sm font-medium opacity-40"
+                class="pointer-events-none absolute right-2 rtl:left-2 top-1/2 -translate-y-1/2 text-xs font-medium tabular-nums"
+                :class="noResults ? 'text-red-500 dark:text-red-400' : 'opacity-40'"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                >{{ resultLabel }}</span
               >
-                {{ state.resultCount === 0 ? 0 : state.resultIndex + 1 }}/{{
-                state.resultCount
-              }}
-              </span>
             </div>
             <ui-button
               v-keep-focus
@@ -253,17 +266,10 @@ import { foldState } from '@/lib/foldable';
 import Mousetrap from '@/lib/mousetrap';
 
 // Shared class strings so the template stays readable.
-const iconBtn =
-  'inline-flex shrink-0 items-center justify-center rounded-lg text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-900 disabled:pointer-events-none disabled:opacity-40 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100';
-const toggleBtn =
-  'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors';
 const toggleOn =
   'bg-primary/15 text-primary dark:bg-secondary/20 dark:text-secondary';
 const toggleOff =
   'text-neutral-500 hover:bg-neutral-200 dark:text-neutral-400 dark:hover:bg-neutral-700';
-const actionBtn =
-  'h-9 shrink-0 rounded-lg bg-neutral-100 px-3 text-sm font-medium text-neutral-700 transition-colors hover:bg-neutral-200 disabled:pointer-events-none disabled:opacity-40 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700';
-
 export default {
   props: {
     context: {
@@ -276,12 +282,12 @@ export default {
     },
   },
   emits: ['close'],
-  setup(props) {
+  setup(props, { emit }) {
     const { translations } = useTranslations();
     const { boundsStyle } = useSidebarAwareOverlay();
     const uiState = useUiState();
     uiState.searchOpen = true;
-    const searchInput = ref(null);
+    const desktopSearchInput = ref(null);
     const mobileSearchInput = ref(null);
 
     // Presentation, not user agent: the unfolded Duo is a regular-width canvas.
@@ -299,11 +305,28 @@ export default {
     const state = shallowReactive({
       query: '',
       replaceWith: '',
-      useRegex: false,
-      caseSensitive: false,
+      // The scan may already be case-sensitive or in regex mode from last time.
+      useRegex: Boolean(props.editor?.storage?.searchAndReplace?.useRegex),
+      caseSensitive: Boolean(
+        props.editor?.storage?.searchAndReplace?.caseSensitive,
+      ),
       showReplace: false,
       resultIndex: -1,
       resultCount: 0,
+    });
+
+    const noResults = computed(
+      () => state.query !== '' && state.resultCount === 0,
+    );
+
+    // "3/12", or "No results" for a query with no match; the empty field keeps
+    // the plain "0/0".
+    const resultLabel = computed(() => {
+      if (state.query && state.resultCount === 0) {
+        return translations.value.search?.noResults || 'No results';
+      }
+      const shown = state.resultCount === 0 ? 0 : state.resultIndex + 1;
+      return `${shown}/${state.resultCount}`;
     });
 
     function syncSearchState() {
@@ -316,8 +339,8 @@ export default {
     function toggleRegex() {
       if (!props.editor) return;
       state.useRegex = !state.useRegex;
-      props.editor.commands.setSearchTerm(state.query);
-      props.editor.commands.setCaseSensitive(state.caseSensitive);
+      // The extension owns the flag, so the scan picks up the toggle.
+      props.editor.commands.setUseRegex(state.useRegex);
       syncSearchState();
     }
 
@@ -417,6 +440,8 @@ export default {
     }
 
     const shortcuts = {
+      // The field loses focus when a result scrolls the editor into view.
+      esc: () => emit('close'),
       'alt+r': toggleRegex,
       'alt+enter': replaceText,
       'mod+alt+enter': replaceAllText,
@@ -442,7 +467,7 @@ export default {
       }
 
       nextTick(() => {
-        const fields = [searchInput.value, mobileSearchInput.value]
+        const fields = [desktopSearchInput.value, mobileSearchInput.value]
           .map((cmp) => cmp?.$el?.querySelector?.('input') ?? cmp?.$el)
           .filter(Boolean);
         const el = fields.find((field) => field.offsetParent !== null) ?? fields[0];
@@ -469,13 +494,12 @@ export default {
       translations,
       wrapperStyle,
       isMobile,
-      searchInput,
+      desktopSearchInput,
       mobileSearchInput,
-      iconBtn,
-      toggleBtn,
       toggleOn,
       toggleOff,
-      actionBtn,
+      noResults,
+      resultLabel,
       startSearch,
       replaceText,
       replaceAllText,

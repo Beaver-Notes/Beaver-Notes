@@ -30,6 +30,7 @@
         </button>
         <button
           v-if="!rail"
+          v-keep-focus
           v-tooltip.group="translations.noteActions?.undo || 'Undo'"
           :aria-label="translations.noteActions?.undo || 'Undo'"
           class="hoverable h-8 px-1 rounded-lg transition-colors flex items-center"
@@ -40,6 +41,7 @@
 
       <button
         v-if="!rail"
+        v-keep-focus
         v-tooltip.group="translations.noteActions?.redo || 'Redo'"
         :aria-label="translations.noteActions?.redo || 'Redo'"
         class="hoverable h-8 px-1 rounded-lg transition-colors flex items-center"
@@ -498,10 +500,11 @@ export default {
     } = useClipboard();
 
     const isAuthenticated = computed(() => accountStore.isAuthenticated);
+    // The release flag gates the paywall *teaser* only. History itself is a plan
+    // capability: a paid account on a shipped build must still see it, so this
+    // one is the plan's answer alone (`historyDays !== 0`).
     const paidFeaturesEnabled = PAID_FEATURES_ENABLED;
-    const canUseHistory = computed(
-      () => paidFeaturesEnabled && accountStore.canUseHistory,
-    );
+    const canUseHistory = computed(() => accountStore.canUseHistory);
     const paywallOpen = usePaywall().open;
     // ponytail: anonymous users keep the app fully usable — the lock only opens
     // the paywall, never blocks the editor itself.

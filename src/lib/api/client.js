@@ -3,6 +3,11 @@ import {
   clearSessionToken,
 } from '@/lib/account-storage';
 import { getActiveAccountId } from '@/lib/accounts-index';
+import {
+  isOfficialServer,
+  IS_TEST_BUILD,
+  LOCAL_SYNC_API_URL,
+} from '@/lib/server-url';
 
 async function defaultGetDeviceId() {
   try {
@@ -31,10 +36,17 @@ const DEFAULT_TIMEOUT_MS = 15000;
 // refresh independently, or the second would await the first's verdict, retry
 // on its own still-expired token and get signed out.
 const refreshInFlight = new Map();
+// A test build never reaches the production server: one duo instance built
+// without its sync URL signed up on production on 2026-12-10 and had to be
+// deleted (scripts/build-duo-instance.sh:10-13).
+export { IS_TEST_BUILD, LOCAL_SYNC_API_URL };
+
+// Same direct read as settings.js: an optional-chained env read is not
+// replaced at build time and falls back to the vendor URL.
 const DEFAULT_API_URL =
   (typeof import.meta !== 'undefined' &&
-    import.meta.env?.VITE_BEAVER_SYNC_API_URL) ||
-  'https://api.beavernotes.com';
+    import.meta.env.VITE_BEAVER_SYNC_API_URL) ||
+  (IS_TEST_BUILD ? LOCAL_SYNC_API_URL : 'https://api.beavernotes.com');
 
 export class ApiError extends Error {
   constructor(message, { status, code, body, cause } = {}) {
@@ -62,6 +74,17 @@ export class ApiError extends Error {
 function resolveBaseUrl(override) {
   const raw = (override || DEFAULT_API_URL || '').trim().replace(/\/+$/, '');
   if (!raw) throw new ApiError('Beaver Sync server URL is not configured.');
+
+  // The build-time guard (scripts/build-duo-instance.sh) only covers the path
+  // that builds an instance. A test build pointed at production by hand, by a
+  // pasted URL in Settings, or by an account index carried over from the
+  // 2026-12-10 incident has to be refused here — this is the one place every
+  // request passes through. The release build is untouched.
+  if (IS_TEST_BUILD && isOfficialServer(raw)) {
+    throw new ApiError(
+      'This is a test build: it does not connect to the production server. Use the local test API instead.'
+    );
+  }
 
   return raw;
 }

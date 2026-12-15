@@ -4,6 +4,7 @@
     <div
       v-for="(block, index) in blocks"
       :key="`${block.kind}-${index}-${block.text || block.label || ''}`"
+      dir="auto"
       :class="[
         'note-card-preview-block',
         `is-${block.kind}`,
@@ -19,7 +20,7 @@
       <template v-if="block.kind === 'image'">
         <img
           class="note-card-preview-image"
-          :src="block.src"
+          :src="displayAssetSource(block.src)"
           :alt="block.alt || 'Note preview image'"
           decoding="async"
           draggable="false"
@@ -128,6 +129,7 @@
 
 <script setup>
 import { mediaIconForTone } from '@/utils/note/cardPreview.js';
+import { displayAssetSource } from '@/utils/assets/display.js';
 import MermaidRenderer from '@/lib/tiptap/exts/mermaid-block/mermaid-renderer.vue';
 import MathRenderer from '@/lib/tiptap/exts/math-block/math-renderer.vue';
 

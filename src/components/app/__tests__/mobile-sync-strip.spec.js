@@ -249,7 +249,9 @@ describe('MobileSyncStrip', () => {
   });
 
   it('desktop settings surface routes through the same shared control (no duplicate handler)', () => {
-    const src = readFileSync('src/pages/settings/Index.vue', 'utf8');
+    // Sync moved out of General into the workspace page, so the surface to
+    // check is the component that now owns the button.
+    const src = readFileSync('src/components/settings/SyncSettings.vue', 'utf8');
     expect(src).toContain("from '@/composable/useSyncControl'");
     expect(src).not.toMatch(/\bkickRustSync\s*\(/);
   });

@@ -35,12 +35,15 @@ vi.mock('@/utils/note/contentToYjs.js', () => ({
   writeNotesContentToYjs: vi.fn(async () => {}),
 }));
 
-vi.mock('@/utils/note/search.js', () => ({
-  buildSearchIndex: vi.fn(),
-  removeSearchEntry: vi.fn(),
-  searchNotesIndex: vi.fn(),
-  upsertSearchEntry: vi.fn(),
-  syncSearchIndex: vi.fn(),
+vi.mock('@/lib/tauri/bindings', () => ({
+  commands: {
+    retrievalUpsert: vi.fn(async () => ({ status: 'ok', data: null })),
+    retrievalRemove: vi.fn(async () => ({ status: 'ok', data: null })),
+    retrievalRebuild: vi.fn(async () => ({ status: 'ok', data: null })),
+    searchQuery: vi.fn(async () => ({ status: 'ok', data: [] })),
+    indexSave: vi.fn(async () => ({ status: 'ok', data: null })),
+    indexLoad: vi.fn(async () => ({ status: 'ok', data: null })),
+  },
 }));
 
 vi.mock('@/utils/platform/spotlightSync.js', () => ({
@@ -103,7 +106,7 @@ import { buildNotePreview } from '@/utils/note/cardPreview.js';
 import { extractTextFromContent } from '@/utils/note/serializer.js';
 import { rebuildLinkIndexForNote } from '@/store/note/backlinks';
 import { syncNoteMeta } from '@/lib/yjs/workspace-doc';
-import { upsertSearchEntry } from '@/utils/note/search.js';
+import { commands } from '@/lib/tauri/bindings';
 import { indexNoteForSpotlight } from '@/utils/platform/spotlightSync.js';
 import { writeNotesContentToYjs } from '@/utils/note/contentToYjs.js';
 import { isPendingNoteMeta } from '@/lib/yjs/shared';
@@ -159,14 +162,14 @@ describe('persist guard – dirty-signature optimization', () => {
     // The burst must not pay for the full-document walks.
     expect(buildNotePreview).not.toHaveBeenCalled();
     expect(rebuildLinkIndexForNote).not.toHaveBeenCalled();
-    expect(upsertSearchEntry).not.toHaveBeenCalled();
+    expect(commands.retrievalUpsert).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(1600);
 
     expect(buildNotePreview).toHaveBeenCalled();
     expect(extractTextFromContent).toHaveBeenCalledWith(content);
     expect(rebuildLinkIndexForNote).toHaveBeenCalledWith('note-block1', content);
-    expect(upsertSearchEntry).toHaveBeenCalled();
+    expect(commands.retrievalUpsert).toHaveBeenCalled();
     expect(indexNoteForSpotlight).toHaveBeenCalled();
     expect(syncNoteMeta).toHaveBeenCalled();
   });
@@ -184,7 +187,7 @@ describe('persist guard – dirty-signature optimization', () => {
 
     expect(buildNotePreview).not.toHaveBeenCalled();
     expect(extractTextFromContent).not.toHaveBeenCalled();
-    expect(upsertSearchEntry).toHaveBeenCalled();
+    expect(commands.retrievalUpsert).toHaveBeenCalled();
     expect(indexNoteForSpotlight).toHaveBeenCalled();
   });
 
@@ -204,7 +207,7 @@ describe('persist guard – dirty-signature optimization', () => {
     expect(buildNotePreview).toHaveBeenCalled();
     expect(extractTextFromContent).toHaveBeenCalledWith(content2);
     expect(rebuildLinkIndexForNote).toHaveBeenCalledWith('note-block3', content2);
-    expect(upsertSearchEntry).toHaveBeenCalled();
+    expect(commands.retrievalUpsert).toHaveBeenCalled();
     expect(indexNoteForSpotlight).toHaveBeenCalled();
   });
 
@@ -219,7 +222,7 @@ describe('persist guard – dirty-signature optimization', () => {
     store.patchLocal('note-block4', { labels: ['label-1'] });
     await store.persist('note-block4');
 
-    expect(upsertSearchEntry).toHaveBeenCalled();
+    expect(commands.retrievalUpsert).toHaveBeenCalled();
     expect(indexNoteForSpotlight).toHaveBeenCalled();
   });
 

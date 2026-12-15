@@ -79,23 +79,37 @@ impl Drop for ScopeTimer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
-    fn restore_env() {
+    /// `BEAVER_SPEED_LOG` is process-global and `enabled()` caches it, so these
+    /// cases where one case could read another's value and fail on timing
+    /// alone (they used to race: four cases, four threads, one variable).
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn restore_env() -> std::sync::MutexGuard<'static, ()> {
+        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("BEAVER_SPEED_LOG");
         reset();
+        guard
+    }
+
+    fn set_env(value: &str) -> std::sync::MutexGuard<'static, ()> {
+        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("BEAVER_SPEED_LOG", value);
+        reset();
+        guard
     }
 
     #[test]
     fn disabled_by_default() {
-        restore_env();
+        let _env = restore_env();
         assert!(!enabled());
         assert!(scope("test").is_none());
     }
 
     #[test]
     fn enabled_with_env_var() {
-        std::env::set_var("BEAVER_SPEED_LOG", "1");
-        reset();
+        let _env = set_env("1");
         assert!(enabled());
         let t = scope("my_label");
         assert!(t.is_some());
@@ -103,16 +117,14 @@ mod tests {
 
     #[test]
     fn disabled_when_env_is_zero() {
-        std::env::set_var("BEAVER_SPEED_LOG", "0");
-        reset();
+        let _env = set_env("0");
         assert!(!enabled());
         assert!(scope("test").is_none());
     }
 
     #[test]
     fn scope_timer_logs_on_drop() {
-        std::env::set_var("BEAVER_SPEED_LOG", "1");
-        reset();
+        let _env = set_env("1");
         // Can't capture eprintln output without redirecting; verify the guard
         // is created and .log() doesn't panic.
         let guard = scope("drop_test").unwrap();
@@ -124,7 +136,7 @@ mod tests {
 
     #[test]
     fn log_duration_noop_when_disabled() {
-        restore_env();
+        let _env = restore_env();
         log_duration("noop", Duration::from_millis(42));
         // Should not panic and not emit anything.
     }

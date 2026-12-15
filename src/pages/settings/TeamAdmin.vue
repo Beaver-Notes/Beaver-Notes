@@ -15,47 +15,40 @@
         :label="tr.customize || 'Customize'"
         :description="tr.customizeDescription || 'Change the name, icon and color of this workspace.'"
       >
-        <ui-button variant="secondary" @click="requestWorkspaceCustomize">
+        <ui-button variant="secondary" @click="openCustomizeDialog">
           {{ tr.customize || 'Customize' }}
+        </ui-button>
+      </settings-row>
+      <!-- The switcher is a destination list, so this is where a workspace is
+           managed: renaming and customizing above, removal behind its own
+           confirmation here. -->
+      <settings-row
+        v-if="canDeleteWorkspace"
+        :label="tr.deleteWorkspace || 'Delete workspace'"
+        :description="
+          tr.deleteWorkspaceDescription ||
+          'Deletes this workspace and its notes for every member, on the server and on this device. It cannot be undone.'
+        "
+      >
+        <ui-button variant="danger" @click="confirmDeleteWorkspace">
+          {{ tr.delete || 'Delete' }}
         </ui-button>
       </settings-row>
     </settings-group>
 
-    <!-- Plan overview: storage, plan and retention apply to every plan. -->
-    <section class="grid grid-cols-2 gap-2 sm:grid-cols-3">
-      <div class="col-span-2 rounded-2xl border bg-neutral-50 px-4 py-3.5 dark:bg-neutral-900 sm:col-span-1">
-        <p class="text-sm font-medium text-neutral-800 dark:text-neutral-200">{{ tr.storage || 'Storage' }}</p>
-        <p v-if="quotaLabel" class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">{{ quotaLabel }}</p>
-        <ui-progress-bar :value="storagePercent" class="mt-2.5" />
-      </div>
-      <div class="rounded-2xl border bg-neutral-50 px-4 py-3.5 dark:bg-neutral-900">
-        <p class="text-sm font-medium text-neutral-800 dark:text-neutral-200">{{ tr.plan || 'Plan' }}</p>
-        <p class="mt-0.5 text-xs capitalize text-neutral-500 dark:text-neutral-400">{{ plan }}</p>
-      </div>
-      <div class="rounded-2xl border bg-neutral-50 px-4 py-3.5 dark:bg-neutral-900">
-        <p class="text-sm font-medium text-neutral-800 dark:text-neutral-200">{{ tr.history || 'History' }}</p>
-        <p class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">{{ historyLabel }}</p>
-      </div>
-    </section>
+    <WorkspaceFormDialog
+      v-model:show="customizeShow"
+      mode="edit"
+      :workspace="workspace"
+      :submit-handler="saveWorkspaceCustomize"
+    />
 
-    <!-- Upgrade gate: the dashboard flag is team/enterprise-only -->
-    <section v-if="plansLoaded && !flags.dashboard" class="space-y-2">
-      <div
-        class="space-y-1 rounded-2xl border bg-neutral-50 px-4 py-5 dark:bg-neutral-900"
-      >
-        <p class="text-sm font-medium text-neutral-800 dark:text-neutral-200">
-          {{ tr.dashboardRequires || 'Team dashboard requires the Team or Enterprise plan' }}
-        </p>
-        <p class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
-          {{ tr.upgradeToManage || 'Upgrade to manage members, devices and sessions for your workspace.' }}
-        </p>
-        <ui-button class="mt-3" variant="primary" @click="goToUpgrade">
-          {{ tr.upgrade || 'Upgrade' }}
-        </ui-button>
-      </div>
-    </section>
+    <!-- Where this workspace's notes sync. It used to live in General, among
+         the behaviour switches, one of four screens that talked about the same
+         thing. -->
+    <sync-settings />
 
-    <template v-else>
+    <template v-if="plansLoaded && flags.dashboard">
       <!-- Pending join requests: first thing an admin sees -->
       <section v-if="joinRequests.length" class="space-y-2">
         <p class="text-sm font-semibold text-neutral-600 dark:text-neutral-300">
@@ -376,6 +369,11 @@
 
     <!-- Dev-only data switch (break-ui). `isDevData` is `import.meta.env.DEV`,
          so this control never renders in a production build. -->
+    <!-- A team's workspaces belong to an organisation. It is surfaced here,
+         under the workspace it governs, and only when it is something to
+         manage: a personal account's own organisation is plumbing. -->
+    <organisation-settings v-if="showsOrganisation" />
+
     <div
       v-if="isDevData"
       class="fixed bottom-4 left-1/2 z-[60] flex -translate-x-1/2 gap-1 rounded-full border border-neutral-300 bg-neutral-100 p-1 shadow-sm [font-family:system-ui] text-xs dark:border-neutral-700 dark:bg-neutral-800"
@@ -401,7 +399,10 @@ import { ref, reactive, computed, onMounted, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import emitter from 'tiny-emitter/instance';
 import { useAccountStore } from '@/store/account';
-import { useWorkspaceStore } from '@/store/workspace';
+import { useWorkspaceStore, saveLocalWorkspaceDecoration } from '@/store/workspace';
+import { renameLocalWorkspace } from '@/lib/native/workspaces';
+import { useCloudWorkspaces } from '@/composable/useCloudWorkspaces';
+import WorkspaceFormDialog from '@/components/app/WorkspaceFormDialog.vue';
 import { useTeamAdmin } from '@/composable/useTeamAdmin';
 import { getPlans } from '@/lib/api/plans';
 import { listSsoConfigs, createSsoConfig, updateSsoConfig, deleteSsoConfig } from '@/lib/api/sso';
@@ -411,12 +412,14 @@ import { useClipboard } from '@/composable/clipboard';
 import { roleLabel } from '@/utils/roleLabel';
 import SettingsGroup from '@/components/settings/SettingsGroup.vue';
 import SettingsRow from '@/components/settings/SettingsRow.vue';
+import SyncSettings from '@/components/settings/SyncSettings.vue';
+import OrganisationSettings from '@/components/settings/OrganisationSettings.vue';
 import { deviceDisplayName, devicePlatform } from '@/utils/device/device-label';
 import { getSyncDeviceId } from '@/utils/sync/sync-repository';
 import { triggerInteractionHaptic } from '@/lib/native/haptics';
 
 export default {
-  components: { SettingsGroup },
+  components: { SettingsGroup, WorkspaceFormDialog, SyncSettings, OrganisationSettings },
   setup() {
     const accountStore = useAccountStore();
     const workspaceStore = useWorkspaceStore();
@@ -494,9 +497,16 @@ export default {
     const verifyTooltip = computed(() => tr.value.verifyTooltip || 'Please verify your email to invite members.');
 
     const plan = ref('free');
+    // An organisation is surfaced only when it is a real shared thing: a team
+    // or enterprise plan, or an organisation several people are in. A personal
+    // account's own organisation exists so the plan can be pooled, and showing
+    // it would ask the user to manage plumbing they never chose.
+    const showsOrganisation = computed(() => {
+      const orgs = accountStore.activeAccount?.organizations || [];
+      if (!orgs.length) return false;
+      return plan.value === 'team' || plan.value === 'enterprise' || orgs.length > 1;
+    });
     const flags = ref({ dashboard: false, audit: false });
-    const quotaBytes = ref(0);
-    const historyDays = ref(null);
     const plansLoaded = ref(false);
 
     const admin = useTeamAdmin(() => workspaceId.value);
@@ -755,8 +765,6 @@ export default {
         sso.configs = fx.configs;
         plan.value = fx.plan;
         flags.value = fx.flags;
-        quotaBytes.value = fx.quotaBytes;
-        historyDays.value = fx.historyDays;
         plansLoaded.value = true;
         admin.error.value = '';
       };
@@ -858,15 +866,6 @@ export default {
     const inviteLinkCopied = ref(false);
     const { copyToClipboard } = useClipboard();
 
-    // Enterprise quota is Number.MAX_SAFE_INTEGER on the server; printing it
-    // as a GB figure would claim 8,388,608 GB, so it reads as unlimited.
-    const quotaLabel = computed(() => {
-      if (quotaBytes.value >= Number.MAX_SAFE_INTEGER) {
-        return copy('unlimited', 'Unlimited');
-      }
-      if (!quotaBytes.value) return '';
-      return `${(quotaBytes.value / 1024 ** 3).toFixed(0)} GB pooled`;
-    });
     // Workspace identity is local data: shown on every plan, from the store
     // the switcher already keeps in sync.
     const workspace = computed(() => workspaceStore.activeWorkspace || null);
@@ -885,24 +884,74 @@ export default {
       if (!ws) return false;
       return ws.local || ws.role === 'owner' || ws.role === 'admin';
     });
-    // The workspace switcher owns the customize dialog; asking for it there
-    // keeps one implementation of the local/cloud save paths.
-    function requestWorkspaceCustomize() {
-      if (workspace.value) emitter.emit('customize-workspace', workspace.value.id);
+    // Renaming, decorating and deleting a workspace live here rather than in the
+    // switcher: a switcher row is a destination, and mixing "open this" with
+    // "destroy this" made one mis-click cost a workspace.
+    const customizeShow = ref(false);
+    function openCustomizeDialog() {
+      customizeShow.value = true;
     }
-    // Pooled-storage usage comes from the account subscription (owner's org
-    // plan); fall back to 0 so the meter never renders a fake number.
-    const storagePercent = computed(() => {
-      const pct = Number(accountStore.storageUsedPercent);
-      if (!Number.isFinite(pct)) return 0;
-      return Math.min(100, Math.max(0, pct));
+    // Local workspaces live in the Rust registry, which has no emoji/color
+    // columns, so their decoration stays in the local decoration store.
+    async function saveWorkspaceCustomize({ name, emoji, color }) {
+      const ws = workspace.value;
+      if (!ws) throw new Error('No active workspace.');
+      if (!name.trim()) throw new Error(tr.value.nameRequired || 'Workspace name is required.');
+      if (ws.local) {
+        await renameLocalWorkspace(ws.id, name.trim());
+        saveLocalWorkspaceDecoration(ws.id, { emoji, color });
+        ws.name = name.trim();
+        ws.emoji = emoji;
+        ws.color = color;
+        return;
+      }
+      const cloud = useCloudWorkspaces();
+      await cloud.updateWorkspaceDecoration(ws.id, { emoji, color });
+      if (name.trim() !== ws.name) await workspaceStore.rename(ws.id, name.trim());
+      ws.emoji = emoji;
+      ws.color = color;
+    }
+    // Only the owner of a cloud workspace may delete it: the server refuses
+    // everyone else (DELETE /workspaces/:id → 403 not_workspace_owner). A local
+    // workspace is deleted from the switcher's kept-copies list instead.
+    const canDeleteWorkspace = computed(() => {
+      const ws = workspace.value;
+      return !ws?.local && ws?.role === 'owner';
     });
-    // Only the figure getPlans actually returns: an em dash when the plan
-    // response doesn't state a retention, never a fabricated "Unlimited".
-    const historyLabel = computed(() => {
-      if (historyDays.value === null) return copy('historyNotSpecified', '—');
-      return `${historyDays.value} days`;
-    });
+    function confirmDeleteWorkspace() {
+      const ws = workspace.value;
+      if (!ws) return;
+      const wasActive = ws.id === workspaceStore.activeId;
+      dialog.confirm({
+        title: `Delete ${ws.name}?`,
+        body: 'This deletes the workspace and its notes for every member, on the server and on this device. It cannot be undone.',
+        okText: 'Delete workspace',
+        cancelText: translations.value?.dialog?.cancel || 'Cancel',
+        icon: 'riDeleteBin6Line',
+        okVariant: 'danger',
+        onConfirm: async () => {
+          try {
+            const cloud = useCloudWorkspaces();
+            await cloud.deleteWorkspace(ws.id);
+            if (wasActive) {
+              const { switchAccount } = await import('@/composable/useAccountAuth');
+              const next = cloud.workspaces.value[0]?.id;
+              // A delete of the active workspace leaves the data pool pointing
+              // at a directory the native side just removed, so switch before
+              // anything reads it.
+              await switchAccount({ accountId: accountStore.activeAccountId, workspaceId: next });
+            }
+            await workspaceStore.retrieve();
+            router.replace('/settings');
+          } catch (err) {
+            dialog.alert({
+              title: 'Delete failed',
+              description: err?.message || 'The workspace could not be deleted.',
+            });
+          }
+        },
+      });
+    }
     const devicesSummary = computed(() => {
       const d = admin.devices.value?.length || 0;
       const s = admin.sessions.value?.length || 0;
@@ -924,18 +973,9 @@ export default {
         const plans = await getPlans({ baseUrl: accountStore.serverUrl });
         plan.value = plans?.plan || 'free';
         flags.value = plans?.flags || flags.value;
-        quotaBytes.value = plans?.quotaBytes || 0;
-        historyDays.value = plans?.historyDays ?? null;
       } catch { /* plans optional */ } finally {
         plansLoaded.value = true;
       }
-    }
-
-    // Reuse the Account billing flow, preselecting Team so the gate leads
-    // straight to the plan that unlocks this dashboard.
-    function goToUpgrade() {
-      if (!import.meta.env.DEV) return;
-      router.push({ path: '/settings/account', query: { upgrade: 'team' } });
     }
 
     async function handleAddMember() {
@@ -1113,10 +1153,13 @@ export default {
 
     return {
       plan,
+      showsOrganisation,
       flags,
-      quotaBytes,
-      storagePercent,
-      historyLabel,
+      customizeShow,
+      openCustomizeDialog,
+      saveWorkspaceCustomize,
+      canDeleteWorkspace,
+      confirmDeleteWorkspace,
       devicesSummary,
       thisDeviceId,
       deviceName,
@@ -1133,7 +1176,6 @@ export default {
       memberLabel,
       sessionLabel,
       displayRole,
-      goToUpgrade,
       admin,
       inviteInput,
       inviteRole,

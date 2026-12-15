@@ -189,6 +189,32 @@
             }}</span
           >
         </div>
+        <!-- This device cannot remember the vault key (OS key storage
+             unavailable, e.g. Flatpak without a secrets portal): every launch
+             asks for it. Nudge the user to store a recovery code now, while
+             the app is unlocked, so they cannot get locked out. -->
+        <div
+          v-if="vaultKeyPersistFailed"
+          class="rounded-lg bg-amber-100 dark:bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300"
+          role="alert"
+        >
+          <p>
+            {{
+              translations.settings.vaultKeyPersistWarning ||
+              'This device is not saving your vault key (OS key storage is unavailable), so you unlock it by hand at every launch. Use “Vault recovery code” below to store a code you can enter anywhere.'
+            }}
+          </p>
+          <div class="mt-2 flex justify-end">
+            <ui-button
+              class="text-xs"
+              variant="secondary"
+              @click="dismissVaultKeyPersistWarning"
+              >{{
+                translations.dialog?.close || 'Dismiss'
+              }}</ui-button
+            >
+          </div>
+        </div>
         <p
           v-if="encryptionError"
           id="encryption-error"
@@ -223,7 +249,7 @@
         <div class="flex items-center gap-2">
           <ui-button
             class="text-sm"
-            :disabled="encryptionBusy"
+            :disabled="encryptionBusy || !keyLoaded"
             @click="changeEncryptionPassphrase"
             >{{
               translations.settings.changePassphrase || 'Change vault key'
@@ -239,211 +265,23 @@
               'Vault recovery code'
             }}</ui-button
           >
+          <ui-button
+            class="text-sm"
+            :disabled="encryptionBusy || !keyLoaded"
+            @click="revokeRecoveryCode"
+            >{{
+              translations.settings.revokeRecoveryCode ||
+              'Revoke recovery code'
+            }}</ui-button
+          >
         </div>
       </div>
     </settings-group>
 
-    <!-- Sync & Backup (merged Data) -->
-    <settings-group
-      id="settings-sync"
-      :title="translations.settings.dataSecurity || 'Sync & Backup'"
-    >
-      <div class="flex flex-col gap-3 px-4 py-3.5">
-        <div class="min-w-0">
-          <p class="text-sm font-medium text-neutral-800 dark:text-neutral-200">
-            {{ translations.settings.syncPath || 'Sync folder' }}
-          </p>
-          <p
-            class="mt-0.5 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400"
-          >
-            {{
-              translations.settings.syncPathDescription ||
-              'The folder where your notes and assets are stored on disk.'
-            }}
-          </p>
-        </div>
-        <div class="flex items-center gap-2 justify-between">
-          <span
-            class="max-w-32 sm:max-w-64 truncate rounded-lg bg-neutral-100 px-2 py-1 font-mono text-xs text-neutral-500 dark:bg-neutral-900 dark:text-neutral-400"
-            >{{
-              state.syncPath ||
-              translations.settings.pathPlaceholder ||
-              'Not set'
-            }}</span
-          >
-          <div class="flex gap-2">
-            <ui-button @click="chooseDefaultPath">{{
-              translations.settings.selectPath || 'Browse'
-            }}</ui-button>
-            <ui-button v-if="state.syncPath" @click="clearPath"
-              ><v-remixicon name="riDeleteBin6Line"
-            /></ui-button>
-          </div>
-        </div>
-      </div>
-
-      <div
-        v-if="paidFeaturesEnabled && cloudSync.isAuthenticated"
-        class="border-t border-neutral-200 dark:border-neutral-700 px-4 py-3.5"
-      >
-        <p class="text-sm font-medium text-neutral-800 dark:text-neutral-200">
-          {{ translations.settings.cloudSync || 'Cloud sync' }}
-        </p>
-        <p
-          class="mt-0.5 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400"
-        >
-          {{
-            translations.settings.cloudSyncDescription ||
-            'Sync through Beaver Sync (instead of a folder).'
-          }}
-        </p>
-        <div class="mt-3 space-y-2">
-          <div
-            v-for="opt in cloudSync.options"
-            :key="opt.value"
-            class="flex items-center gap-3 rounded-xl border px-3 py-2.5 transition-colors"
-            :class="[
-              cloudSync.transport.transport.value === opt.value
-                ? 'border-primary bg-primary/5'
-                : 'border-neutral-200 dark:border-neutral-700 hover:border-neutral-300 dark:hover:border-neutral-600',
-              isTransportDisabled(opt) ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer',
-            ]"
-            @click="!isTransportDisabled(opt) && cloudSync.selectTransport(opt.value)"
-          >
-            <div
-              class="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center"
-              :class="
-                cloudSync.transport.transport.value === opt.value
-                  ? 'bg-primary text-white'
-                  : 'bg-neutral-100 dark:bg-neutral-900 text-neutral-500 dark:text-neutral-400'
-              "
-            >
-              <v-remixicon :name="opt.icon" size="16" />
-            </div>
-            <div class="min-w-0 flex-1">
-              <p
-                class="text-sm font-medium text-neutral-800 dark:text-neutral-200"
-              >
-                {{ opt.title }}
-              </p>
-              <p class="text-xs text-neutral-500 dark:text-neutral-400">
-                {{ opt.description }}
-              </p>
-              <p
-                v-if="transportRequirement(opt)"
-                class="mt-1 text-xs text-amber-600 dark:text-amber-400"
-              >
-                {{ transportRequirement(opt).text }}
-                <template v-if="transportRequirement(opt).onClick">
-                  —
-                  <button
-                    type="button"
-                    class="font-medium text-primary hover:underline"
-                    @click.stop="transportRequirement(opt).onClick()"
-                  >{{ transportRequirement(opt).action }}</button>
-                </template>
-              </p>
-            </div>
-            <div
-              v-if="cloudSync.transport.transport.value === opt.value"
-              class="shrink-0 w-5 h-5 rounded-full bg-primary flex items-center justify-center"
-            >
-              <v-remixicon name="riCheckLine" size="12" class="text-white" />
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div
-        v-if="syncProgressStore.attention?.tone === 'action'"
-        class="mx-4 mb-3 px-3 py-2 rounded-xl bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-300 text-sm"
-        role="alert"
-      >
-        <div class="flex items-center justify-between gap-2">
-          <span>{{ syncProgressStore.attention.text }}</span>
-          <button
-            class="shrink-0 opacity-70 hover:opacity-100"
-            :aria-label="translations.app?.dismiss || 'Dismiss'"
-            @click="syncProgressStore.dismissError()"
-          >
-            <v-remixicon name="riCloseLine" size="16" />
-          </button>
-        </div>
-        <div class="mt-1.5 flex flex-wrap items-center gap-2">
-          <ui-button
-            v-if="attentionPrimary"
-            size="sm"
-            @click="attentionPrimary.onClick()"
-          >
-            {{ attentionPrimary.label }}
-          </ui-button>
-          <details v-if="syncProgressStore.attention.detail" class="text-xs">
-            <summary class="cursor-pointer opacity-80 hover:opacity-100">
-              {{ translations.settings?.details || 'Details' }}
-            </summary>
-            <p class="mt-1 break-words font-mono text-[11px] opacity-90">
-              {{ syncProgressStore.attention.detail }}
-            </p>
-            <button
-              type="button"
-              class="mt-1 underline opacity-80 hover:opacity-100"
-              @click="copyLogPath"
-            >
-              {{
-                logCopied
-                  ? translations.settings?.logPathCopied || 'Log path copied'
-                  : translations.settings?.copyLogPath || 'Copy log path'
-              }}
-            </button>
-          </details>
-        </div>
-      </div>
-
-      <sync-provisioning-notice v-if="paidFeaturesEnabled" />
-
-      <div
-        v-if="
-          state.syncPath ||
-          (paidFeaturesEnabled && cloudSync.isAuthenticated && cloudSync.isPaid)
-        "
-        class="border-t border-neutral-200 dark:border-neutral-700 flex items-center justify-between gap-3 px-4 py-3.5"
-      >
-        <p class="text-xs text-neutral-500 dark:text-neutral-400">
-          {{ lastSyncLabel }}
-        </p>
-        <ui-button :disabled="syncProgressStore.isSyncing" @click="onSyncNow">
-          <v-remixicon
-            :name="syncProgressStore.isSyncing ? 'riLoader4Line' : 'riRefreshLine'"
-            size="16"
-            :class="syncProgressStore.isSyncing ? 'animate-spin' : ''"
-          />
-          <span class="ml-1">{{
-            syncProgressStore.isSyncing
-              ? translations.settings?.syncing || 'Syncing...'
-              : translations.settings?.syncNow || 'Sync now'
-          }}</span>
-        </ui-button>
-      </div>
-      <transition name="setting-fade">
-        <div
-          v-if="syncProgressStore.isSyncing && syncProgressStore.total > 0"
-          class="px-4 pb-4"
-        >
-          <p class="text-xs text-primary">
-            {{ syncProgressStore.phaseMessage }}
-          </p>
-          <div class="mt-1.5 h-1.5 rounded bg-primary/70 dark:bg-primary/20">
-            <div
-              class="h-1.5 rounded bg-primary dark:bg-primary/80 transition-all duration-200"
-              :style="{ width: syncProgressStore.progress + '%' }"
-            />
-          </div>
-        </div>
-      </transition>
-
-      <div
-        class="border-t border-neutral-200 dark:border-neutral-700 px-4 py-3.5 flex items-center justify-between gap-3"
-      >
+    <!-- Export and import stay here: they are about this device's files, not
+         about where the notes sync, which is the workspace's own page now. -->
+    <settings-group :title="translations.settings.data || 'Data'">
+      <div class="flex items-center justify-between gap-3 px-4 py-3.5">
         <div class="min-w-0">
           <p class="text-sm font-medium text-neutral-800 dark:text-neutral-200">
             {{ trExport.export || 'Export' }}
@@ -566,19 +404,28 @@
       </div>
       <template #actions>
         <ui-button
-          class="w-full"
-          :disabled="isExportRunning(selectedExportKey)"
-          @click="showExportModal = false"
-          >{{ translations.dialog?.cancel || 'Cancel' }}</ui-button
-        >
-        <ui-button
+          v-if="exportFinished"
           class="w-full"
           variant="primary"
-          :loading="isExportRunning(selectedExportKey)"
-          :disabled="isExportRunning(selectedExportKey)"
-          @click="runSelectedExport(selectedExportKey)"
-          >{{ activeExportOption?.buttonLabel }}</ui-button
+          @click="closeExportModal()"
+          >{{ translations.dialog?.done || 'Done' }}</ui-button
         >
+        <template v-else>
+          <ui-button
+            class="w-full"
+            :disabled="isExportRunning(selectedExportKey)"
+            @click="closeExportModal()"
+            >{{ translations.dialog?.cancel || 'Cancel' }}</ui-button
+          >
+          <ui-button
+            class="w-full"
+            variant="primary"
+            :loading="isExportRunning(selectedExportKey)"
+            :disabled="isExportRunning(selectedExportKey)"
+            @click="runSelectedExport(selectedExportKey)"
+            >{{ activeExportOption?.buttonLabel }}</ui-button
+          >
+        </template>
       </template>
     </ui-modal>
 
@@ -679,21 +526,30 @@
       </div>
       <template #actions>
         <ui-button
+          v-if="importFinished"
           class="w-full"
-          :disabled="activeImportState?.running"
-          @click="showImportModal = false"
-          >{{ translations.dialog?.cancel || 'Cancel' }}</ui-button
+          variant="primary"
+          @click="closeImportModal()"
+          >{{ translations.dialog?.done || 'Done' }}</ui-button
         >
-        <ui-button
-          class="w-full"
-          :variant="
-            selectedImportSource === 'beaverBackup' ? 'danger' : 'primary'
-          "
-          :loading="activeImportState?.running"
-          :disabled="activeImportState?.running"
-          @click="runSelectedImport(selectedImportSource)"
-          >{{ activeImportSource?.buttonLabel }}</ui-button
-        >
+        <template v-else>
+          <ui-button
+            class="w-full"
+            :disabled="activeImportState?.running"
+            @click="closeImportModal()"
+            >{{ translations.dialog?.cancel || 'Cancel' }}</ui-button
+          >
+          <ui-button
+            class="w-full"
+            :variant="
+              selectedImportSource === 'beaverBackup' ? 'danger' : 'primary'
+            "
+            :loading="activeImportState?.running"
+            :disabled="activeImportState?.running"
+            @click="runSelectedImport(selectedImportSource)"
+            >{{ activeImportSource?.buttonLabel }}</ui-button
+          >
+        </template>
       </template>
     </ui-modal>
 
@@ -740,17 +596,14 @@ import { useNoteStore } from '@/store/note';
 import { useFolderStore } from '@/store/folder';
 import { useStorage } from '@/lib/storage';
 import { useAccountStore } from '@/store/account';
-import { useSyncProgressStore } from '@/store/sync-progress';
-import { useSyncControl } from '@/composable/useSyncControl';
 import { useSettingsData } from '@/composable/useSettingsData';
 import { whatUnlocksWhat } from '@/utils/i18n/secrets.js';
-import { useSettingsCloudSync, transportRequirement as transportRequirementBase } from '@/utils/sync/settings-cloud-sync';
 import { useImportExport } from '@/utils/import/import-export';
 import { enableIndexing } from '@/lib/native/spotsearch';
 import { reindexAllNotes } from '@/utils/platform/spotlightSync.js';
 import { backend } from '@/lib/tauri-bridge';
 import { getAccount } from '@/lib/api/account';
-import { SYNC_TRANSPORT } from '@/lib/api/types';
+import { errorMessage } from '@/lib/tauri/errors';
 import { clipboard } from '@/lib/tauri-bridge';
 import { isMacOSRuntime } from '@/lib/tauri/runtime';
 import {
@@ -758,6 +611,9 @@ import {
   changePassphrase,
   verifyPassphrase,
   generateRecoveryCode,
+  revokeRecoveryCode as revokeRecoveryCodeNative,
+  vaultKeyPersistFailedAt,
+  clearVaultKeyPersistFailed,
 } from '@/utils/crypto/encryption.js';
 import SettingsGroup from '@/components/settings/SettingsGroup.vue';
 import SettingsRow from '@/components/settings/SettingsRow.vue';
@@ -781,6 +637,7 @@ export default {
     const accountStore = useAccountStore();
     const isIOSRuntime = backend.isAppleRuntime();
     const isTouchRuntime = backend.isTouchRuntime();
+    const isMacOS = computed(() => isMacOSRuntime());
     const trExport = computed(() => translations.value?.dataView || {});
 
     const dataSettings = useSettingsData({
@@ -789,103 +646,15 @@ export default {
       noteStore,
       translations,
     });
-    const syncProgressStore = useSyncProgressStore();
-    const { lastSyncAt, lastSyncLabel, syncNow: onSyncNow } = useSyncControl();
-    const cloudSync = useSettingsCloudSync();
-    const paywall = usePaywall();
-    const devMode = import.meta.env.DEV;
-    const paidFeaturesEnabled = PAID_FEATURES_ENABLED;
-    const isMacOS = computed(() => isMacOSRuntime());
-    const route = useRoute();
-    const router = useRouter();
-
-    const logCopied = ref(false);
-    async function copyLogPath() {
-      try {
-        const path = await backend.invoke('log_file_path');
-        await navigator.clipboard.writeText(
-          path || 'Log file not initialized yet',
-        );
-        logCopied.value = true;
-        setTimeout(() => {
-          logCopied.value = false;
-        }, 2000);
-      } catch {
-        logCopied.value = false;
-      }
-    }
-
-    function focusPassphrasePrompt() {
-      document
-        .querySelector('#app-encryption-gate-passphrase input')
-        ?.focus();
-    }
-
-    // A greyed-out transport option confuses: say what is missing and offer the
-    // one action that fixes it, right on the row.
-    function isTransportDisabled(opt) {
-      return (
-        (opt.value !== SYNC_TRANSPORT.FOLDER && !cloudSync.isPaid) ||
-        (opt.value !== SYNC_TRANSPORT.REMOTE && !dataSettings.state.syncPath) ||
-        (opt.value === SYNC_TRANSPORT.FOLDER && cloudSync.isPaid)
-      );
-    }
-    function transportRequirement(opt) {
-      const unmet = transportRequirementBase(opt, {
-        isPaid: cloudSync.isPaid,
-        hasSyncPath: dataSettings.state.syncPath,
-      });
-      if (!unmet) return null;
-      if (unmet.kind === 'included') return unmet;
-      return {
-        ...unmet,
-        onClick:
-          unmet.kind === 'plan'
-            ? paidFeaturesEnabled
-              ? () => paywall.open('sync')
-              : null // no purchase path this release
-            : dataSettings.chooseDefaultPath,
-      };
-    }
-
-    const attentionPrimary = computed(() => {
-      const status = syncProgressStore.attention?.status;
-      if (status === 'plan-upgrade-required')
-        // Paid plans are hidden this release: no upgrade action in prod.
-        return paidFeaturesEnabled
-          ? { label: 'Upgrade', onClick: () => paywall.open('sync') }
-          : null;
-      if (status === 'authorization-failed')
-        return paidFeaturesEnabled
-          ? {
-              label: 'Sign in again',
-              onClick: () => router.push('/settings/account'),
-            }
-          : null;
-      if (status === 'unlock-required')
-        return { label: 'Unlock', onClick: focusPassphrasePrompt };
-      if (status === 'decrypt-failed' || status === 'workspace-reset')
-        return { label: 'Get support', onClick: copyLogPath };
-      if (status === 'sync-failed')
-        return { label: 'Retry sync', onClick: onSyncNow };
-      if (status === 'folder-owned-by-other-account')
-        return {
-          label: 'Choose folder',
-          onClick: () => dataSettings.chooseDefaultPath(),
-        };
-      return null;
+    onMounted(async () => {
+      // Only meaningful when the previous unlock failed to persist the key.
+      vaultKeyPersistFailed.value = (await vaultKeyPersistFailedAt()) > 0;
     });
 
-    function scrollToSyncSection() {
-      if (route.query.section !== 'sync') return;
-      nextTick(() => {
-        document
-          .getElementById('settings-sync')
-          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      });
+    async function dismissVaultKeyPersistWarning() {
+      vaultKeyPersistFailed.value = false;
+      await clearVaultKeyPersistFailed();
     }
-    onMounted(scrollToSyncSection);
-    watch(() => route.query.section, scrollToSyncSection);
 
     onMounted(() => {
       if (accountStore.isAuthenticated && !accountStore.subscription) {
@@ -911,7 +680,7 @@ export default {
       importSourceGroups,
       importSources,
       importState,
-      openImportModal,
+      openImportModal: openImportModalRaw,
       runImportSource,
       selectedImportSource,
       showImportModal,
@@ -956,6 +725,16 @@ export default {
     ];
     const showExportModal = ref(false);
     const selectedExportKey = ref('backup');
+    // Once an operation completes the modal shows a single Done button
+    // instead of Cancel + the action, so there is one obvious way out.
+    const finishedExportKey = ref(null);
+    const finishedImportKey = ref(null);
+    const exportFinished = computed(
+      () => finishedExportKey.value === selectedExportKey.value,
+    );
+    const importFinished = computed(
+      () => finishedImportKey.value === selectedImportSource.value,
+    );
     const backupExportState = reactive({ running: false });
     const activeExportOption = computed(
       () =>
@@ -980,10 +759,24 @@ export default {
     function openExportModal(key = selectedExportKey.value) {
       if (exportOptions.some((o) => o.key === key))
         selectedExportKey.value = key;
+      finishedExportKey.value = null;
       showExportModal.value = true;
+    }
+    function openImportModal(key) {
+      finishedImportKey.value = null;
+      openImportModalRaw(key);
+    }
+    function closeExportModal() {
+      finishedExportKey.value = null;
+      showExportModal.value = false;
+    }
+    function closeImportModal() {
+      finishedImportKey.value = null;
+      showImportModal.value = false;
     }
     async function runSelectedExport(key) {
       if (isExportRunning(key)) return;
+      finishedExportKey.value = null;
       if (key === 'backup') {
         backupExportState.running = true;
         try {
@@ -991,18 +784,36 @@ export default {
         } finally {
           backupExportState.running = false;
         }
-        return;
+      } else {
+        await (key === 'markdown'
+          ? exportAllMarkdownHandler()
+          : exportAllHTMLHandler());
+        // A cancelled folder picker leaves the bulk state untouched: only a
+        // real run marks the operation finished.
+        if (!bulkExportState(key).result) return;
       }
-      await (key === 'markdown'
-        ? exportAllMarkdownHandler()
-        : exportAllHTMLHandler());
+      finishedExportKey.value = key;
     }
     async function runSelectedImport(key) {
+      finishedImportKey.value = null;
       if (key === 'beaverBackup') {
         await dataSettings.importData();
+        finishedImportKey.value = key;
         return;
       }
-      await runImportSource(key);
+      try {
+        await runImportSource(key);
+        if (importState[key]?.result) finishedImportKey.value = key;
+      } catch (error) {
+        // An importer that cannot start (a folder with no Markdown in it, a
+        // refused path) rejects; without this catch the click did nothing and
+        // only the console knew why (C-80).
+        dialog.alert({
+          title: translations.value?.settings?.importFailed || 'Import failed',
+          description:
+            error?.message || errorMessage(error) || 'The import could not start.',
+        });
+      }
     }
 
     // Security (simplified)
@@ -1011,6 +822,7 @@ export default {
     const recoveryCode = ref('');
     const encryptionProgress = ref({ phase: '', processed: 0, total: 0 });
     const encryptionError = ref('');
+    const vaultKeyPersistFailed = ref(false);
     const encryptionProgressPercent = computed(() => {
       const total = encryptionProgress.value.total || 0;
       if (!total) return 0;
@@ -1040,6 +852,30 @@ export default {
           );
       }
     });
+    async function revokeRecoveryCode() {
+      const t = translations.value;
+      dialog.confirm({
+        title: t.settings.revokeRecoveryCode || 'Revoke recovery code',
+        body:
+          t.settings.revokeRecoveryCodeBody ||
+          'The recovery code for this vault will stop working immediately. Your vault key is unaffected, and you can generate a new code afterwards.',
+        okText: t.settings.revoke || 'Revoke',
+        cancelText: t.settings.cancel || 'Cancel',
+        onConfirm: async () => {
+          const revoked = await revokeRecoveryCodeNative();
+          dialog.alert({
+            title: t.settings.alertTitle || 'Alert',
+            body: revoked
+              ? t.settings.revokeRecoveryCodeDone ||
+                'The vault recovery code has been revoked.'
+              : t.settings.revokeRecoveryCodeNone ||
+                'There was no recovery code to revoke.',
+            okText: t.dialog?.close || 'Close',
+          });
+        },
+      });
+    }
+
     async function changeEncryptionPassphrase() {
       if (encryptionBusy.value) return;
       encryptionError.value = '';
@@ -1056,11 +892,27 @@ export default {
           translations.value.settings.currentPassphrase || 'Current vault key',
         password: true,
         onConfirm: async (currentPass) => {
-          if (!currentPass) return;
+          // Silence here hid why the step would not advance: a missing or
+          // wrong current key has to say so, as `showRecoveryCode` already
+          // does ("Incorrect vault key.").
+          if (!currentPass) {
+            dialog.alert({
+              title: translations.value.settings.alertTitle || 'Alert',
+              body:
+                translations.value.settings.enterCurrentPassphrase ||
+                'Enter your current vault key.',
+              okText: translations.value.dialog?.close || 'Close',
+            });
+            return;
+          }
           try {
             const result = await verifyPassphrase(currentPass);
             if (!result.ok) {
-              encryptionError.value = result.error || 'Incorrect vault key.';
+              dialog.alert({
+                title: translations.value.settings.alertTitle || 'Alert',
+                body: result.error || 'Incorrect vault key.',
+                okText: translations.value.dialog?.close || 'Close',
+              });
               return;
             }
             dialog.prompt({
@@ -1078,11 +930,24 @@ export default {
                 translations.value.settings.newPassphrase || 'New vault key',
               password: true,
               onConfirm: async (newPass) => {
-                if (!newPass) return;
+                if (!newPass) {
+                  dialog.alert({
+                    title: translations.value.settings.alertTitle || 'Alert',
+                    body:
+                      translations.value.settings.enterNewPassphrase ||
+                      'Enter a new vault key.',
+                    okText: translations.value.dialog?.close || 'Close',
+                  });
+                  return;
+                }
                 if (newPass.length < 8) {
-                  encryptionError.value =
-                    translations.value.settings.passwordTooShort ||
-                    'Vault key must be at least 8 characters.';
+                  dialog.alert({
+                    title: translations.value.settings.alertTitle || 'Alert',
+                    body:
+                      translations.value.settings.passwordTooShort ||
+                      'Vault key must be at least 8 characters.',
+                    okText: translations.value.dialog?.close || 'Close',
+                  });
                   return;
                 }
                 dialog.prompt({
@@ -1099,15 +964,24 @@ export default {
                   password: true,
                   onConfirm: async (confirmPass) => {
                     if (newPass !== confirmPass) {
-                      encryptionError.value = 'Vault keys do not match.';
+                      dialog.alert({
+                        title: translations.value.settings.alertTitle || 'Alert',
+                        body: 'Vault keys do not match.',
+                        okText: translations.value.dialog?.close || 'Close',
+                      });
                       return;
                     }
                     try {
                       encryptionBusy.value = true;
                       const setupResult = await changePassphrase(currentPass, newPass);
                       if (!setupResult.ok) {
-                        encryptionError.value =
-                          setupResult.error || 'Failed to change the vault key.';
+                        dialog.alert({
+                          title: translations.value.settings.alertTitle || 'Alert',
+                          body:
+                            setupResult.error ||
+                            'Failed to change the vault key.',
+                          okText: translations.value.dialog?.close || 'Close',
+                        });
                         return;
                       }
                       encryptionError.value = '';
@@ -1120,6 +994,16 @@ export default {
                           'Your vault key has been updated.',
                         okText: translations.value.dialog?.close || 'Close',
                       });
+                      if (setupResult.cloudKeyPublished === false) {
+                        // The account-scope copy still holds the old key:
+                        // this device opens, but a device that joins from
+                        // the account gets the old one. Offer the confirmed
+                        // publish instead of leaving it silent.
+                        const { default: emitter } = await import(
+                          'tiny-emitter/instance'
+                        );
+                        emitter.emit('vault-key-copy-stale');
+                      }
                     } catch (e) {
                       encryptionError.value = String(e);
                     } finally {
@@ -1170,6 +1054,10 @@ export default {
               return;
             }
             recoveryCode.value = code;
+            // A stored code is the way back in, so the persist-failure
+            // warning has served its purpose.
+            vaultKeyPersistFailed.value = false;
+            clearVaultKeyPersistFailed();
           } catch (e) {
             dialog.alert({
               title: t.settings.alertTitle || 'Alert',
@@ -1207,11 +1095,6 @@ export default {
       isTouchRuntime,
       ...dataSettings,
       trExport,
-      syncProgressStore,
-      cloudSync,
-      SYNC_TRANSPORT,
-      isTransportDisabled,
-      transportRequirement,
       exportOptions,
       showExportModal,
       selectedExportKey,
@@ -1219,6 +1102,10 @@ export default {
       bulkExportState,
       isExportRunning,
       openExportModal,
+      closeExportModal,
+      closeImportModal,
+      exportFinished,
+      importFinished,
       runSelectedExport,
       runSelectedImport,
       activeExportOption,
@@ -1231,22 +1118,17 @@ export default {
       openImportModal,
       selectedImportSource,
       showImportModal,
-      lastSyncAt,
-      lastSyncLabel,
-      onSyncNow,
-      logCopied,
-      copyLogPath,
-      attentionPrimary,
-      devMode,
-      paidFeaturesEnabled,
       keyLoaded,
       encryptionBusy,
       encryptionProgress,
       encryptionError,
+      vaultKeyPersistFailed,
+      dismissVaultKeyPersistWarning,
       encryptionProgressPercent,
       encryptionProgressLabel,
       changeEncryptionPassphrase,
       showRecoveryCode,
+      revokeRecoveryCode,
       recoveryCode,
       toggleSpotlight,
     };
