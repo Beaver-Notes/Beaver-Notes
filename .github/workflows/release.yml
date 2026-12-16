@@ -454,6 +454,13 @@ jobs:
         shell: bash
         env:
           CI: 'true'
+          # The bundler drops the Finder AppleScript (icon positions, window
+          # size, background) whenever CI=true, which is why the release DMG
+          # used to ship unstyled. This tells it not to, so the
+          # bundle > macOS > dmg layout is applied. If a runner ever fails here
+          # with errAEEventNotPermitted (-1743), the runner is denied Finder
+          # automation and the DMG step has to be styled another way.
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}

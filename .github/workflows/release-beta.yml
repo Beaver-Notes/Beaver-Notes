@@ -412,6 +412,10 @@ jobs:
         shell: bash
         env:
           CI: 'true'
+          # Keeps the Finder AppleScript that applies the dmg layout
+          # (background, icon positions, window size); without it CI=true makes
+          # the bundler pass --skip-jenkins and the DMG ships unstyled.
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}

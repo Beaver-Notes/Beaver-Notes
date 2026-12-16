@@ -74,7 +74,13 @@
     "macOS": {
       "minimumSystemVersion": "12.0",
       "entitlements": "../buildResources/entitlements.mac.plist",
-      "infoPlist": "../buildResources/info-mac.plist"
+      "infoPlist": "../buildResources/info-mac.plist",
+      "dmg": {
+        "background": "../buildResources/dmg/background.png",
+        "windowSize": { "width": 660, "height": 400 },
+        "appPosition": { "x": 180, "y": 187 },
+        "applicationFolderPosition": { "x": 480, "y": 187 }
+      }
     },
     "iOS": {
       "developmentTeam": "F8U6VTU2DJ",
