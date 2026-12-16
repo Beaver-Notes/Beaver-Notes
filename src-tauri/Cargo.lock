@@ -7528,7 +7528,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-scoped-storage"
 version = "1.5.2"
-source = "git+https://github.com/Daniele-rolli/tauri-plugin-scoped-storage.git?branch=main#4f78c71f7712997121b8f1780343971d17bdae18"
+source = "git+https://github.com/Daniele-rolli/tauri-plugin-scoped-storage.git?branch=main#f355ff0852e7c127b1bfb77cd52d9033ad568306"
 dependencies = [
  "serde",
  "tauri",
