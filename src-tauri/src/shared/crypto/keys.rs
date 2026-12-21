@@ -1844,10 +1844,8 @@ mod tests {
 
     #[test]
     fn passphrase_change_survives_restart() {
-        let root = std::env::temp_dir().join(format!(
-            "beaver-notes-change-pass-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("beaver-notes-change-pass-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("root");
         let path = root.join("manifest.json");

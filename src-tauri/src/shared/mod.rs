@@ -1667,7 +1667,12 @@ pub(crate) fn sync_roots_from_settings(app: &AppHandle, state: &AppState) {
     if let Some(root) = document_portal_root() {
         grant_trusted_path(state, &root);
     }
-    for key in ["syncPath", "syncParentFolderPath", "defaultPath", "default-path"] {
+    for key in [
+        "syncPath",
+        "syncParentFolderPath",
+        "defaultPath",
+        "default-path",
+    ] {
         if let Some(value) = get_cached_settings_value(app, state, key) {
             let trimmed = value.trim();
             if trimmed.is_empty() {
