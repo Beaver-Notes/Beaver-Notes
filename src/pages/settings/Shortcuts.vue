@@ -119,10 +119,11 @@ function isMacOS() {
 </script>
 
 <style scoped>
+@reference '../../assets/css/tailwind.css';
 section p.flex-1 {
   @apply dark:text-neutral-200 text-neutral-600;
 }
 section .ui-list {
-  @apply bg-neutral-800 bg-opacity-5 dark:bg-neutral-200 dark:bg-opacity-5;
+  @apply bg-neutral-800/5 dark:bg-neutral-200/5;
 }
 </style>

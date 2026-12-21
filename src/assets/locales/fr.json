@@ -581,7 +581,7 @@
   "divider": "séparateur",
   "done": "Terminé",
   "reset": "Réinitialiser",
-  "subtitle": "Glisser pour réorganiser · afficher/masquer",
+  "subtitle": "Glisser pour réorganiser, afficher/masquer",
   "title": "Personnaliser la barre d'outils",
   "visible": "visible"
  },
@@ -889,7 +889,7 @@
   "daysAgo": "il y a {count} j",
   "backToCurrent": "Retour à la version actuelle",
   "viewingCurrent": "Vous consultez la version actuelle. Choisissez une version plus ancienne dans la chronologie pour l'ouvrir dans l'éditeur.",
-  "versionsCount": "{n} versions · ",
+  "versionsCount": "{n} versions, ",
   "restoreVersion": "Restaurer cette version",
   "deselect": "Effacer la sélection",
   "close": "Fermer",
@@ -934,7 +934,7 @@
   "verifyEmailToInvite": "Veuillez vérifier votre e-mail pour inviter des membres.",
   "verifyTooltip": "Veuillez vérifier votre e-mail pour inviter des membres.",
   "invitationSent": "Invitation envoyée à {email}.",
-  "roleLabel": "rôle : {role} · {count} appareils",
+  "roleLabel": "rôle : {role}, {count} appareils",
   "roleFor": "Rôle de {user}",
   "removeUser": "Supprimer {user}",
   "removeMemberTitle": "Supprimer {user} ?",
@@ -980,7 +980,7 @@
   "needsAttention": "Nécessite votre attention",
   "review": "Vérifier",
   "hide": "Masquer",
-  "devicesSessionsCounts": "Appareils : {devices} · Sessions : {sessions}",
+  "devicesSessionsCounts": "Appareils : {devices}, Sessions : {sessions}",
   "removeSsoTitle": "Supprimer la configuration SSO \"{slug}\" ?",
   "removeSsoBody": "Les membres perdront l'accès à la connexion SSO."
  },
@@ -1117,7 +1117,7 @@
   "comment": "commentaire",
   "comments": "commentaires",
   "nResolved": "{n} résolus",
-  "keyboardHint": "↵ pour envoyer · ⇧↵ pour un saut de ligne · @ pour mentionner",
+  "keyboardHint": "↵ pour envoyer, ⇧↵ pour un saut de ligne, @ pour mentionner",
   "loading": "Chargement…"
  },
  "workspaceDialog": {

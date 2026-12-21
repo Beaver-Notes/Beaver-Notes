@@ -581,7 +581,7 @@
   "divider": "роздільник",
   "done": "Готово",
   "reset": "Скинути",
-  "subtitle": "Перетягніть, щоб змінити порядок · перемикання видимості",
+  "subtitle": "Перетягніть, щоб змінити порядок, перемикання видимості",
   "title": "Налаштування панелі інструментів",
   "visible": "видимий"
  },
@@ -889,7 +889,7 @@
   "daysAgo": "{count} дн тому",
   "backToCurrent": "До поточної версії",
   "viewingCurrent": "Це поточна версія. Виберіть ранішу на шкалі часу, і вона відкриється в редакторі.",
-  "versionsCount": "{n} верс. · ",
+  "versionsCount": "{n} верс., ",
   "restoreVersion": "Відновити цю версію",
   "deselect": "Зняти виділення",
   "close": "Закрити",
@@ -934,7 +934,7 @@
   "verifyEmailToInvite": "Підтвердіть електронну пошту, щоб запрошувати учасників.",
   "verifyTooltip": "Підтвердіть електронну пошту, щоб запрошувати учасників.",
   "invitationSent": "Запрошення надіслано на {email}.",
-  "roleLabel": "роль: {role} · пристроїв: {count}",
+  "roleLabel": "роль: {role}, пристроїв: {count}",
   "roleFor": "Роль для {user}",
   "removeUser": "Видалити {user}",
   "removeMemberTitle": "Видалити {user}?",
@@ -980,7 +980,7 @@
   "needsAttention": "Потребує вашої уваги",
   "review": "Перевірити",
   "hide": "Приховати",
-  "devicesSessionsCounts": "Пристрої: {devices} · Сеанси: {sessions}",
+  "devicesSessionsCounts": "Пристрої: {devices}, Сеанси: {sessions}",
   "removeSsoTitle": "Видалити конфігурацію SSO \"{slug}\"?",
   "removeSsoBody": "Учасники втратить можливість входу через SSO."
  },
@@ -1117,7 +1117,7 @@
   "comment": "коментар",
   "comments": "комент.",
   "nResolved": "{n} вирішено",
-  "keyboardHint": "↵ надіслати · ⇧↵ новий рядок · @ згадати",
+  "keyboardHint": "↵ надіслати, ⇧↵ новий рядок, @ згадати",
   "loading": "Завантаження..."
  },
  "workspaceDialog": {

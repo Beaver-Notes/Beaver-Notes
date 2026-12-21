@@ -1,5 +1,7 @@
 <template>
   <div class="sm:mb-14 w-full max-w-xl space-y-6">
+    <sync-settings />
+
     <settings-group>
       <settings-row
         control-id="general-language"
@@ -74,11 +76,7 @@
           'Underline spelling errors in the editor as you type.'
         "
       >
-        <ui-switch
-          id="general-spellcheck"
-          v-model="spellcheckEnabled"
-          @change="toggleSpellcheck"
-        />
+        <ui-switch id="general-spellcheck" v-model="spellcheckEnabled" />
       </settings-row>
       <settings-row
         control-id="general-collapsible-heading"
@@ -289,8 +287,15 @@
           <p class="text-xs text-neutral-500 dark:text-neutral-400">
             Back up or convert all notes.
           </p>
+          <p
+            v-if="exportDisabledHint"
+            class="mt-0.5 text-xs text-amber-700 dark:text-amber-300"
+            data-testid="export-policy-hint"
+          >
+            {{ exportDisabledHint }}
+          </p>
         </div>
-        <ui-button @click="openExportModal()">{{
+        <ui-button :disabled="!!exportDisabledHint" @click="openExportModal()">{{
           trExport.export || 'Export'
         }}</ui-button>
       </div>
@@ -421,7 +426,7 @@
             class="w-full"
             variant="primary"
             :loading="isExportRunning(selectedExportKey)"
-            :disabled="isExportRunning(selectedExportKey)"
+            :disabled="isExportRunning(selectedExportKey) || !!exportDisabledHint"
             @click="runSelectedExport(selectedExportKey)"
             >{{ activeExportOption?.buttonLabel }}</ui-button
           >
@@ -597,6 +602,12 @@ import { useFolderStore } from '@/store/folder';
 import { useStorage } from '@/lib/storage';
 import { useAccountStore } from '@/store/account';
 import { useSettingsData } from '@/composable/useSettingsData';
+import SyncSettings from '@/components/settings/SyncSettings.vue';
+import { policyState } from '@/store/policy';
+import {
+  getEffectivePolicyValue,
+  policyRestrictionHint,
+} from '@/lib/policy-cache';
 import { whatUnlocksWhat } from '@/utils/i18n/secrets.js';
 import { useImportExport } from '@/utils/import/import-export';
 import { enableIndexing } from '@/lib/native/spotsearch';
@@ -622,6 +633,7 @@ import VaultRecoveryCodeDialog from '@/components/settings/VaultRecoveryCodeDial
 
 export default {
   components: {
+    SyncSettings,
     SettingsGroup,
     SettingsRow,
     SyncProvisioningNotice,
@@ -639,6 +651,19 @@ export default {
     const isTouchRuntime = backend.isTouchRuntime();
     const isMacOS = computed(() => isMacOSRuntime());
     const trExport = computed(() => translations.value?.dataView || {});
+    const exportDisabledHint = computed(() => {
+      if (
+        getEffectivePolicyValue(policyState.effective, 'security.allowExport') !==
+        false
+      ) {
+        return '';
+      }
+      return policyRestrictionHint(
+        policyState.effective,
+        'security.allowExport',
+        'export is disabled.'
+      );
+    });
 
     const dataSettings = useSettingsData({
       dialog,
@@ -757,6 +782,7 @@ export default {
         : bulkExportState(key).running;
     }
     function openExportModal(key = selectedExportKey.value) {
+      if (exportDisabledHint.value) return;
       if (exportOptions.some((o) => o.key === key))
         selectedExportKey.value = key;
       finishedExportKey.value = null;
@@ -775,7 +801,7 @@ export default {
       showImportModal.value = false;
     }
     async function runSelectedExport(key) {
-      if (isExportRunning(key)) return;
+      if (exportDisabledHint.value || isExportRunning(key)) return;
       finishedExportKey.value = null;
       if (key === 'backup') {
         backupExportState.running = true;
@@ -1095,6 +1121,7 @@ export default {
       isTouchRuntime,
       ...dataSettings,
       trExport,
+      exportDisabledHint,
       exportOptions,
       showExportModal,
       selectedExportKey,

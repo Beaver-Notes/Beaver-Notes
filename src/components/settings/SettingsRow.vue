@@ -54,9 +54,3 @@ defineProps({
   },
 });
 </script>
-
-<style scoped>
-.settings-row + .settings-row {
-  @apply border-t border-neutral-200 dark:border-neutral-800;
-}
-</style>

@@ -581,7 +581,7 @@
   "divider": "separatore",
   "done": "Fatto",
   "reset": "Reimposta",
-  "subtitle": "Trascina per riordinare · attiva/disattiva visibilità",
+  "subtitle": "Trascina per riordinare, attiva/disattiva visibilità",
   "title": "Personalizza la barra degli strumenti",
   "visible": "visibile"
  },
@@ -889,7 +889,7 @@
   "daysAgo": "{count} g fa",
   "backToCurrent": "Torna alla versione attuale",
   "viewingCurrent": "Questa è la versione attuale. Selezionane una precedente sulla timeline e si aprirà nell'editor.",
-  "versionsCount": "{n} versioni · ",
+  "versionsCount": "{n} versioni, ",
   "restoreVersion": "Ripristina questa versione",
   "deselect": "Deseleziona",
   "close": "Chiudi",
@@ -934,7 +934,7 @@
   "verifyEmailToInvite": "Verifica la tua email per invitare i membri.",
   "verifyTooltip": "Verifica la tua email per invitare i membri.",
   "invitationSent": "Invito inviato a {email}.",
-  "roleLabel": "ruolo: {role} · {count} dispositivi",
+  "roleLabel": "ruolo: {role}, {count} dispositivi",
   "roleFor": "Ruolo di {user}",
   "removeUser": "Rimuovi {user}",
   "removeMemberTitle": "Rimuovere {user}?",
@@ -980,7 +980,7 @@
   "needsAttention": "Richiede la tua attenzione",
   "review": "Verifica",
   "hide": "Nascondi",
-  "devicesSessionsCounts": "Dispositivi: {devices} · Sessioni: {sessions}",
+  "devicesSessionsCounts": "Dispositivi: {devices}, Sessioni: {sessions}",
   "removeSsoTitle": "Eliminare la configurazione SSO \"{slug}\"?",
   "removeSsoBody": "I membri perderanno l'accesso al login SSO."
  },
@@ -1117,7 +1117,7 @@
   "comment": "commento",
   "comments": "commenti",
   "nResolved": "{n} risolti",
-  "keyboardHint": "↵ per inviare · ⇧↵ per una nuova riga · @ per menzionare",
+  "keyboardHint": "↵ per inviare, ⇧↵ per una nuova riga, @ per menzionare",
   "loading": "Caricamento..."
  },
  "workspaceDialog": {

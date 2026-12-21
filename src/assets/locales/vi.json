@@ -581,7 +581,7 @@
   "divider": "phân cách",
   "done": "Xong",
   "reset": "Đặt lại",
-  "subtitle": "Kéo để sắp xếp lại · bật/tắt hiển thị",
+  "subtitle": "Kéo để sắp xếp lại, bật/tắt hiển thị",
   "title": "Tùy chỉnh thanh công cụ",
   "visible": "hiển thị"
  },
@@ -889,7 +889,7 @@
   "daysAgo": "{count} ngày trước",
   "backToCurrent": "Quay lại bản hiện tại",
   "viewingCurrent": "Đây là phiên bản hiện tại. Chọn một phiên bản sớm hơn trên dòng thời gian để mở trong trình chỉnh sửa.",
-  "versionsCount": "{n} phiên bản · ",
+  "versionsCount": "{n} phiên bản, ",
   "restoreVersion": "Khôi phục phiên bản này",
   "deselect": "Bỏ chọn",
   "close": "Đóng",
@@ -934,7 +934,7 @@
   "verifyEmailToInvite": "Vui lòng xác minh email để mời thành viên.",
   "verifyTooltip": "Vui lòng xác minh email để mời thành viên.",
   "invitationSent": "Đã gửi lời mời đến {email}.",
-  "roleLabel": "vai trò: {role} · {count} thiết bị",
+  "roleLabel": "vai trò: {role}, {count} thiết bị",
   "roleFor": "Vai trò của {user}",
   "removeUser": "Xoá {user}",
   "removeMemberTitle": "Xoá {user}?",
@@ -980,7 +980,7 @@
   "needsAttention": "Cần bạn chú ý",
   "review": "Xem lại",
   "hide": "Ẩn",
-  "devicesSessionsCounts": "Thiết bị: {devices} · Phiên: {sessions}",
+  "devicesSessionsCounts": "Thiết bị: {devices}, Phiên: {sessions}",
   "removeSsoTitle": "Xoá cấu hình SSO \"{slug}\"?",
   "removeSsoBody": "Các thành viên sẽ mất quyền đăng nhập SSO."
  },
@@ -1117,7 +1117,7 @@
   "comment": "bình luận",
   "comments": "bình luận",
   "nResolved": "Đã giải quyết {n}",
-  "keyboardHint": "↵ để gửi · ⇧↵ xuống dòng · @ để nhắc đến",
+  "keyboardHint": "↵ để gửi, ⇧↵ xuống dòng, @ để nhắc đến",
   "loading": "Đang tải..."
  },
  "workspaceDialog": {

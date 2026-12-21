@@ -581,7 +581,7 @@
   "divider": "ayraç",
   "done": "Tamam",
   "reset": "Sıfırla",
-  "subtitle": "Sıralamak için sürükleyin · görünürlüğü aç/kapat",
+  "subtitle": "Sıralamak için sürükleyin, görünürlüğü aç/kapat",
   "title": "Araç Çubuğunu Özelleştir",
   "visible": "görünür"
  },
@@ -889,7 +889,7 @@
   "daysAgo": "{count} gün önce",
   "backToCurrent": "Geçerli sürüme dön",
   "viewingCurrent": "Bu, geçerli sürüm. Zaman çizelgesinden daha eski bir sürüm seçtiğinizde düzenleyicide açılır.",
-  "versionsCount": "{n} sürüm · ",
+  "versionsCount": "{n} sürüm, ",
   "restoreVersion": "Bu sürümü geri yükle",
   "deselect": "Seçimi temizle",
   "close": "Kapat",
@@ -934,7 +934,7 @@
   "verifyEmailToInvite": "Üye davet etmek için lütfen e-postanızı doğrulayın.",
   "verifyTooltip": "Üye davet etmek için lütfen e-postanızı doğrulayın.",
   "invitationSent": "Davet {email} adresine gönderildi.",
-  "roleLabel": "rol: {role} · {count} cihaz",
+  "roleLabel": "rol: {role}, {count} cihaz",
   "roleFor": "{user} için rol",
   "removeUser": "{user} kişisini kaldır",
   "removeMemberTitle": "{user} kaldırılsın mı?",
@@ -980,7 +980,7 @@
   "needsAttention": "İlginizi gerektiriyor",
   "review": "İncele",
   "hide": "Gizle",
-  "devicesSessionsCounts": "Cihazlar: {devices} · Oturumlar: {sessions}",
+  "devicesSessionsCounts": "Cihazlar: {devices}, Oturumlar: {sessions}",
   "removeSsoTitle": "SSO yapılandırması \"{slug}\" silinsin mi?",
   "removeSsoBody": "Üyeler SSO ile giriş erişimini kaybeder."
  },
@@ -1117,7 +1117,7 @@
   "comment": "yorum",
   "comments": "yorum",
   "nResolved": "{n} çözüldü",
-  "keyboardHint": "↵ gönder · ⇧↵ yeni satır · @ bahset",
+  "keyboardHint": "↵ gönder, ⇧↵ yeni satır, @ bahset",
   "loading": "Yükleniyor..."
  },
  "workspaceDialog": {

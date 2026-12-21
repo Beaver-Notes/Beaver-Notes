@@ -581,7 +581,7 @@
   "divider": "разделитель",
   "done": "Готово",
   "reset": "Сбросить",
-  "subtitle": "Перетащите, чтобы изменить порядок · переключение видимости",
+  "subtitle": "Перетащите, чтобы изменить порядок, переключение видимости",
   "title": "Настройка панели инструментов",
   "visible": "видимый"
  },
@@ -889,7 +889,7 @@
   "daysAgo": "{count} дн назад",
   "backToCurrent": "К текущей версии",
   "viewingCurrent": "Это текущая версия. Выберите более раннюю на шкале времени, и она откроется в редакторе.",
-  "versionsCount": "{n} верс. · ",
+  "versionsCount": "{n} верс., ",
   "restoreVersion": "Восстановить эту версию",
   "deselect": "Снять выделение",
   "close": "Закрыть",
@@ -934,7 +934,7 @@
   "verifyEmailToInvite": "Подтвердите Email, чтобы приглашать участников.",
   "verifyTooltip": "Подтвердите Email, чтобы приглашать участников.",
   "invitationSent": "Приглашение отправлено на {email}.",
-  "roleLabel": "роль: {role} · устройств: {count}",
+  "roleLabel": "роль: {role}, устройств: {count}",
   "roleFor": "Роль для {user}",
   "removeUser": "Удалить {user}",
   "removeMemberTitle": "Удалить {user}?",
@@ -980,7 +980,7 @@
   "needsAttention": "Требует внимания",
   "review": "Проверить",
   "hide": "Скрыть",
-  "devicesSessionsCounts": "Устройства: {devices} · Сеансы: {sessions}",
+  "devicesSessionsCounts": "Устройства: {devices}, Сеансы: {sessions}",
   "removeSsoTitle": "Удалить конфигурацию SSO \"{slug}\"?",
   "removeSsoBody": "Участники потеряют возможность входа через SSO."
  },
@@ -1117,7 +1117,7 @@
   "comment": "комментарий",
   "comments": "комм.",
   "nResolved": "{n} решено",
-  "keyboardHint": "↵ отправить · ⇧↵ новая строка · @ упомянуть",
+  "keyboardHint": "↵ отправить, ⇧↵ новая строка, @ упомянуть",
   "loading": "Загрузка…"
  },
  "workspaceDialog": {

@@ -581,7 +581,7 @@
   "divider": "فاصل",
   "done": "تم",
   "reset": "إعادة تعيين",
-  "subtitle": "اسحب لإعادة الترتيب · بدّل الإظهار",
+  "subtitle": "اسحب لإعادة الترتيب، بدّل الإظهار",
   "title": "تخصيص شريط الأدوات",
   "visible": "مرئي"
  },
@@ -889,7 +889,7 @@
   "daysAgo": "قبل {count} ي",
   "backToCurrent": "العودة إلى الإصدار الحالي",
   "viewingCurrent": "هذا هو الإصدار الحالي. اختر إصدارًا سابقًا من الخط الزمني وسيُفتح في المحرر.",
-  "versionsCount": "{n} إصدار · ",
+  "versionsCount": "{n} إصدار، ",
   "restoreVersion": "استعادة هذا الإصدار",
   "deselect": "مسح التحديد",
   "close": "إغلاق",
@@ -934,7 +934,7 @@
   "verifyEmailToInvite": "يرجى التحقق من بريدك الإلكتروني لدعوة الأعضاء.",
   "verifyTooltip": "يرجى التحقق من بريدك الإلكتروني لدعوة الأعضاء.",
   "invitationSent": "تم إرسال الدعوة إلى {email}.",
-  "roleLabel": "الدور: {role} · {count} جهاز",
+  "roleLabel": "الدور: {role}، {count} جهاز",
   "roleFor": "دور {user}",
   "removeUser": "إزالة {user}",
   "removeMemberTitle": "إزالة {user}؟",
@@ -980,7 +980,7 @@
   "needsAttention": "يحتاج إلى انتباهك",
   "review": "مراجعة",
   "hide": "إخفاء",
-  "devicesSessionsCounts": "الأجهزة: {devices} · الجلسات: {sessions}",
+  "devicesSessionsCounts": "الأجهزة: {devices}، الجلسات: {sessions}",
   "removeSsoTitle": "حذف إعداد SSO \"{slug}\"؟",
   "removeSsoBody": "سيفقد الأعضاء إمكانية تسجيل الدخول عبر SSO."
  },
@@ -1117,7 +1117,7 @@
   "comment": "تعليق",
   "comments": "تعليقات",
   "nResolved": "تم حل {n}",
-  "keyboardHint": "↵ للإرسال · ⇧↵ لسطر جديد · @ للإشارة",
+  "keyboardHint": "↵ للإرسال، ⇧↵ لسطر جديد، @ للإشارة",
   "loading": "جارٍ التحميل..."
  },
  "workspaceDialog": {

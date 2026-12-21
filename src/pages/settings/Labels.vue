@@ -59,7 +59,7 @@
         >
           <div class="relative flex items-center shrink-0">
             <button
-              class="w-5 h-5 rounded-full focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-primary dark:focus:ring-offset-neutral-900"
+              class="w-5 h-5 rounded-full focus:outline-hidden focus:ring-2 focus:ring-offset-1 focus:ring-primary dark:focus:ring-offset-neutral-900"
               :style="{ backgroundColor: labelStore.getColor(name) || primaryColor }"
               :aria-label="`Change color for ${name}`"
               :aria-expanded="openPopoverFor === name"
@@ -106,7 +106,7 @@
           <input
             type="text"
             :value="name"
-            class="flex-1 min-w-0 text-sm font-medium text-neutral-700 dark:text-neutral-200 bg-transparent border-none rounded px-1.5 py-1 focus:outline-none focus:ring-1 focus:ring-primary focus:bg-white dark:focus:bg-neutral-950"
+            class="flex-1 min-w-0 text-sm font-medium text-neutral-700 dark:text-neutral-200 bg-transparent border-none rounded px-1.5 py-1 focus:outline-hidden focus:ring-1 focus:ring-primary focus:bg-white dark:focus:bg-neutral-950"
             :aria-label="`Rename label ${name}`"
             @keydown.enter="$event.target.blur()"
             @blur="commitRename(name, $event.target.value)"

@@ -581,7 +581,7 @@
   "divider": "divisor",
   "done": "Concluído",
   "reset": "Redefinir",
-  "subtitle": "Arraste para reordenar · alternar visibilidade",
+  "subtitle": "Arraste para reordenar, alternar visibilidade",
   "title": "Personalizar barra de ferramentas",
   "visible": "visível"
  },
@@ -889,7 +889,7 @@
   "daysAgo": "há {count} d",
   "backToCurrent": "Voltar para a versão atual",
   "viewingCurrent": "Esta é a versão atual. Escolha uma anterior na linha do tempo e ela abrirá no editor.",
-  "versionsCount": "{n} versões · ",
+  "versionsCount": "{n} versões, ",
   "restoreVersion": "Restaurar esta versão",
   "deselect": "Limpar seleção",
   "close": "Fechar",
@@ -934,7 +934,7 @@
   "verifyEmailToInvite": "Verifique seu e-mail para convidar membros.",
   "verifyTooltip": "Verifique seu e-mail para convidar membros.",
   "invitationSent": "Convite enviado para {email}.",
-  "roleLabel": "função: {role} · {count} dispositivos",
+  "roleLabel": "função: {role}, {count} dispositivos",
   "roleFor": "Função de {user}",
   "removeUser": "Remover {user}",
   "removeMemberTitle": "Remover {user}?",
@@ -980,7 +980,7 @@
   "needsAttention": "Precisa da sua atenção",
   "review": "Revisar",
   "hide": "Ocultar",
-  "devicesSessionsCounts": "Dispositivos: {devices} · Sessões: {sessions}",
+  "devicesSessionsCounts": "Dispositivos: {devices}, Sessões: {sessions}",
   "removeSsoTitle": "Excluir a configuração de SSO \"{slug}\"?",
   "removeSsoBody": "Os membros perderão o acesso de login SSO."
  },
@@ -1117,7 +1117,7 @@
   "comment": "comentário",
   "comments": "comentários",
   "nResolved": "{n} resolvidos",
-  "keyboardHint": "↵ para enviar · ⇧↵ para nova linha · @ para mencionar",
+  "keyboardHint": "↵ para enviar, ⇧↵ para nova linha, @ para mencionar",
   "loading": "Carregando..."
  },
  "workspaceDialog": {

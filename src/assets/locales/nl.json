@@ -581,7 +581,7 @@
   "divider": "scheiding",
   "done": "Gereed",
   "reset": "Resetten",
-  "subtitle": "Sleep om te herordenen · zichtbaarheid in-/uitschakelen",
+  "subtitle": "Sleep om te herordenen, zichtbaarheid in-/uitschakelen",
   "title": "Werkbalk aanpassen",
   "visible": "zichtbaar"
  },
@@ -889,7 +889,7 @@
   "daysAgo": "{count} d geleden",
   "backToCurrent": "Terug naar de huidige versie",
   "viewingCurrent": "Dit is de huidige versie. Kies een eerdere versie op de tijdlijn; deze opent in de editor.",
-  "versionsCount": "{n} versies · ",
+  "versionsCount": "{n} versies, ",
   "restoreVersion": "Deze versie herstellen",
   "deselect": "Selectie wissen",
   "close": "Sluiten",
@@ -934,7 +934,7 @@
   "verifyEmailToInvite": "Verifieer je e-mail om leden uit te nodigen.",
   "verifyTooltip": "Verifieer je e-mail om leden uit te nodigen.",
   "invitationSent": "Uitnodiging verzonden naar {email}.",
-  "roleLabel": "rol: {role} · {count} apparaten",
+  "roleLabel": "rol: {role}, {count} apparaten",
   "roleFor": "Rol van {user}",
   "removeUser": "{user} verwijderen",
   "removeMemberTitle": "{user} verwijderen?",
@@ -980,7 +980,7 @@
   "needsAttention": "Vereist je aandacht",
   "review": "Controleren",
   "hide": "Verbergen",
-  "devicesSessionsCounts": "Apparaten: {devices} · Sessies: {sessions}",
+  "devicesSessionsCounts": "Apparaten: {devices}, Sessies: {sessions}",
   "removeSsoTitle": "SSO-configuratie \"{slug}\" verwijderen?",
   "removeSsoBody": "Leden verliezen de toegang tot SSO-aanmelding."
  },
@@ -1117,7 +1117,7 @@
   "comment": "reactie",
   "comments": "reacties",
   "nResolved": "{n} opgelost",
-  "keyboardHint": "↵ om te versturen · ⇧↵ voor nieuwe regel · @ om te vermelden",
+  "keyboardHint": "↵ om te versturen, ⇧↵ voor nieuwe regel, @ om te vermelden",
   "loading": "Laden..."
  },
  "workspaceDialog": {

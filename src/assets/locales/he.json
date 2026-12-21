@@ -540,7 +540,7 @@
  },
  "toolbarCustomizer": {
   "title": "התאמה אישית של סרגל הכלים",
-  "subtitle": "גררו לשינוי סדר · החליפו הצגה",
+  "subtitle": "גררו לשינוי סדר, החליפו הצגה",
   "reset": "איפוס",
   "divider": "מפריד",
   "visible": "מוצג",
@@ -821,7 +821,7 @@
   "daysAgo": "לפני {count} ימים",
   "backToCurrent": "חזרה לגרסה הנוכחית",
   "viewingCurrent": "זו הגרסה הנוכחית. בחרו גרסה מוקדמת יותר בציר הזמן והיא תיפתח בעורך.",
-  "versionsCount": "{n} גרסאות · ",
+  "versionsCount": "{n} גרסאות, ",
   "restoreVersion": "שחזור גרסה זו",
   "deselect": "ניקוי הבחירה",
   "close": "סגירה",
@@ -866,7 +866,7 @@
   "verifyEmailToInvite": "אמת את הדוא״ל שלך כדי להזמין חברים.",
   "verifyTooltip": "אמת את הדוא״ל שלך כדי להזמין חברים.",
   "invitationSent": "ההזמנה נשלחה אל {email}.",
-  "roleLabel": "תפקיד: {role} · {count} מכשירים",
+  "roleLabel": "תפקיד: {role}, {count} מכשירים",
   "roleFor": "תפקיד עבור {user}",
   "removeUser": "הסרת {user}",
   "removeMemberTitle": "להסיר את {user}?",
@@ -912,7 +912,7 @@
   "needsAttention": "דורש את תשומת הלב שלך",
   "review": "בדיקה",
   "hide": "הסתרה",
-  "devicesSessionsCounts": "מכשירים: {devices} · סשנים: {sessions}",
+  "devicesSessionsCounts": "מכשירים: {devices}, סשנים: {sessions}",
   "removeSsoTitle": "למחוק את הגדרת SSO \"{slug}\"?",
   "removeSsoBody": "החברים יאבדו את אפשרות הכניסה דרך SSO."
  },
@@ -1039,7 +1039,7 @@
   "comment": "תגובה",
   "comments": "תגובות",
   "nResolved": "{n} נפתרו",
-  "keyboardHint": "↵ לשליחה · ⇧↵ לשורה חדשה · @ לאזכור"
+  "keyboardHint": "↵ לשליחה, ⇧↵ לשורה חדשה, @ לאזכור"
  },
  "workspaceDialog": {
   "create": "יצירה",

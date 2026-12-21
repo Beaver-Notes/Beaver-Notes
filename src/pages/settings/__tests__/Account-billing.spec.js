@@ -8,6 +8,14 @@ const ctl = vi.hoisted(() => ({
   storage: null,
   routeQuery: {},
 }));
+const imageCtl = vi.hoisted(() => ({
+  getAccountImageObjectUrl: vi.fn(async () => null),
+}));
+vi.mock('@/lib/api/images', () => ({
+  getAccountImageObjectUrl: (...args) => imageCtl.getAccountImageObjectUrl(...args),
+  uploadAccountImage: vi.fn(async () => ({ hasImage: true })),
+  deleteAccountImage: vi.fn(async () => ({ hasImage: false })),
+}));
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: ctl.routeQuery }),
@@ -68,7 +76,10 @@ vi.mock('@/composable/useSettingsAccount', () => ({
     loadingSessions: ref(false),
     loadSessions: vi.fn(),
     revokeSession: vi.fn(),
-    exportAccountData: vi.fn(),
+    exportWorkspaces: ref([]),
+    exportFormats: ref({ markdown: false, json: false, html: false, backup: false }),
+    exportDialogOpen: ref(false),
+    openAccountExport: vi.fn(),
     triggerSeed: vi.fn(),
     saveServerUrl: vi.fn(),
     resetServerUrl: vi.fn(),
@@ -77,6 +88,7 @@ vi.mock('@/composable/useSettingsAccount', () => ({
 }));
 
 import Account from '../Account.vue';
+import { clearIndex, saveIndex } from '@/lib/accounts-index';
 
 describe('Account paywall CTA (mounted)', () => {
   const reasons = [];
@@ -87,6 +99,8 @@ describe('Account paywall CTA (mounted)', () => {
     ctl.storage = null;
     ctl.routeQuery = {};
     reasons.length = 0;
+    imageCtl.getAccountImageObjectUrl.mockReset();
+    imageCtl.getAccountImageObjectUrl.mockResolvedValue(null);
     emitter.on('show-paywall', onPaywall);
   });
 
@@ -99,6 +113,10 @@ describe('Account paywall CTA (mounted)', () => {
       global: {
         stubs: {
           'ui-input': true,
+          'ui-user-avatar': {
+            props: ['name', 'src', 'size'],
+            template: '<span data-testid="user-avatar" :data-src="src" />',
+          },
           'ui-button': { template: '<button data-testid="primary-cta"><slot /></button>' },
           'ui-modal': { template: '<div><slot /></div>' },
           'ui-card': { template: '<div><slot /></div>' },
@@ -140,6 +158,16 @@ describe('Account paywall CTA (mounted)', () => {
     expect(w.find('[data-testid="storage-quota-warning"]').exists()).toBe(false);
   });
 
+  it('shows the storage meter when the plan includes cloud storage', async () => {
+    ctl.paid = true;
+    ctl.storage = { usedBytes: 125 * 1024 ** 3, quotaBytes: 125 * 1024 ** 3 };
+    const w = mountAccount();
+    await flushPromises();
+    expect(w.vm.hasCloudStorage).toBe(true);
+    expect(w.text()).toContain('125.0');
+    expect(w.text()).not.toContain('No cloud storage');
+  });
+
   it('deep link ?upgrade=pro lands on the paywall', async () => {
     ctl.routeQuery = { upgrade: 'pro' };
     mountAccount();
@@ -154,5 +182,31 @@ describe('Account paywall CTA (mounted)', () => {
     expect(cta.exists()).toBe(true);
     await cta.trigger('click');
     expect(reasons).toEqual(['sync']);
+  });
+
+  it('shows cached profile images on other-account rows', async () => {
+    await clearIndex();
+    await saveIndex({
+      accounts: [
+        { id: 'u1', email: 'me@test.test', subscription: { plan: 'pro' }, workspaces: [] },
+        { id: 'u2', email: 'other@test.test', subscription: { plan: 'pro' }, workspaces: [] },
+      ],
+      activeAccountId: 'u1',
+    });
+    imageCtl.getAccountImageObjectUrl.mockImplementation(async (id) =>
+      id === 'u2' ? 'blob:other-avatar' : null,
+    );
+    const w = mountAccount();
+    await flushPromises();
+    await vi.waitFor(() =>
+      expect(
+        w.find('[data-testid="account-manager-option"] [data-testid="user-avatar"]').attributes('data-src'),
+      ).toBe('blob:other-avatar'),
+    );
+    expect(imageCtl.getAccountImageObjectUrl).toHaveBeenCalledWith('u2', {
+      baseUrl: 'https://api.test',
+      accountId: 'u1',
+    });
+    await clearIndex();
   });
 });

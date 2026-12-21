@@ -581,7 +581,7 @@
   "divider": "Trennlinie",
   "done": "Fertig",
   "reset": "Zurücksetzen",
-  "subtitle": "Ziehen zum Neuanordnen · Sichtbarkeit umschalten",
+  "subtitle": "Ziehen zum Neuanordnen, Sichtbarkeit umschalten",
   "title": "Toolbar anpassen",
   "visible": "sichtbar"
  },
@@ -889,7 +889,7 @@
   "daysAgo": "vor {count} Tg.",
   "backToCurrent": "Zurück zur aktuellen Version",
   "viewingCurrent": "Dies ist die aktuelle Version. Wählen Sie eine frühere auf der Zeitleiste aus, und sie öffnet sich im Editor.",
-  "versionsCount": "{n} Versionen · ",
+  "versionsCount": "{n} Versionen, ",
   "restoreVersion": "Diese Version wiederherstellen",
   "deselect": "Auswahl aufheben",
   "close": "Schließen",
@@ -934,7 +934,7 @@
   "verifyEmailToInvite": "Bitte verifizieren Sie Ihre E-Mail-Adresse, um Mitglieder einzuladen.",
   "verifyTooltip": "Bitte verifizieren Sie Ihre E-Mail-Adresse, um Mitglieder einzuladen.",
   "invitationSent": "Einladung an {email} gesendet.",
-  "roleLabel": "Rolle: {role} · {count} Geräte",
+  "roleLabel": "Rolle: {role}, {count} Geräte",
   "roleFor": "Rolle für {user}",
   "removeUser": "{user} entfernen",
   "removeMemberTitle": "{user} entfernen?",
@@ -980,7 +980,7 @@
   "needsAttention": "Braucht Ihre Aufmerksamkeit",
   "review": "Prüfen",
   "hide": "Ausblenden",
-  "devicesSessionsCounts": "Geräte: {devices} · Sitzungen: {sessions}",
+  "devicesSessionsCounts": "Geräte: {devices}, Sitzungen: {sessions}",
   "removeSsoTitle": "SSO-Konfiguration \"{slug}\" löschen?",
   "removeSsoBody": "Mitglieder verlieren den Zugriff auf die SSO-Anmeldung."
  },
@@ -1117,7 +1117,7 @@
   "comment": "Kommentar",
   "comments": "Kommentare",
   "nResolved": "{n} aufgelöst",
-  "keyboardHint": "↵ zum Senden · ⇧↵ für neue Zeile · @ zum Erwähnen",
+  "keyboardHint": "↵ zum Senden, ⇧↵ für neue Zeile, @ zum Erwähnen",
   "loading": "Wird geladen…"
  },
  "workspaceDialog": {

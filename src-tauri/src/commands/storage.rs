@@ -253,11 +253,19 @@ fn load_store_root_inner(
 }
 
 fn pick_pool(name: &str, app: &AppHandle, state: &AppState) -> Result<crate::db::DbPool, AppError> {
-    match allowed_store_name(name)? {
+    pick_normalized_pool(allowed_store_name(name)?, app, state)
+}
+
+fn pick_normalized_pool(
+    store_name: &'static str,
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<crate::db::DbPool, AppError> {
+    match store_name {
         SETTINGS_STORE => Ok(settings_pool(app, state)?),
         DATA_STORE => Ok(data_pool(app, state)?),
         _ => Err(AppError::Other(format!(
-            r#"[storage] blocked access to unknown store: "{name}""#
+            r#"[storage] blocked access to unknown store: "{store_name}""#
         ))),
     }
 }
@@ -457,6 +465,25 @@ fn storage_set_value(
         flattened = encrypted;
     }
     crate::db::db_replace_all(&pool, flattened, db_key)?;
+    Ok(())
+}
+
+// Normalizes here too so the write path cannot diverge from cache invalidation.
+fn storage_set_and_invalidate(
+    state: &AppState,
+    pool: crate::db::DbPool,
+    name: String,
+    key: String,
+    value: Value,
+    app_key: Option<[u8; 32]>,
+    key_id: String,
+) -> Result<(), AppError> {
+    let store_name = allowed_store_name(&name)?;
+    let is_settings = store_name == SETTINGS_STORE;
+    storage_set_value(pool, store_name.to_string(), key, value, app_key, key_id)?;
+    if is_settings {
+        invalidate_settings_cache(state);
+    }
     Ok(())
 }
 
@@ -670,24 +697,25 @@ pub(crate) async fn storage_replace(
     data: RawJson,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    if name == SETTINGS_STORE || name == "settings" {
+    let store_name = allowed_store_name(&name)?;
+    if store_name == SETTINGS_STORE {
         let flat = flatten_store_value(data.0.clone());
-        for k in ["syncPath", "defaultPath", "default-path"] {
+        for k in ["syncPath", "syncParentFolderPath", "defaultPath", "default-path"] {
             if let Some(v) = flat.get(k).and_then(|x| x.as_str()) {
                 let state = app.state::<AppState>();
                 ensure_settings_path_approved(&app, state.inner(), k, v)?;
             }
         }
     }
-    let pool = pick_pool(&name, &app, &state)?;
-    let is_settings = name == SETTINGS_STORE;
+    let pool = pick_normalized_pool(store_name, &app, &state)?;
+    let is_settings = store_name == SETTINGS_STORE;
     let app = app.clone();
 
     tokio::task::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let _barrier = write_barrier();
         let (app_key, key_id) = keyed_write(state.inner())?;
-        storage_replace_value(pool, name, data.0, app_key, key_id)
+        storage_replace_value(pool, store_name.to_string(), data.0, app_key, key_id)
     })
     .await
     .map_err(|e| AppError::Other(e.to_string()))??;
@@ -885,29 +913,25 @@ pub(crate) async fn storage_set(
     value: RawJson,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    if (name == SETTINGS_STORE || name == "settings")
-        && matches!(key.as_str(), "syncPath" | "defaultPath" | "default-path")
+    let store_name = allowed_store_name(&name)?;
+    if store_name == SETTINGS_STORE
+        && matches!(key.as_str(), "syncPath" | "syncParentFolderPath" | "defaultPath" | "default-path")
     {
         if let Some(s) = value.0.as_str() {
             ensure_settings_path_approved(&app, state.inner(), &key, s)?;
         }
     }
-    let pool = pick_pool(&name, &app, &state)?;
-    let is_settings = name == SETTINGS_STORE;
+    let pool = pick_normalized_pool(store_name, &app, &state)?;
     let app = app.clone();
 
     tokio::task::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let _barrier = write_barrier();
         let (app_key, key_id) = keyed_write(state.inner())?;
-        storage_set_value(pool, name, key, value.0, app_key, key_id)
+        storage_set_and_invalidate(state.inner(), pool, name, key, value.0, app_key, key_id)
     })
     .await
     .map_err(|e| AppError::Other(e.to_string()))??;
-
-    if is_settings {
-        invalidate_settings_cache(state.inner());
-    }
     Ok(())
 }
 
@@ -921,15 +945,16 @@ pub(crate) async fn storage_delete(
     key: String,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    let pool = pick_pool(&name, &app, &state)?;
-    let is_settings = name == SETTINGS_STORE;
+    let store_name = allowed_store_name(&name)?;
+    let pool = pick_normalized_pool(store_name, &app, &state)?;
+    let is_settings = store_name == SETTINGS_STORE;
     let app = app.clone();
 
     tokio::task::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let _barrier = write_barrier();
         let (app_key, key_id) = keyed_write(state.inner())?;
-        storage_delete_value(pool, name, key, app_key, key_id)
+        storage_delete_value(pool, store_name.to_string(), key, app_key, key_id)
     })
     .await
     .map_err(|e| AppError::Other(e.to_string()))??;
@@ -1077,6 +1102,48 @@ mod tests {
             Some("7"),
             "the live cursor must be unchanged"
         );
+    }
+
+    #[test]
+    fn settings_alias_write_invalidates_cache() {
+        let root = unique_temp_dir("beaver-notes-settings-alias-cache");
+        let _ = fs::create_dir_all(&root);
+        let state = AppState::new(root.clone(), root.clone(), Some(root.clone()));
+        let pool = crate::db::open_pool(&root.join("settings.db")).expect("pool");
+        crate::db::db_set(&pool, "theme", "\"dark\"", None).expect("seed settings row");
+        state
+            .settings_cache
+            .write()
+            .expect("settings cache")
+            .insert("theme".to_string(), Some("dark".to_string()));
+
+        storage_set_and_invalidate(
+            &state,
+            pool.clone(),
+            "settings".to_string(),
+            "theme".to_string(),
+            json!("light"),
+            None,
+            "kid1".to_string(),
+        )
+        .expect("write through the JS settings store alias");
+
+        assert!(
+            state
+                .settings_cache
+                .read()
+                .expect("settings cache")
+                .is_empty(),
+            "a write through the JS \"settings\" alias must clear the settings read cache"
+        );
+        assert_eq!(
+            crate::db::db_get(&pool, "theme", None)
+                .expect("read settings row")
+                .as_deref(),
+            Some("\"light\""),
+            "the alias write must land in the settings store"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     fn unique_temp_dir(prefix: &str) -> PathBuf {

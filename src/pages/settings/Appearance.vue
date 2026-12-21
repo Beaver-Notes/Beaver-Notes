@@ -1,5 +1,25 @@
 <template>
   <div class="general mb-14 w-full max-w-xl space-y-6">
+    <p
+      v-if="settingsError"
+      role="alert"
+      class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+    >
+      <span>{{ settingsError }}</span>
+      <button
+        v-if="canRetrySettings"
+        type="button"
+        :disabled="retryingSettings"
+        class="rounded-lg border border-current px-3 py-1 text-xs font-medium disabled:opacity-60"
+        @click="retrySettings"
+      >
+        {{
+          retryingSettings
+            ? translations.settings?.retrying || 'Retrying…'
+            : translations.settings?.retry || 'Retry'
+        }}
+      </button>
+    </p>
     <!-- Theme picker -->
     <div class="space-y-3">
       <h3 class="text-sm font-semibold text-neutral-800 dark:text-neutral-200">
@@ -12,13 +32,14 @@
             name="theme"
             value="light"
             class="peer sr-only"
-            :checked="theme.currentTheme.value === 'light'"
-            @change="theme.setTheme('light')"
+            :checked="state.theme === 'light'"
+            :disabled="isPending('theme')"
+            @change="setTheme('light')"
           />
           <div
             class="relative w-full h-[84px] sm:h-[96px] rounded-2xl border-2 overflow-hidden bg-[#f4f4f6] transition-colors"
             :class="
-              theme.currentTheme.value === 'light'
+              state.theme === 'light'
                 ? 'ring-2 ring-primary'
                 : 'border-neutral-200 dark:border-neutral-700'
             "
@@ -35,7 +56,7 @@
           <span
             class="mt-1.5 block text-xs sm:text-sm font-medium text-center"
             :class="
-              theme.currentTheme.value === 'light'
+              state.theme === 'light'
                 ? 'text-primary'
                 : 'text-neutral-600 dark:text-neutral-400'
             "
@@ -49,13 +70,14 @@
             name="theme"
             value="dark"
             class="peer sr-only"
-            :checked="theme.currentTheme.value === 'dark'"
-            @change="theme.setTheme('dark')"
+            :checked="state.theme === 'dark'"
+            :disabled="isPending('theme')"
+            @change="setTheme('dark')"
           />
           <div
             class="relative w-full h-[84px] sm:h-[96px] rounded-2xl border-2 overflow-hidden bg-[#3c3c3c] transition-colors"
             :class="
-              theme.currentTheme.value === 'dark'
+              state.theme === 'dark'
                 ? 'ring-2 ring-primary'
                 : 'border-neutral-200 dark:border-neutral-700'
             "
@@ -72,7 +94,7 @@
           <span
             class="mt-1.5 block text-xs sm:text-sm font-medium text-center"
             :class="
-              theme.currentTheme.value === 'dark'
+              state.theme === 'dark'
                 ? 'text-primary'
                 : 'text-neutral-600 dark:text-neutral-400'
             "
@@ -86,13 +108,14 @@
             name="theme"
             value="system"
             class="peer sr-only"
-            :checked="theme.currentTheme.value === 'system'"
-            @change="theme.setTheme('system')"
+            :checked="state.theme === 'system'"
+            :disabled="isPending('theme')"
+            @change="setTheme('system')"
           />
           <div
             class="relative w-full h-[84px] sm:h-[96px] rounded-2xl border-2 overflow-hidden flex transition-colors"
             :class="
-              theme.currentTheme.value === 'system'
+              state.theme === 'system'
                 ? 'ring-2 ring-primary'
                 : 'border-neutral-200 dark:border-neutral-700'
             "
@@ -119,7 +142,7 @@
           <span
             class="mt-1.5 block text-xs sm:text-sm font-medium text-center"
             :class="
-              theme.currentTheme.value === 'system'
+              state.theme === 'system'
                 ? 'text-primary'
                 : 'text-neutral-600 dark:text-neutral-400'
             "
@@ -141,11 +164,12 @@
             v-for="c in accentColors"
             :key="c.key"
             type="button"
-            class="w-8 h-8 rounded-full transition focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary dark:focus:ring-offset-neutral-900"
+            class="w-8 h-8 rounded-full transition focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-primary dark:focus:ring-offset-neutral-900"
             :class="c.class"
             :aria-label="c.label"
             :aria-pressed="state.accentColor === c.key"
             :title="c.label"
+            :disabled="isPending('accentColor')"
             @click="setColor(c.key)"
           >
             <span
@@ -196,14 +220,15 @@
         >
           <button
             type="button"
-            class="relative w-full h-[84px] sm:h-[96px] flex items-center justify-center rounded-2xl border-2 transition focus:outline-none"
+            class="relative w-full h-[84px] sm:h-[96px] flex items-center justify-center rounded-2xl border-2 transition focus:outline-hidden"
             :class="
-              String(state.zoomLevel) === opt.key
+              isZoomSelected(opt)
                 ? 'ring-primary'
                 : 'border'
             "
-            :aria-pressed="String(state.zoomLevel) === opt.key"
-            @click="setZoom(Number(opt.key))"
+            :aria-pressed="isZoomSelected(opt)"
+            :disabled="isPending('zoomLevel')"
+            @click="setZoom(opt.s)"
           >
             <span
               class="font-bold leading-none tabular-nums text-neutral-900 dark:text-white"
@@ -214,7 +239,7 @@
           <span
             class="mt-1.5 block text-xs sm:text-sm font-medium text-center"
             :class="
-              String(state.zoomLevel) === opt.key
+              isZoomSelected(opt)
                 ? 'text-primary'
                 : 'text-neutral-600 dark:text-neutral-400'
             "
@@ -233,10 +258,10 @@
       >
         <ui-select
           id="appearance-font"
-          v-model="state.selectedFont"
+          :model-value="state.selectedFont"
           class="w-full"
           :search="true"
-          @change="updateFont"
+          @update:model-value="updateFont"
         >
           <optgroup>
             <option
@@ -270,9 +295,9 @@
       >
         <ui-select
           id="appearance-code-font"
-          v-model="state.selectedCodeFont"
+          :model-value="state.selectedCodeFont"
           class="w-full"
-          @change="updateCodeFont"
+          @update:model-value="updateCodeFont"
         >
           <option value="Anonymous Pro" class="anonymous-pro">
             Anonymous Pro
@@ -298,7 +323,11 @@
         :label="translations.appearance.clearFont || 'Softer text in dark mode'"
         description="Use a lighter gray for text in dark mode. Easier on OLED screens."
       >
-        <ui-switch id="appearance-clear-font" v-model="ClearFontChecked" />
+        <ui-switch
+          id="appearance-clear-font"
+          v-model="ClearFontChecked"
+          :disabled="isPending('selectedDarkText')"
+        />
       </settings-row>
 
       <settings-row
@@ -309,7 +338,19 @@
         <ui-switch
           id="appearance-reduced-motion"
           v-model="reducedMotion"
-          @change="toggleReducedMotion"
+          :disabled="isPending('reducedMotion')"
+        />
+      </settings-row>
+
+      <settings-row
+        control-id="appearance-high-contrast"
+        :label="translations.appearance.highContrast || 'High Contrast'"
+        description="Increase contrast for text and interface borders."
+      >
+        <ui-switch
+          id="appearance-high-contrast"
+          v-model="highContrast"
+          :disabled="isPending('highContrast')"
         />
       </settings-row>
 
@@ -321,8 +362,8 @@
       >
         <ui-switch
           id="appearance-menubar"
-          v-model="visibilityMenubar"
-          @change="toggleVisibilityOfMenubar"
+          v-model="menubarVisible"
+          :disabled="isPending('menubarHidden')"
         />
       </settings-row>
     </settings-group>
@@ -362,25 +403,11 @@
 </template>
 
 <script>
-import { shallowReactive, onMounted, computed, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { useTranslations } from '@/composable/useTranslations';
-import { useTheme } from '@/composable/theme';
-import {
-  DEFAULT_UI_FONT_STACK,
-  getSettingSync,
-  setSetting,
-} from '@/lib/settings';
-import {
-  formatZoomLevel,
-  getStoredZoomLevel,
-  setStoredZoomLevel,
-} from '@/utils/ui/zoom';
-import { useAppStore } from '@/store/app';
-import {
-  getSystemFonts,
-  setMenuVisibility,
-  setReducedMotion,
-} from '@/lib/native/app';
+import { SETTINGS_SCHEMA } from '@/lib/settings-schema';
+import { useSettingsStore } from '@/store/settings';
+import { getSystemFonts } from '@/lib/native/app';
 import { isMacOSRuntime } from '@/lib/tauri/runtime';
 import { backend } from '@/lib/tauri-bridge';
 import {
@@ -409,6 +436,8 @@ import androidDarkOutlineImg from '@/assets/images/app-icons/android-darkoutline
 import androidFeltImg from '@/assets/images/app-icons/android-felt.webp';
 import androidRainbowImg from '@/assets/images/app-icons/android-rainbow.webp';
 
+const DEFAULT_UI_FONT_STACK = SETTINGS_SCHEMA.selectedFont.defaultValue;
+
 export default {
   components: { SettingsGroup, SettingsRow },
   setup() {
@@ -422,49 +451,54 @@ export default {
         raw,
       );
     }
-    const appStore = useAppStore();
 
-    const theme = useTheme();
+    const settings = useSettingsStore();
+    // The store owns the values: the controls read/write it directly, so
+    // there is no second mutable snapshot that can drift from SQLite.
+    const state = settings.values;
+    const pending = reactive(new Set());
+    const saveError = ref('');
+    const settingsError = computed(
+      () => saveError.value || settings.loadError || settings.lastError || '',
+    );
+    const canRetrySettings = computed(() => settings.loadFailed);
+    const retryingSettings = ref(false);
 
-    const rawAccent = getSettingSync('colorScheme');
-    const state = shallowReactive({
-      accentColor: rawAccent === 'light' ? 'amber' : rawAccent,
-      zoomLevel: formatZoomLevel(getStoredZoomLevel()),
-      directionPreference: getSettingSync('directionPreference'),
-      selectedFont: getSettingSync('selectedFont'),
-      selectedCodeFont: getSettingSync('selectedCodeFont'),
-    });
-    if (rawAccent === 'light')
-      void setSetting('colorScheme', 'amber').catch((err) =>
-        console.warn('[settings] write failed:', err?.message || err),
-      );
+    async function retrySettings() {
+      if (retryingSettings.value) return;
+      retryingSettings.value = true;
+      try {
+        await settings.retryLoad();
+      } finally {
+        retryingSettings.value = false;
+      }
+    }
+
+    function isPending(key) {
+      return pending.has(key);
+    }
+
+    async function persist(key, value) {
+      saveError.value = '';
+      pending.add(key);
+      try {
+        await settings.set(key, value);
+      } catch (err) {
+        saveError.value = err?.message || String(err);
+        console.warn('[settings] write failed:', saveError.value);
+      } finally {
+        pending.delete(key);
+      }
+    }
 
     const isMacOS = computed(() => isMacOSRuntime());
 
     const ClearFontChecked = computed({
-      get: () => getSettingSync('selectedDarkText') === '#CCCCCC',
+      get: () => state.selectedDarkText === '#CCCCCC',
       set: (value) => {
-        void setSetting('selectedDarkText', value ? '#CCCCCC' : 'white').catch(
-          (err) => console.warn('[settings] write failed:', err?.message || err),
-        );
-        document.documentElement.style.setProperty(
-          '--selected-dark-text',
-          value ? '#CCCCCC' : 'white',
-        );
+        void persist('selectedDarkText', value ? '#CCCCCC' : 'white');
       },
     });
-
-    const THEME_COLOR_CLASSES = [
-      'red',
-      'amber',
-      'green',
-      'blue',
-      'purple',
-      'pink',
-      'neutral',
-      'light',
-      'dark',
-    ];
 
     const accentColors = [
       { key: 'red', label: 'Red', class: 'bg-red-500' },
@@ -476,37 +510,33 @@ export default {
       { key: 'neutral', label: 'Neutral', class: 'bg-neutral-400' },
     ];
 
-    const setColor = (color) => {
-      const root = document.documentElement;
-      [...root.classList].forEach((cls) => {
-        if (THEME_COLOR_CLASSES.includes(cls)) {
-          root.classList.remove(cls);
-        }
-      });
-      root.classList.add(color);
-      // 'dark' is also the dark-mode class; clearing accent classes removes it.
-      if (theme.isDark()) root.classList.add('dark');
-      state.accentColor = color;
-      void setSetting('colorScheme', color).catch((err) =>
-        console.warn('[settings] write failed:', err?.message || err),
-      );
-    };
+    function setColor(color) {
+      return persist('accentColor', color);
+    }
 
-    const visibilityMenubar = computed({
-      get: () => getSettingSync('visibilityMenubar'),
-      set: (val) => {
-        void setSetting('visibilityMenubar', val).catch((err) =>
-          console.warn('[settings] write failed:', err?.message || err),
-        );
+    function setTheme(themeName) {
+      return persist('theme', themeName);
+    }
+
+    // The switch says "show the menu bar"; storage keeps the hidden meaning.
+    const menubarVisible = computed({
+      get: () => !state.menubarHidden,
+      set: (visible) => {
+        void persist('menubarHidden', !visible);
       },
     });
 
     const reducedMotion = computed({
-      get: () => getSettingSync('reducedMotion'),
-      set: (val) => {
-        void setSetting('reducedMotion', val).catch((err) =>
-          console.warn('[settings] write failed:', err?.message || err),
-        );
+      get: () => state.reducedMotion,
+      set: (value) => {
+        void persist('reducedMotion', value);
+      },
+    });
+
+    const highContrast = computed({
+      get: () => state.highContrast,
+      set: (value) => {
+        void persist('highContrast', value);
       },
     });
 
@@ -539,68 +569,22 @@ export default {
       }
     });
 
-    onMounted(() => {
-      document.documentElement.style.setProperty(
-        '--selected-font',
-        state.selectedFont,
-      );
-      document.documentElement.style.setProperty(
-        '--selected-font-code',
-        state.selectedCodeFont,
-      );
-      document.documentElement.dir = state.directionPreference;
-    });
+    function updateFont(font) {
+      void persist('selectedFont', font);
+    }
 
-    const toggleVisibilityOfMenubar = async () => {
-      await setMenuVisibility(!getSettingSync('visibilityMenubar'));
-    };
+    function updateCodeFont(font) {
+      void persist('selectedCodeFont', font);
+    }
 
-    const toggleReducedMotion = async (val) => {
-      const enabled =
-        typeof val === 'boolean' ? val : !getSettingSync('reducedMotion');
-      document.documentElement.classList.toggle(
-        'prefers-reduced-motion',
-        enabled,
-      );
-      void setReducedMotion(enabled).catch(() => {});
-    };
+    function isZoomSelected(opt) {
+      return Math.abs(Number(state.zoomLevel) - opt.s) < 0.005;
+    }
 
-    const toggleDirectionPreference = () => {
-      state.directionPreference =
-        state.directionPreference === 'rtl' ? 'ltr' : 'rtl';
-      void setSetting('directionPreference', state.directionPreference).catch(
-        (err) => console.warn('[settings] write failed:', err?.message || err),
-      );
-      document.documentElement.dir = state.directionPreference;
-    };
+    function setZoom(newZoomLevel) {
+      void persist('zoomLevel', Number(newZoomLevel));
+    }
 
-    const updateFont = () => {
-      void setSetting('selectedFont', state.selectedFont).catch((err) =>
-        console.warn('[settings] write failed:', err?.message || err),
-      );
-      document.documentElement.style.setProperty(
-        '--selected-font',
-        state.selectedFont,
-      );
-    };
-
-    const updateCodeFont = () => {
-      void setSetting('selectedCodeFont', state.selectedCodeFont).catch((err) =>
-        console.warn('[settings] write failed:', err?.message || err),
-      );
-      document.documentElement.style.setProperty(
-        '--selected-font-code',
-        state.selectedCodeFont,
-      );
-    };
-
-    const setZoom = async (newZoomLevel) => {
-      try {
-        state.zoomLevel = await setStoredZoomLevel(newZoomLevel);
-      } catch (err) {
-        console.warn('[settings] zoom write failed:', err?.message || err);
-      }
-    };
     const isDesktopRuntime = backend.isDesktopRuntime();
     const isMobileRuntime = backend.isMobileRuntime();
     const isIOSRuntime = backend.isIOSRuntime();
@@ -692,26 +676,29 @@ export default {
 
     return {
       state,
-      theme,
+      settingsError,
+      canRetrySettings,
+      retryingSettings,
+      retrySettings,
+      isPending,
       translations,
       tr,
       fmt,
       ClearFontChecked,
-      visibilityMenubar,
-      toggleVisibilityOfMenubar,
+      menubarVisible,
       reducedMotion,
-      toggleReducedMotion,
+      highContrast,
       isMacOS,
       isDesktopRuntime,
-      toggleDirectionPreference,
+      setTheme,
       updateFont,
       updateCodeFont,
+      isZoomSelected,
       setZoom,
       setColor,
       accentColors,
       defaultFonts,
       systemFonts,
-      appStore,
       isMobileRuntime,
       iconsSupported,
       currentIconName,

@@ -1,96 +1,113 @@
 <template>
-  <div class="general space-y-8 mb-14 w-full max-w-xl">
-    <!-- Logo -->
-    <div class="flex justify-center">
-      <img
-        src="../../assets/images/logo-transparent.png"
-        class="w-28 drop-shadow-md"
-        alt="Logo"
-      />
-    </div>
-
-    <!-- Title & Description -->
-    <section class="text-center space-y-2">
-      <h1 class="text-3xl font-bold">
-        {{ translations.about.title || '-' }}
-      </h1>
-      <p class="text-base">
-        {{ translations.about.description || '-' }}
-      </p>
-    </section>
-
-    <!-- Version Info & Update Status -->
-    <div class="bg-input p-4 rounded-xl">
-      <div class="flex items-center justify-between">
-        <div>
-          <p class="text-sm font-medium">
-            {{ translations.about.versionLabel || '-' }}
-          </p>
-          <p class="text-lg font-semibold">
-            {{ state.version }}
-          </p>
-        </div>
-
-        <!-- Update Status Button (hidden when updates are externally managed) -->
-        <div v-if="!state.managed" class="flex items-center gap-3">
-          <ui-button
-            class="flex items-center justify-center w-10 h-10 transition-all duration-300"
-            :disabled="state.isProcessing"
-            @click="handleUpdateAction"
-          >
-            <v-remixicon
-              :name="getUpdateIcon()"
-              :class="getIconClass()"
-              class="text-lg"
-            />
-          </ui-button>
-        </div>
+  <div class="general mb-14 w-full max-w-xl space-y-6">
+    <!-- Identity -->
+    <section
+      class="flex flex-col items-center gap-4 rounded-3xl border border-neutral-200/80 bg-white px-5 pb-7 pt-8 text-center dark:border-neutral-800 dark:bg-neutral-900"
+    >
+      <div
+        class="flex h-24 w-24 items-center justify-center rounded-2xl"
+      >
+        <img
+          src="../../assets/images/logo-transparent.png"
+          class="w-20 drop-shadow-sm"
+          alt="Logo"
+        />
       </div>
-    </div>
-
-    <!-- Auto Update Switch -->
-    <section v-if="!state.managed" class="flex items-center justify-between p-4">
-      <div>
-        <p class="text-base font-semibold">
-          {{ translations.settings.autoUpdate || 'Auto Update' }}
+      <div class="space-y-1.5">
+        <h1
+          class="text-[1.5rem] font-bold leading-tight tracking-[-0.025em] text-neutral-900 dark:text-neutral-50"
+        >
+          {{ translations.about.title || '-' }}
+        </h1>
+        <p
+          class="mx-auto max-w-sm text-sm leading-relaxed text-neutral-500 dark:text-neutral-400"
+        >
+          {{ translations.about.description || '-' }}
         </p>
       </div>
-      <label class="relative inline-flex items-center">
-        <input
-          v-model="state.autoUpdateEnabled"
-          type="checkbox"
-          class="sr-only peer"
-          @change="toggleAutoUpdate"
-        />
-        <div
-          class="peer h-6 w-11 rounded-full bg-neutral-200 dark:bg-neutral-700 after:absolute after:left-[2px] after:top-0.5 after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all peer-checked:after:translate-x-full peer-checked:bg-primary"
-        ></div>
-      </label>
     </section>
 
-    <!-- External Links -->
-    <section class="flex justify-center space-x-6 text-base">
+    <!-- Version & update status -->
+    <div
+      class="flex items-center justify-between gap-4 rounded-2xl border border-neutral-200/80 bg-white px-4 py-4 dark:border-neutral-800 dark:bg-neutral-900"
+    >
+      <div class="min-w-0">
+        <p
+          class="text-[0.8125rem] font-semibold leading-5 tracking-[0.01em] text-neutral-500 dark:text-neutral-400"
+        >
+          {{ translations.about.versionLabel || '-' }}
+        </p>
+        <p
+          class="text-lg font-semibold leading-6 tabular-nums text-neutral-900 dark:text-neutral-50"
+        >
+          {{ state.version }}
+        </p>
+        <p
+          v-if="state.updateStatus"
+          class="mt-0.5 text-[0.8125rem] leading-relaxed text-neutral-500 dark:text-neutral-400"
+        >
+          {{ state.updateStatus }}
+        </p>
+      </div>
+
+      <!-- Update action (hidden when updates are externally managed) -->
+      <ui-button
+        v-if="!state.managed"
+        class="flex h-10 w-10 shrink-0 items-center justify-center transition-all duration-300"
+        :disabled="state.isProcessing"
+        @click="handleUpdateAction"
+      >
+        <v-remixicon
+          :name="getUpdateIcon()"
+          :class="getIconClass()"
+          class="text-lg"
+        />
+      </ui-button>
+    </div>
+
+    <settings-group>
+      <settings-row
+        v-if="!state.managed"
+        control-id="about-auto-update"
+        :label="translations.settings.autoUpdate || 'Automatic updates'"
+      >
+        <ui-switch
+          id="about-auto-update"
+          v-model="state.autoUpdateEnabled"
+          @change="toggleAutoUpdate"
+        />
+      </settings-row>
+      <settings-row
+        :label="tr.showOnboardingAgain || 'Show onboarding again'"
+        :description="
+          tr.showOnboardingDescription ||
+          'Reopen the first-run migration and setup screen without clearing your current notes.'
+        "
+      >
+        <ui-button variant="secondary" @click="showOnboarding">
+          {{ tr.showOnboarding || 'Show onboarding' }}
+        </ui-button>
+      </settings-row>
+    </settings-group>
+
+    <!-- External links -->
+    <div
+      class="grid grid-cols-3 gap-2 rounded-2xl border border-neutral-200/80 bg-white p-3 dark:border-neutral-800 dark:bg-neutral-900"
+    >
       <a
         v-for="link in links"
         :key="link.name"
         :href="link.url"
         target="_blank"
-        class="flex items-center gap-1 hover:text-gray-900 dark:hover:text-white transition"
+        rel="noopener noreferrer"
+        class="flex min-w-0 flex-col items-center justify-center gap-1.5 rounded-xl bg-white/70 px-2 py-3 text-xs font-medium text-neutral-600 transition-colors hover:bg-white hover:text-neutral-900 dark:bg-neutral-800/50 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-neutral-50"
       >
-        <v-remixicon :name="link.icon" />
-        <span>{{ translations.about[link.name] || '-' }}</span>
+        <v-remixicon :name="link.icon" size="20" />
+        <span class="max-w-full truncate">
+          {{ translations.about[link.name] || '-' }}
+        </span>
       </a>
-    </section>
-
-    <section class="bg-input p-4 rounded-xl space-y-3">
-      <div>
-        <p class="text-sm font-medium">{{ tr.showOnboardingAgain || 'Show onboarding again' }}</p>
-        <p class="text-xs text-neutral-500 dark:text-neutral-400">
-          {{ tr.showOnboardingDescription || 'Reopen the first-run migration and setup screen without clearing your current notes.' }}
-        </p>
-      </div>
-      <ui-button @click="showOnboarding"> {{ tr.showOnboarding || 'Show onboarding' }} </ui-button>
-    </section>
+    </div>
   </div>
 </template>
 
@@ -101,8 +118,10 @@ const INITIAL_UPDATE_CHECK_DELAY_MS = 2000;
 
 import { onMounted, shallowReactive, computed } from 'vue';
 import { useRouter } from 'vue-router';
+import SettingsGroup from '@/components/settings/SettingsGroup.vue';
+import SettingsRow from '@/components/settings/SettingsRow.vue';
 import { useTranslations } from '@/composable/useTranslations';
-import { setSetting } from '@/lib/settings';
+import { useSettingsStore } from '@/store/settings';
 import { backend } from '@/lib/tauri-bridge';
 import { getAppInfo } from '@/lib/native/app';
 import {
@@ -115,8 +134,10 @@ import {
 } from '@/lib/native/updates';
 
 export default {
+  components: { SettingsGroup, SettingsRow },
   setup() {
     const router = useRouter();
+    const settings = useSettingsStore();
     const { translations } = useTranslations();
     const tr = computed(() => translations.value.about || {});
     function fmt(key, params) {
@@ -185,7 +206,7 @@ export default {
     const installPendingUpdate = () => installUpdate().catch(console.error);
 
     const showOnboarding = async () => {
-      await setSetting('onboardingCompleted', false);
+      await settings.set('onboardingCompleted', false);
       await router.push('/onboarding');
     };
 
