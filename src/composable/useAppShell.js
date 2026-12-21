@@ -73,6 +73,7 @@ import { kickRustSync, kickRustDirty } from '@/utils/sync/rust-shim.js';
 
 import { buildMenuContext, pushMenuContext } from '@/utils/ui/menuContext';
 import { useSidebar } from '@/composable/useSidebar';
+import { useLegacyImportRecovery } from './useLegacyImportRecovery';
 
 // Re-exported here so it stays unit-testable via this module
 // (see src/composable/__tests__/menu-context.spec.js).
@@ -586,6 +587,11 @@ export function useAppShell(onboardingCompleted = true) {
     appEncryptionMigrationBanner.show = false;
   };
 
+  // A legacy store with notes the workspace never got (an old install whose
+  // copy marker closed the import early): offer the explicit, non-destructive
+  // repair instead of an empty or partial library.
+  const legacyRecovery = useLegacyImportRecovery();
+
   const openAppEncryptionMigrationSettings = () => {
     appEncryptionMigrationBanner.show = false;
     router.push(SETTINGS_ROUTE_PREFIX);
@@ -843,6 +849,12 @@ export function useAppShell(onboardingCompleted = true) {
     observeWorkspace(writeStoresFromWorkspace);
     await writeStoresFromWorkspace();
     performance.mark('init:workspace-write');
+
+    // After the projection: an old install can still have legacy notes that
+    // never reached the workspace. Detection only - the user decides.
+    if (route.name !== ONBOARDING_ROUTE_NAME) {
+      void legacyRecovery.detect();
+    }
 
     // Stores now from Yjs: retrieve() must NOT read KV.
     await store.retrieve();
@@ -1522,6 +1534,10 @@ export function useAppShell(onboardingCompleted = true) {
     accountKeyCopyBannerCopy,
     dismissAccountKeyCopyBanner,
     publishAccountKeyCopy,
+    legacyRecoveryBanner: legacyRecovery.banner,
+    legacyRecoveryCopy: legacyRecovery.copy,
+    dismissLegacyRecoveryBanner: legacyRecovery.dismiss,
+    repairLegacyImport: legacyRecovery.repair,
     showSafeAreaOverlay,
     uiState,
   };

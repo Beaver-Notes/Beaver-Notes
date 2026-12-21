@@ -60,6 +60,7 @@ const EXPECTED_DEFAULTS: SettingsValues = {
   legacyTimestampsRepairDone: false,
   previewBackfillDone: false,
   syncPreferenceMigrated: false,
+  legacyImportRecoveryDismissed: false,
 };
 
 const EXPECTED_ROWS: Array<
@@ -109,6 +110,13 @@ const EXPECTED_ROWS: Array<
     'device',
     false,
   ],
+  [
+    'legacyImportRecoveryDismissed',
+    'legacy_import_recovery_dismissed',
+    'internal',
+    'device',
+    false,
+  ],
 ];
 
 const TRUE_BY_DEFAULT = [
@@ -138,7 +146,7 @@ const REPAIR_KEYS = [
 
 describe('settings schema', () => {
   it('declares every row with its storage key, kind, scope, and syncability', () => {
-    expect(EXPECTED_ROWS).toHaveLength(32);
+    expect(EXPECTED_ROWS).toHaveLength(33);
     for (const [key, storageKey, kind, scope, syncable] of EXPECTED_ROWS) {
       expect(SETTINGS_SCHEMA[key]).toMatchObject({
         key,
@@ -187,6 +195,7 @@ describe('settings schema', () => {
       'legacyTimestampsRepairDone',
       'previewBackfillDone',
       'syncPreferenceMigrated',
+      'legacyImportRecoveryDismissed',
     ] satisfies InternalSettingKey[]);
   });
 

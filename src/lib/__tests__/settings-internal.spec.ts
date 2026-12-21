@@ -48,6 +48,7 @@ describe('settings-internal API', () => {
         ['legacyTimestampsRepairDone', 'legacy_timestamps_repair_done'],
         ['previewBackfillDone', 'preview_backfill_done'],
         ['syncPreferenceMigrated', 'sync_preference_migrated'],
+        ['legacyImportRecoveryDismissed', 'legacy_import_recovery_dismissed'],
       ];
       expect(expected.map(([key]) => key).sort()).toEqual(
         [...INTERNAL_SETTING_KEYS].sort()

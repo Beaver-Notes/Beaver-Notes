@@ -661,7 +661,10 @@
     "ok": "OK",
     "noteEncryptedAtRest": "This note is encrypted at rest. Enter your vault key to unlock it.",
     "mainNavigation": "Main navigation",
-    "skipToContent": "Skip to content"
+    "skipToContent": "Skip to content",
+    "legacyNotesRecovery": "{count} note(s) from your old Beaver Notes data were never imported.",
+    "importMissingNotes": "Import missing notes",
+    "legacyImportRecovering": "Importing missing notes…"
   },
   "onboarding": {
     "subtitle": "Set up Beaver Notes, or bring your notes from Legacy.",

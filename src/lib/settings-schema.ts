@@ -40,6 +40,7 @@ export interface SettingsValues {
   legacyTimestampsRepairDone: boolean;
   previewBackfillDone: boolean;
   syncPreferenceMigrated: boolean;
+  legacyImportRecoveryDismissed: boolean;
 }
 
 export type InternalSettingKey =
@@ -48,7 +49,8 @@ export type InternalSettingKey =
   | 'strandedRepairDone'
   | 'legacyTimestampsRepairDone'
   | 'previewBackfillDone'
-  | 'syncPreferenceMigrated';
+  | 'syncPreferenceMigrated'
+  | 'legacyImportRecoveryDismissed';
 
 export type UserSettingKey = Exclude<keyof SettingsValues, InternalSettingKey>;
 export type SettingKey = UserSettingKey | InternalSettingKey;
@@ -612,6 +614,16 @@ export const SETTINGS_SCHEMA: {
     parse: (raw) => parseBoolean(raw, false),
     validate: validateBoolean,
   },
+  legacyImportRecoveryDismissed: {
+    key: 'legacyImportRecoveryDismissed',
+    storageKey: 'legacy_import_recovery_dismissed',
+    kind: 'internal',
+    scope: 'device',
+    syncable: false,
+    defaultValue: false,
+    parse: (raw) => parseBoolean(raw, false),
+    validate: validateBoolean,
+  },
 };
 
 export const USER_SETTING_KEYS: UserSettingKey[] = (
@@ -625,6 +637,7 @@ export const INTERNAL_SETTING_KEYS: InternalSettingKey[] = [
   'legacyTimestampsRepairDone',
   'previewBackfillDone',
   'syncPreferenceMigrated',
+  'legacyImportRecoveryDismissed',
 ];
 
 export function defaultSettings(): SettingsValues {

@@ -112,7 +112,7 @@ export function hasRealContent(snapshot) {
  */
 export async function convertLegacyNotesToYjs(
   notes = [],
-  { onProgress, legacyPassword, alreadyConvertedIds } = {},
+  { onProgress, legacyPassword, alreadyConvertedIds, deletedIds } = {},
 ) {
   const schema = await ensureSchema();
   const device = getDeviceId();
@@ -124,11 +124,21 @@ export async function convertLegacyNotesToYjs(
   let skipped = 0;
   const alreadyConverted =
     alreadyConvertedIds instanceof Set ? alreadyConvertedIds : new Set();
+  const deleted =
+    deletedIds instanceof Set
+      ? deletedIds
+      : new Set(Object.keys(deletedIds || {}));
 
   for (let i = 0; i < notes.length; i += CHUNK_SIZE) {
     const chunk = notes.slice(i, i + CHUNK_SIZE);
     const entries = [];
     for (const note of chunk) {
+      // A note the legacy app deleted must not come back through any import:
+      // skip before its body is converted or written.
+      if (note?.id && deleted.has(note.id)) {
+        skipped++;
+        continue;
+      }
       if (alreadyConverted.has(note.id)) {
         skipped++;
         continue;

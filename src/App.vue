@@ -105,6 +105,28 @@
       </div>
 
       <div
+        v-show="legacyRecoveryBanner.show"
+        class="fixed bottom-6 inset-x-0 z-[70] flex justify-center px-4 pointer-events-none"
+        :class="
+          updateBanner.show ||
+          appEncryptionMigrationBanner.show ||
+          accountKeyCopyBanner.show
+            ? 'mb-16'
+            : ''
+        "
+        :style="bottomBannerStyle"
+      >
+        <ui-banner
+          icon="riHistoryLine"
+          :content="legacyRecoveryCopy.content"
+          :primary-text="legacyRecoveryCopy.primaryText"
+          :secondary-text="legacyRecoveryCopy.secondaryText"
+          @button-1="repairLegacyImport"
+          @button-2="dismissLegacyRecoveryBanner"
+        />
+      </div>
+
+      <div
         class="fixed bottom-6 z-[70] flex justify-center pointer-events-none"
         :style="undoBannerWrapperStyle"
       >

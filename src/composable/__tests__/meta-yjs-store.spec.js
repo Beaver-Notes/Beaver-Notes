@@ -195,12 +195,16 @@ describe('seedWorkspaceDocFromData (frontend-led import)', () => {
     docHolder.doc = new Y.Doc();
   });
 
-  it('seeds note meta, folders, labels, and colors; ignores tombstone args (retired)', async () => {
+  it('seeds note meta, folders, labels and colors; skips deleted ids without tombstone maps', async () => {
     const { seedWorkspaceDocFromData } = await import('@/lib/yjs/meta-store.js');
     const notes = {
       'note-1': { id: 'note-1', title: 'One', folderId: 'f1', labels: ['alpha'], createdAt: 1, updatedAt: 2 },
+      'dead-1': { id: 'dead-1', title: 'Deleted in the legacy app' },
     };
-    const folders = { f1: { id: 'f1', name: 'Folder' } };
+    const folders = {
+      f1: { id: 'f1', name: 'Folder' },
+      'dead-f1': { id: 'dead-f1', name: 'Deleted folder' },
+    };
     const labels = ['alpha'];
     const labelColors = { alpha: '#112233' };
     const deletedIds = { 'dead-1': 123 };
@@ -217,8 +221,10 @@ describe('seedWorkspaceDocFromData (frontend-led import)', () => {
     expect(doc.getMap('folders').get('f1').get('name')).toBe('Folder');
     expect(doc.getArray('labels').toArray()).toEqual(['alpha']);
     expect(doc.getMap('labelColors').get('alpha')).toBe('#112233');
-    // Deleted-id tombstones were retired (9679e529): the args are accepted for
-    // compat but nothing is written to the doc.
+    // A deleted legacy note/folder is not recreated...
+    expect(doc.getMap('notes').has('dead-1')).toBe(false);
+    expect(doc.getMap('folders').has('dead-f1')).toBe(false);
+    // ...and no tombstone maps are written (Yjs delete is the tombstone).
     expect(doc.getMap('deletedNoteIds').size).toBe(0);
     expect(doc.getMap('deletedFolderIds').size).toBe(0);
   });

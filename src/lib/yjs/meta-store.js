@@ -369,12 +369,22 @@ export async function seedWorkspaceDocFromData(
   let seededNotes = 0;
   let seededFolders = 0;
   let seededLabels = 0;
+  // A note/folder the legacy app deleted must never be recreated by an import.
+  const deletedNoteIds =
+    deletedIds instanceof Set
+      ? deletedIds
+      : new Set(Object.keys(deletedIds || {}));
+  const deletedFolderIdsSet =
+    deletedFolderIds instanceof Set
+      ? deletedFolderIds
+      : new Set(Object.keys(deletedFolderIds || {}));
 
   doc.transact(() => {
     for (const [id, note] of Object.entries(notes || {})) {
       // Notes skipped during conversion (empty/corrupt/no-id) get no meta,
       // so they can never strand as doc-less cards.
       if (excludeIds?.has(id)) continue;
+      if (deletedNoteIds.has(id) || deletedNoteIds.has(note?.id)) continue;
       // A resumed import must not clobber titles/previews edited since the
       // partial import (nor resurrect notes the user deleted).
       if (skipExistingNotes && yNotes.has(id)) continue;
@@ -400,6 +410,7 @@ export async function seedWorkspaceDocFromData(
       seededNotes++;
     }
     for (const [id, folder] of Object.entries(folders || {})) {
+      if (deletedFolderIdsSet.has(id)) continue;
       if (yFolders.has(id)) continue;
       const yFolder = new Y.Map();
       for (const [k, v] of Object.entries(folder)) yFolder.set(k, v);
@@ -415,8 +426,6 @@ export async function seedWorkspaceDocFromData(
     for (const [k, v] of Object.entries(labelColors || {})) {
       if (!yLabelColors.has(k)) yLabelColors.set(k, v);
     }
-    void deletedIds;
-    void deletedFolderIds;
   }, 'seed');
 
   return { seededNotes, seededFolders, seededLabels };

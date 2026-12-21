@@ -55,8 +55,7 @@ import {
 } from '@/utils/onboarding/platforms.js';
 import { isMacOSRuntime } from '@/lib/tauri/runtime';
 import { openDialog } from '@/lib/native/dialog';
-import { readLegacyData, getAppDirectory } from '@/lib/native/app';
-import { writeFile } from '@/lib/native/fs';
+import { readLegacyData } from '@/lib/native/app';
 import { backend } from '@/lib/tauri-bridge';
 import logoUrl from '@/assets/images/logo-transparent.png';
 import {
@@ -690,83 +689,21 @@ export function useOnboardingFlow({ router, clipboard, runImportSource }) {
       const { unwrapLegacyData } = await import('@/utils/platform/legacyLock');
       const legacyData = unwrapLegacyData(JSON.parse(legacyRaw));
 
-      state.migrationStatus = 'Migrating note content…';
-      const { convertLegacyNotesToYjs, hasRealContent } =
-        await import('@/utils/onboarding/legacyContentToYjs.js');
-      const noteList = Object.entries(legacyData?.notes || {}).map(
-        ([id, note]) => ({ ...note, id: note.id || id }),
+      const { importLegacyNotesIntoWorkspace } = await import(
+        '@/utils/onboarding/legacyStoreImport.js'
       );
-
-      const { loadWorkspaceDoc } = await import('@/lib/yjs/workspace-doc.js');
-      await loadWorkspaceDoc();
-      const allNoteIds = noteList.map((n) => n.id).filter(Boolean);
-      let alreadyConvertedIds = new Set();
-      if (allNoteIds.length > 0) {
-        const { getSnapshots } = await import('@/lib/native/yjs.js');
-        const snapshots = await getSnapshots(allNoteIds).catch((e) => {
-          logger.warn('[onboarding] snapshot fetch failed:', e);
-          return {};
-        });
-        // A snapshot can exist but hold only the empty paragraph a stranded
-        // repair wrote: that note still needs its legacy content converted.
-        alreadyConvertedIds = new Set(
-          allNoteIds.filter((id) => hasRealContent(snapshots?.[id])),
-        );
-      }
-
-      const convertResult = await convertLegacyNotesToYjs(noteList, {
-        onProgress: (done, total) => {
-          state.migrationProgress =
-            COPY_WEIGHT + Math.round((done / total) * CONVERT_WEIGHT);
+      const { convertResult, seedResult } = await importLegacyNotesIntoWorkspace(
+        legacyData,
+        {
+          legacyPassword,
+          onStatus: (message) => {
+            state.migrationStatus = message;
+          },
+          onConvertProgress: (done, total) => {
+            state.migrationProgress =
+              COPY_WEIGHT + Math.round((done / total) * CONVERT_WEIGHT);
+          },
         },
-        legacyPassword: legacyPassword || undefined,
-        alreadyConvertedIds,
-      });
-      logger.warn(
-        '[onboarding] note content conversion complete:',
-        JSON.stringify(convertResult),
-      );
-
-      try {
-        const { ensureLegacyNotesPreview } =
-          await import('@/utils/onboarding/legacyContentToYjs.js');
-        if (legacyData?.notes) ensureLegacyNotesPreview(legacyData.notes);
-      } catch (e) {
-        logger.warn('[onboarding] preview enrich failed:', e);
-      }
-      state.migrationStatus = 'Migrating workspace…';
-
-      const excludeIds = new Set([
-        ...(convertResult.failures || []),
-        ...(convertResult.skippedNotes || [])
-          .map((s) => s.id)
-          .filter((id) => id !== undefined && id !== null),
-      ]);
-      const { seedWorkspaceDocFromData } =
-        await import('@/lib/yjs/meta-store.js');
-      const seedResult = await seedWorkspaceDocFromData(
-        legacyData?.notes || {},
-        legacyData?.folders || {},
-        legacyData?.labels || [],
-        legacyData?.labelColors || {},
-        legacyData?.deletedIds || {},
-        legacyData?.deletedFolderIds || {},
-        excludeIds,
-        // Resume: keep meta the user may have edited since a partial import.
-        { skipExistingNotes: true },
-      );
-      // The Rust copy step writes `.legacy-store-copied`; this marker means the
-      // import is complete and is what closes the one-shot import. Written only
-      // after the seed: a failed write just offers the idempotent retry again.
-      try {
-        const appDir = await getAppDirectory();
-        if (appDir) await writeFile(`${appDir}/.legacy-store-migrated`, 'ok');
-      } catch (err) {
-        logger.warn('[onboarding] import marker write failed:', err);
-      }
-      logger.warn(
-        '[onboarding] workspace doc seeded from parsed data:',
-        JSON.stringify(seedResult),
       );
       const importErrors = (convertResult.skippedNotes || []).map(
         ({ title, reason }) => ({

@@ -9,7 +9,7 @@ vi.mock('@/lib/yjs/helpers.js', () => ({
     data instanceof Uint8Array ? data : new Uint8Array(data),
 }));
 
-import { hasRealContent } from '../legacyContentToYjs.js';
+import { hasRealContent, convertLegacyNotesToYjs } from '../legacyContentToYjs.js';
 
 function encoded(build) {
   const doc = new Y.Doc();
@@ -40,5 +40,22 @@ describe('hasRealContent', () => {
     });
 
     expect(hasRealContent(text)).toBe(true);
+  });
+});
+
+describe('convertLegacyNotesToYjs (deleted legacy notes)', () => {
+  it('never converts or reports a note the legacy app deleted', async () => {
+    const result = await convertLegacyNotesToYjs(
+      [
+        { id: 'dead', title: 'Gone', content: { type: 'doc', content: [] } },
+        { id: 'alive', title: 'No content' },
+      ],
+      { deletedIds: new Set(['dead']) },
+    );
+
+    expect(result.converted).toBe(0);
+    expect(result.skipped).toBe(2);
+    // The deleted note is not an import issue; the alive one still is.
+    expect(result.skippedNotes.map((s) => s.id)).toEqual(['alive']);
   });
 });

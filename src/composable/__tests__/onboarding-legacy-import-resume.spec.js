@@ -7,6 +7,8 @@ const ctl = vi.hoisted(() => ({
   legacyRaw: null,
   snapshots: {},
   convertedIds: [],
+  convertedNoteIds: [],
+  deletedIds: null,
   seedCalls: [],
   seedShouldReject: false,
   written: [],
@@ -166,6 +168,8 @@ vi.mock('@/lib/native/yjs.js', () => ({
 vi.mock('@/utils/onboarding/legacyContentToYjs.js', () => ({
   convertLegacyNotesToYjs: vi.fn(async (notes, options) => {
     ctl.convertedIds = [...(options?.alreadyConvertedIds || [])];
+    ctl.convertedNoteIds = notes.map((note) => note.id);
+    ctl.deletedIds = options?.deletedIds ?? null;
     return { converted: notes.length, skipped: 0, failures: [], skippedNotes: [] };
   }),
   // The real empty-paragraph check is unit-tested in
@@ -249,7 +253,8 @@ describe('legacy import resume', () => {
     const markerWrites = writeFile.mock.calls.filter(([path]) => path === MARKER);
     expect(markerWrites).toHaveLength(1);
     // Written only after the successful seed.
-    expect(writeFile.mock.invocationCallOrder[0]).toBeGreaterThan(
+    const markerCall = writeFile.mock.calls.findIndex(([path]) => path === MARKER);
+    expect(writeFile.mock.invocationCallOrder[markerCall]).toBeGreaterThan(
       seedWorkspaceDocFromData.mock.invocationCallOrder[1],
     );
 
@@ -258,5 +263,30 @@ describe('legacy import resume', () => {
     await flow.refreshStatus();
     await flow.runSelectedMigration();
     expect(flow.state.error).toContain('already imported');
+  });
+
+  it('never converts or seeds a note the legacy app deleted', async () => {
+    ctl.legacyRaw = JSON.stringify({
+      notes: {
+        n1: { id: 'n1', title: 'One' },
+        n2: { id: 'n2', title: 'Two' },
+        n3: { id: 'n3', title: 'Deleted in the legacy app' },
+      },
+      deletedIds: { n3: 1700000000000 },
+    });
+    const flow = makeFlow();
+    await flow.refreshStatus();
+    await flow.selectImportSource('electron');
+    await flow.runSelectedMigration();
+
+    expect(flow.state.error).toBe('');
+    // n3 never reaches the converter (source filter), and the deleted set is
+    // passed as a second guard.
+    expect(ctl.convertedNoteIds).toEqual(['n1', 'n2']);
+    expect(ctl.deletedIds).toEqual(new Set(['n3']));
+    // The meta seed receives the deletions too, so it cannot recreate n3.
+    expect(ctl.seedCalls[0][4]).toEqual({ n3: 1700000000000 });
+    expect(ctl.seedCalls[0][7]).toEqual({ skipExistingNotes: true });
+    expect(ctl.written.filter(([path]) => path === MARKER)).toHaveLength(1);
   });
 });
