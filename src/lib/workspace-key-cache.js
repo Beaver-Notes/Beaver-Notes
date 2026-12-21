@@ -8,8 +8,6 @@ const PREFIX = 'beaver:workspace-key-cache:';
 const DUO_SUFFIX =
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_DUO_SUFFIX) || '';
 
-export const WORKSPACE_KEY_CREDENTIAL_CACHE_PREFIX = PREFIX;
-
 export function workspaceKeyCredentialKey(name) {
   return `${PREFIX}${name}${DUO_SUFFIX}`;
 }

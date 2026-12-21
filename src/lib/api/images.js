@@ -43,10 +43,6 @@ function revokeUrl(url) {
   }
 }
 
-export function clearImageObjectUrls() {
-  clearImageObjectUrlCache();
-}
-
 export function clearImageObjectUrlCache() {
   objectUrlGeneration += 1;
   inFlightObjectUrls.clear();

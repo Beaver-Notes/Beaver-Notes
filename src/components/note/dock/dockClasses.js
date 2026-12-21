@@ -23,14 +23,4 @@ export const DOCK_CHIP_CLASS =
   'active:scale-[0.97] active:bg-black/[0.08] ' +
   'transition-[transform,scale,background-color] duration-150 select-none touch-manipulation motion-reduce:transition-none';
 
-export const DOCK_SEGMENT_CLASS =
-  'flex items-center rounded-full bg-neutral-100 p-0.5 dark:bg-neutral-800';
 
-export const DOCK_SEGMENT_ITEM_CLASS =
-  'relative flex h-8 w-8 items-center justify-center rounded-full transition-colors after:absolute after:-inset-1.5 after:content-[\'\']';
-
-export const DOCK_SEGMENT_ACTIVE_CLASS =
-  'bg-white dark:bg-neutral-700 shadow-sm text-neutral-900 dark:text-neutral-100';
-
-export const DOCK_SEGMENT_IDLE_CLASS =
-  'text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200';

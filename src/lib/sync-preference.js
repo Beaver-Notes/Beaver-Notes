@@ -246,6 +246,3 @@ export async function setSyncParentFolder(value, { accountId } = {}) {
   return persistSyncParentFolder(parent);
 }
 
-export function clearSyncParentFolder() {
-  return setSyncParentFolder('');
-}
