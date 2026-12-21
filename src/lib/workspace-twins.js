@@ -216,7 +216,7 @@ async function run({ reason = 'boot' } = {}) {
       const { useDialog } = await import('@/lib/dialog');
       useDialog().alert({
         title: 'Could not bring the notes over',
-        description: err?.message || 'Nothing was changed.',
+        body: err?.message || 'Nothing was changed.',
       });
     } finally {
       // The pill describes this merge only; anything left to sync reports its

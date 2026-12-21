@@ -579,7 +579,10 @@ export async function importBear(
       const stagingRoot = (await pathExists(assetDir))
         ? await prepareMarkdownStaging(id, resolvedAppDirectory, [assetDir])
         : exportPath;
-      const { content } = await convertMarkdownToTiptap(body, id, stagingRoot);
+      const { content } = await convertMarkdownToTiptap(body, id, stagingRoot, {
+        sourceDirectory: path.dirname(filePath),
+        sourceRoot: exportPath,
+      });
 
       addImportedNote(noteStore, {
         id,
@@ -762,6 +765,9 @@ function keepTaskListContent(listContent) {
         { type: 'paragraph', content: [{ type: 'text', text: item.text }] },
       ],
     }));
+  if (items.length === 0) {
+    return { type: 'doc', content: [{ type: 'paragraph' }] };
+  }
   return { type: 'doc', content: [{ type: 'taskList', content: items }] };
 }
 
@@ -769,7 +775,9 @@ async function copyKeepAttachments(attachments, exportPath, appDirectory, noteId
   const copied = [];
   for (const attachment of Array.isArray(attachments) ? attachments : []) {
     const relative =
-      typeof attachment === 'string' ? attachment : attachment?.fileFullPath;
+      typeof attachment === 'string'
+        ? attachment
+        : attachment?.filePath || attachment?.fileFullPath;
     if (!relative) continue;
     const sourcePath = path.join(exportPath, relative);
     if (!(await pathExists(sourcePath))) continue;
@@ -870,8 +878,12 @@ export async function importGoogleKeep(
         labels: mergeLabels(keepLabelNames(note?.labels)),
         folderId: null,
         createdAt:
-          keepTimestamp(note, 'createTimestamp', 'createTimestampUsec') ??
-          Date.now(),
+          keepTimestamp(
+            note,
+            'createdTimestampUsec',
+            'createTimestamp',
+            'createTimestampUsec'
+          ) ?? Date.now(),
         updatedAt:
           keepTimestamp(
             note,

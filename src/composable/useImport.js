@@ -30,6 +30,7 @@ export function useImport({
     appleNotes: createProgressState(),
     simplenote: createProgressState(),
     genericMd: createProgressState(),
+    googleKeep: createProgressState(),
   });
   const { translations } = useTranslations();
   const showImportModal = ref(false);

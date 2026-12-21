@@ -19,7 +19,8 @@ import {
   loadSecureBlob,
   persistSecureBlobInBackground,
 } from './safeStorageBlob.js';
-import { getSettingSync } from '@/lib/settings';
+import { getInternalSetting, setInternalSetting } from '@/lib/settings-internal';
+import { backend } from '@/lib/tauri-bridge';
 import { errorMessage } from '@/lib/tauri/errors';
 import { logger } from '@/utils/logger';
 
@@ -29,6 +30,8 @@ const state = {
   // A vault key was set on this device, but the manifest that carries the salt
   // and the wrapped key is gone: the notes are still on disk and unreadable.
   setupMissing: false,
+  // The manifest carries a recovery wrap while a code exists (unlocked or not).
+  recoveryCodeSet: false,
 };
 let _restoreInFlight = null;
 const BLOB_KEY = 'encryptionPassphraseBlob';
@@ -38,7 +41,19 @@ async function refreshState() {
   state.enabled = !!next?.enabled;
   state.loaded = !!next?.unlocked;
   state.setupMissing = !!next?.setupMissing;
+  state.recoveryCodeSet = !!next?.recoveryCodeSet;
   return next;
+}
+
+/** True while the vault has a recovery code that has not been revoked. */
+export async function hasRecoveryCode() {
+  try {
+    const next = await refreshState();
+    return !!next?.enabled && !!next?.recoveryCodeSet;
+  } catch (e) {
+    logger.warn('[encryption] recovery code status failed:', e);
+    return false;
+  }
 }
 
 export function isEncryptionEnabled() {
@@ -226,10 +241,10 @@ export async function verifyPassphrase(passphrase) {
     if (stored === false) {
       // The keyring refused the write (Flatpak with no secrets portal, a dead
       // keyring): this device will ask for the key at every launch. Record it
-      // so Settings can nudge the user to store a recovery code while unlocked.
+      // in native security state so Settings can nudge the user to store a
+      // recovery code while unlocked.
       try {
-        const { setSetting } = await import('@/lib/settings');
-        await setSetting(VAULT_KEY_PERSIST_FAILED_KEY, Date.now());
+        await backend.invoke('vault_key_persist_mark_failed');
       } catch {}
     }
     // Same sequence as setupEncryption: fetch server params, adopt with the
@@ -264,7 +279,18 @@ export async function changePassphrase(currentPass, newPass) {
         error: errorMessage(result?.error) || 'Unable to change the vault key.',
       };
     }
-    persistSecureBlobInBackground(BLOB_KEY, newPass, 'encryption');
+    const stored = await persistSecureBlobInBackground(
+      BLOB_KEY,
+      newPass,
+      'encryption'
+    );
+    if (stored === false) {
+      // Keep the native persist-failed state accurate: a stale keyring blob
+      // would make the next launch try the old key and burn lockout attempts.
+      try {
+        await backend.invoke('vault_key_persist_mark_failed');
+      } catch {}
+    }
     state.enabled = !!result?.state?.enabled;
     state.loaded = !!result?.state?.unlocked;
     // Publish the rewrapped params as-is. Fetching/reconciling here would
@@ -329,7 +355,7 @@ async function remoteVaultJoinPending() {
   if (!(await hasRemoteVaultKeyParams())) return false;
   const { getSyncPath } = await import('@/utils/sync/path.js');
   const syncPath = await getSyncPath().catch(() => '');
-  const declined = getDeclinedVaultJoinPath();
+  const declined = await getDeclinedVaultJoinPath().catch(() => '');
   return !(syncPath && declined === syncPath);
 }
 
@@ -367,17 +393,15 @@ export async function publishLocalKeyParamsToFolder() {
   }
 }
 
-const DECLINED_JOIN_KEY = 'vaultJoinDeclinedPath';
-
 /// Set when the keyring refused to persist the vault key. Truthy means this
 /// device cannot remember the key, so the user should store a recovery code
 /// (Settings → Security) while they can still unlock — the gap that locked
-/// Flatpak users out of their notes in issue #478.
-const VAULT_KEY_PERSIST_FAILED_KEY = 'vaultKeyPersistFailedAt';
-
+/// Flatpak users out of their notes in issue #478. The state lives natively
+/// (security state commands), never in settings rows.
 export async function vaultKeyPersistFailedAt() {
   try {
-    return getSettingSync(VAULT_KEY_PERSIST_FAILED_KEY) || 0;
+    const at = await backend.invoke('vault_key_persist_failed_at');
+    return Number(at) || 0;
   } catch {
     return 0;
   }
@@ -385,14 +409,13 @@ export async function vaultKeyPersistFailedAt() {
 
 export async function clearVaultKeyPersistFailed() {
   try {
-    const { setSetting } = await import('@/lib/settings');
-    await setSetting(VAULT_KEY_PERSIST_FAILED_KEY, 0);
+    await backend.invoke('clear_vault_key_persist_failed');
   } catch {}
 }
 
-export function getDeclinedVaultJoinPath() {
+export async function getDeclinedVaultJoinPath() {
   try {
-    return getSettingSync(DECLINED_JOIN_KEY) || '';
+    return (await getInternalSetting('vaultJoinDeclinedPath')) || '';
   } catch {
     return '';
   }
@@ -400,8 +423,7 @@ export function getDeclinedVaultJoinPath() {
 
 export async function setDeclinedVaultJoin(syncPath) {
   try {
-    const { setSetting } = await import('@/lib/settings');
-    await setSetting(DECLINED_JOIN_KEY, syncPath || '');
+    await setInternalSetting('vaultJoinDeclinedPath', syncPath || '');
   } catch {}
 }
 
@@ -522,6 +544,7 @@ export { encryptContent as encryptPayload, decryptContent as decryptPayload };
 
 export async function generateRecoveryCode() {
   const result = await generateRecoveryCodeNative();
+  if (result?.code) state.recoveryCodeSet = true;
   return result?.code || null;
 }
 
@@ -532,7 +555,9 @@ export async function generateRecoveryCode() {
  */
 export async function revokeRecoveryCode() {
   try {
-    return !!(await revokeRecoveryCodeNative());
+    const revoked = !!(await revokeRecoveryCodeNative());
+    if (revoked) state.recoveryCodeSet = false;
+    return revoked;
   } catch (e) {
     logger.warn('[encryption] revoke recovery code failed:', e);
     return false;

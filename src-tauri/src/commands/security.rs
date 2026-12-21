@@ -47,6 +47,9 @@ pub(crate) struct EncryptionStateResult {
     /// True when a vault key was set on this device but its setup file is gone:
     /// the notes it encrypted are still on disk and cannot be opened.
     pub(crate) setup_missing: bool,
+    /// True while the manifest holds a recovery wrap: a code was generated and
+    /// has not been revoked. Settings hides Revoke until this is true.
+    pub(crate) recovery_code_set: bool,
 }
 
 #[derive(Serialize, specta::Type)]
@@ -172,12 +175,18 @@ pub(crate) fn encryption_get_state(
     app: AppHandle,
     state: State<AppState>,
 ) -> Result<EncryptionStateResult, AppError> {
-    let enabled = app_encryption_manifest_path(&app, state.inner())?.exists();
+    let manifest_path = app_encryption_manifest_path(&app, state.inner())?;
+    let enabled = manifest_path.exists();
     let unlocked = current_app_key(state.inner())?.is_some();
     // A vault key was stored on this device but the manifest is gone: the
     // notes it encrypted are still on disk, unreadable. Report it so the app
     // stops at the gate instead of opening an empty workspace over them.
     let setup_missing = vault_setup_missing_core(enabled, vault_key_is_stored(state.inner()));
+    let recovery_code_set = enabled
+        && load_encryption_manifest(&manifest_path)
+            .ok()
+            .flatten()
+            .is_some_and(|manifest| manifest.recovery_kek.is_some());
 
     Ok(EncryptionStateResult {
         enabled,
@@ -185,6 +194,7 @@ pub(crate) fn encryption_get_state(
         app_enabled: enabled,
         app_unlocked: unlocked,
         setup_missing,
+        recovery_code_set,
     })
 }
 
@@ -1566,6 +1576,24 @@ pub(crate) async fn vault_derive_proof(
     .await
     .map_err(to_error)?;
     Ok(proof)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn vault_key_persist_mark_failed(state: State<AppState>) -> Result<u64, AppError> {
+    state.inner().security.mark_vault_key_persist_failed()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn vault_key_persist_failed_at(state: State<AppState>) -> Result<u64, AppError> {
+    state.inner().security.vault_key_persist_failed_at()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn clear_vault_key_persist_failed(state: State<AppState>) -> Result<(), AppError> {
+    state.inner().security.clear_vault_key_persist_failed()
 }
 
 #[cfg(test)]
