@@ -7,6 +7,7 @@ import {
   recoverNoteKeyFromEnvelopes,
   buildNoteKeyPayload,
   parseNoteKeyPayload,
+  recoverNoteKeyringFromEnvelopes,
   getPreviousNoteKeys,
   getCachedNoteKey,
   clearUnwrappedKeyCache,
@@ -90,6 +91,34 @@ describe('note-key keyring after a collaborator-removal rotation (L8)', () => {
     expect(parseNoteKeyPayload('ab'.repeat(32))).toEqual({ current: 'ab'.repeat(32), previous: [] });
     expect(parseNoteKeyPayload('not-a-key')).toBeNull();
     expect(parseNoteKeyPayload('')).toBeNull();
+  });
+
+  it('keyring recovery returns current + previous and never mistakes prev for current', async () => {
+    const device = await makeKeypair();
+    const oldKey = '11'.repeat(32);
+    const newKey = '22'.repeat(32);
+    const envelope = await wrapNoteKeyForRecipient(device.pkHex, buildNoteKeyPayload(newKey, [oldKey]));
+
+    const ring = await recoverNoteKeyringFromEnvelopes(
+      [{ deviceId: 'd1', wrappedKey: envelope }],
+      { privateKeyHex: device.skHex }
+    );
+
+    expect(ring).toEqual({ current: newKey, previous: [oldKey] });
+    expect(ring.current).not.toBe(oldKey);
+  });
+
+  it('keyring recovery of a legacy bare-hex envelope has no previous generation', async () => {
+    const device = await makeKeypair();
+    const key = 'ab'.repeat(32);
+    const envelope = await wrapNoteKeyForRecipient(device.pkHex, key);
+
+    expect(
+      await recoverNoteKeyringFromEnvelopes(
+        [{ deviceId: 'd1', wrappedKey: envelope }],
+        { privateKeyHex: device.skHex }
+      )
+    ).toEqual({ current: key, previous: [] });
   });
 });
 

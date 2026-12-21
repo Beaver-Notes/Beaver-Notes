@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { setActivePinia, createPinia } from 'pinia';
 
 // Stateful blob mock: identity + credentials only reach storage through it.
-const { blobs, nativeActive, teardownSpy, switchSpy, runInitSpy, fetchWsSpy } = vi.hoisted(() => ({
+const { blobs, nativeActive, teardownSpy, switchSpy, runInitSpy, fetchWsSpy, clearImagesSpy } = vi.hoisted(() => ({
+  clearImagesSpy: vi.fn(),
   blobs: new Map(),
   // Rust keeps the active workspace itself; the mock models it following a
   // successful switch, because that is what makes the two agree in the app.
@@ -51,6 +52,9 @@ vi.mock('@/lib/native/workspaces', () => ({
 vi.mock('@/composable/useAppShell', () => ({
   runWorkspaceInit: runInitSpy,
 }));
+vi.mock('@/lib/api/images', () => ({
+  clearImageObjectUrlCache: clearImagesSpy,
+}));
 
 vi.mock('@/utils/crypto/identity', () => ({
   loadOrCreateIdentity: vi.fn(async () => ({ publicKeyHex: 'pk', privateKeyHex: 'sk' })),
@@ -64,7 +68,9 @@ vi.mock('@/utils/sync/shared-keys', () => ({
 import { useAccountAuth } from '@/composable/useAccountAuth';
 import { useAccountStore } from '@/store/account';
 import { useCloudWorkspaces, findWorkspaceAccount } from '@/composable/useCloudWorkspaces';
-import { clearIndex, getActiveAccountId, saveIndex } from '@/lib/accounts-index';
+import { clearIndex, getActiveAccountId, listAccounts, saveIndex } from '@/lib/accounts-index';
+import { policyState, resetPolicyStore } from '@/store/policy';
+import { getPolicyCacheSize, writePolicyCache } from '@/lib/policy-cache';
 
 let switchAccount = null;
 
@@ -87,10 +93,12 @@ async function seed(accounts = [PERSONAL, TEAM], activeAccountId = 'p1') {
 
 beforeEach(async () => {
   setActivePinia(createPinia());
+  resetPolicyStore();
   localStorage.clear();
   blobs.clear();
   nativeActive.id = null;
   vi.clearAllMocks();
+  clearImagesSpy.mockClear();
   switchSpy.mockImplementation(async (id) => {
     nativeActive.id = id;
   });
@@ -116,6 +124,7 @@ describe('switching account in place', () => {
     expect(runInitSpy).toHaveBeenCalledTimes(1);
     expect(getActiveAccountId()).toBe('t1');
     expect(useCloudWorkspaces().activeId.value).toBe('w-team');
+    expect(clearImagesSpy).toHaveBeenCalled();
   });
 
   it('flushes the leaving account before its pools are swapped', async () => {
@@ -164,6 +173,126 @@ describe('switching account in place', () => {
 
     expect(switchSpy).toHaveBeenCalledTimes(1);
     expect(runInitSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('flushes and gates settings before the native switch, and reloads only after init', async () => {
+    await seed();
+    const { useSettingsStore } = await import('@/store/settings');
+    const settings = useSettingsStore();
+    const calls = [];
+    const realBegin = settings.beginWorkspaceChange.bind(settings);
+    const realEnd = settings.endWorkspaceChange.bind(settings);
+    vi.spyOn(settings, 'beginWorkspaceChange').mockImplementation(async () => {
+      calls.push('begin');
+      await realBegin();
+    });
+    vi.spyOn(settings, 'endWorkspaceChange').mockImplementation(async () => {
+      calls.push('end');
+      await realEnd();
+    });
+    switchSpy.mockImplementation(async (id) => {
+      calls.push('native-switch');
+      nativeActive.id = id;
+    });
+    runInitSpy.mockImplementation(async () => {
+      calls.push('init');
+    });
+
+    await switchAccount({ accountId: 't1', workspaceId: 'w-team' });
+
+    expect(calls).toEqual(['begin', 'native-switch', 'init', 'end']);
+    // Writes are rejected while the native switch and init are still running.
+    let releaseInit;
+    runInitSpy.mockImplementation(() => {
+      calls.push('init');
+      return new Promise((resolve) => { releaseInit = resolve; });
+    });
+    calls.length = 0;
+    const pending = switchAccount({ accountId: 'p1', workspaceId: 'w-personal' });
+    await vi.waitFor(() => expect(calls).toContain('init'));
+    await expect(settings.set('theme', 'dark')).rejects.toThrow(/workspace/i);
+    releaseInit();
+    await pending;
+    expect(calls).toEqual(['begin', 'native-switch', 'init', 'end']);
+  });
+
+  it('reloads the actual native workspace and reopens settings after a failed switch', async () => {
+    await seed();
+    const { useSettingsStore } = await import('@/store/settings');
+    const settings = useSettingsStore();
+    const endSpy = vi.spyOn(settings, 'endWorkspaceChange');
+    switchSpy.mockRejectedValueOnce(new Error('workspace_switch failed'));
+
+    const failed = await switchAccount({ accountId: 't1', workspaceId: 'w-team' });
+
+    expect(failed).toEqual({ switched: false, reason: 'workspace-switch-failed' });
+    expect(endSpy).toHaveBeenCalledTimes(1);
+    expect(runInitSpy).toHaveBeenCalledTimes(1);
+    await expect(settings.set('theme', 'dark')).resolves.toBeUndefined();
+  });
+
+  it('persists the chosen workspace and its owning org across reactivation', async () => {
+    const team = {
+      ...TEAM,
+      organizations: [
+        { id: 'o1', subscription: { plan: 'pro' }, workspaces: [{ id: 'w-one' }] },
+        { id: 'o2', subscription: { plan: 'team' }, workspaces: [{ id: 'w-team' }] },
+      ],
+      activeOrgId: 'o1',
+      activeWorkspaceId: 'w-one',
+    };
+    await seed([PERSONAL, team], 'p1');
+
+    await switchAccount({ accountId: 't1', workspaceId: 'w-team' });
+
+    let record = listAccounts().find((account) => account.id === 't1');
+    expect(record.activeOrgId).toBe('o2');
+    expect(record.activeWorkspaceId).toBe('w-team');
+    expect(useAccountStore().plan).toBe('team');
+
+    await switchAccount({ accountId: 'p1', workspaceId: 'w-personal' });
+    await useAccountStore().activateAccount('t1');
+
+    record = listAccounts().find((account) => account.id === 't1');
+    expect(record.activeOrgId).toBe('o2');
+    expect(record.activeWorkspaceId).toBe('w-team');
+    expect(useAccountStore().activeWorkspaceId).toBe('w-team');
+    expect(useAccountStore().plan).toBe('team');
+  });
+
+  it('persists workspace metadata for a workspace-only org member without selecting an org', async () => {
+    const workspaceOnly = {
+      id: 't1',
+      email: 'member@test.test',
+      subscription: { plan: 'free' },
+      organizations: [],
+      workspaces: [],
+      activeWorkspaceId: null,
+    };
+    await seed([PERSONAL, workspaceOnly], 'p1');
+    fetchWsSpy.mockImplementation(async () => {
+      const cloud = useCloudWorkspaces();
+      cloud.workspaces.value = [
+        { id: 'w-org', name: 'Acme Notes', role: 'editor', orgId: 'org-hidden' },
+      ];
+      cloud.activeId.value = 'w-org';
+    });
+
+    const result = await switchAccount({ accountId: 't1' });
+    expect(result.switched).toBe(true);
+
+    const record = listAccounts().find((account) => account.id === 't1');
+    expect(record.activeWorkspaceId).toBe('w-org');
+    expect(record.activeOrgId).toBeNull();
+    expect(record.workspaces).toEqual([
+      expect.objectContaining({ id: 'w-org', role: 'editor', orgId: 'org-hidden' }),
+    ]);
+    const store = useAccountStore();
+    expect(store.activeOrg).toBeNull();
+    expect(store.activeOrgId).toBeNull();
+    store.setPlanLimits({ plan: 'team', historyDays: null, quotaBytes: 1024 });
+    expect(store.plan).toBe('team');
+    expect(store.isPaidPlan).toBe(true);
   });
 
   it('drops the leaving workspace lists so the next account cannot paint them', async () => {
@@ -220,6 +349,22 @@ describe('switching account in place', () => {
     expect(window.location.hash).toBe('#/');
   });
 
+  it('clears cached managed policy when switching accounts', async () => {
+    await seed();
+    policyState.accountId = 'p1';
+    policyState.effective = {
+      'security.allowExport': { value: false, locked: true, source: 'organization' },
+    };
+    writePolicyCache('p1-org', { policy: { 'security.allowExport': false } });
+    expect(getPolicyCacheSize()).toBe(1);
+
+    await switchAccount({ accountId: 't1', workspaceId: 'w-team' });
+
+    expect(policyState.accountId).toBeNull();
+    expect(policyState.effective).toEqual({});
+    expect(getPolicyCacheSize()).toBe(0);
+  });
+
   it('leaves every other route alone', async () => {
     await seed();
     window.location.hash = '#/settings/appearance';
@@ -252,5 +397,14 @@ describe('account store after a switch', () => {
     expect(store.activeWorkspaceId).toBe('w-team');
     expect(store.token).toBe(null);
     expect(store.status).toBe('anonymous');
+  });
+
+  it('clears cached profile image URLs when switching accounts, not on a same-account workspace switch', async () => {
+    await seed();
+    await switchAccount({ accountId: 't1', workspaceId: 'w-team' });
+    expect(clearImagesSpy).toHaveBeenCalledTimes(1);
+    clearImagesSpy.mockClear();
+    await switchAccount({ accountId: 't1', workspaceId: 'w-team-2' });
+    expect(clearImagesSpy).not.toHaveBeenCalled();
   });
 });

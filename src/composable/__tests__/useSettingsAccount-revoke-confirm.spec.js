@@ -6,6 +6,8 @@ const h = vi.hoisted(() => ({
   revokeDevice: null,
   revokeActiveSession: null,
   listSessions: null,
+  deleteAccount: null,
+  deletionPreview: null,
   // Sign-out copy depends on how many notes the store holds (C-72).
   localNotes: 0,
 }));
@@ -26,14 +28,10 @@ vi.mock('@/lib/api/types', async (importOriginal) => ({
   PLAN_NAMES: { TEAM: 'team', ENTERPRISE: 'enterprise' },
 }));
 
-vi.mock('@/lib/settings', async (importOriginal) => ({
-  ...(await importOriginal()),
-  setSetting: vi.fn(async () => {}),
-}));
-
 vi.mock('@/lib/api/account', () => ({
   updateUsername: vi.fn(async () => {}),
   getAccountExport: vi.fn(async () => ({})),
+  getAccountDeletionPreview: vi.fn(async () => h.deletionPreview),
 }));
 
 vi.mock('@/utils/notes/local-note-count.js', () => ({ localNoteCount: () => h.localNotes }));
@@ -43,6 +41,7 @@ vi.mock('@/composable/useAccountAuth', () => ({
     h.revokeDevice = vi.fn(async () => {});
     h.revokeActiveSession = vi.fn(async () => {});
     h.listSessions = vi.fn(async () => []);
+    h.deleteAccount = vi.fn(async () => {});
     return {
       revokeDevice: h.revokeDevice,
       revokeActiveSession: h.revokeActiveSession,
@@ -51,7 +50,7 @@ vi.mock('@/composable/useAccountAuth', () => ({
       triggerSeed: vi.fn(),
       signOut: vi.fn(),
       signOutEverywhere: vi.fn(),
-      deleteAccount: vi.fn(),
+      deleteAccount: h.deleteAccount,
     };
   },
 }));
@@ -70,6 +69,7 @@ describe('useSettingsAccount revoke confirmations', () => {
   beforeEach(() => {
     h.confirm.length = 0;
     h.localNotes = 0;
+    h.deletionPreview = null;
   });
 
   // C-72: the sign-out dialog said "Signing out clears this device's local copy
@@ -135,5 +135,37 @@ describe('useSettingsAccount revoke confirmations', () => {
     await h.confirm[0].onConfirm();
     expect(h.revokeActiveSession).toHaveBeenCalledWith('sess-1');
     expect(h.listSessions).toHaveBeenCalled();
+  });
+
+  it('builds the deletion plan from the chosen workspace owner', async () => {
+    h.deletionPreview = {
+      pendingDeletion: false,
+      workspaces: [{
+        id: 'ws-1',
+        nameEncrypted: 'enc',
+        memberCount: 2,
+        ownerCount: 1,
+        members: [{ id: 'acct-2', username: 'bob', role: 'editor' }],
+      }],
+    };
+    const account = useSettingsAccount({
+      dialog: makeDialog(),
+      translations: ref({ account: {}, dialog: { cancel: 'Cancel' } }),
+    });
+
+    await account.openDeleteAccount();
+
+    // A workspace with another member is never preselected for deletion.
+    expect(account.deletionChoices.value['ws-1']).toBe('');
+    account.deletePassword.value = 'secret';
+    expect(account.canConfirmDeleteAccount.value).toBe(false);
+
+    account.deletionChoices.value['ws-1'] = 'acct-2';
+    expect(account.canConfirmDeleteAccount.value).toBe(true);
+
+    await account.confirmDeleteAccount();
+    expect(h.deleteAccount).toHaveBeenCalledWith('secret', [
+      { workspaceId: 'ws-1', action: 'transfer', newOwnerId: 'acct-2' },
+    ]);
   });
 });

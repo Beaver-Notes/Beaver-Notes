@@ -41,13 +41,20 @@ vi.mock('@/lib/native/fs', () => ({
   readFile: vi.fn(() => Promise.resolve(null)),
 }));
 
-vi.mock('@/lib/tauri-bridge', () => ({
-  path: { join: (...parts) => parts.join('/') },
+const nativeMocks = vi.hoisted(() => ({
+  invoke: vi.fn(async () => undefined),
+  getInternal: vi.fn(async () => null),
+  setInternal: vi.fn(async (_key, value) => value),
 }));
 
-vi.mock('@/lib/settings', () => ({
-  getSettingSync: vi.fn(() => null),
-  setSetting: vi.fn(async () => {}),
+vi.mock('@/lib/settings-internal', () => ({
+  getInternalSetting: (...a) => nativeMocks.getInternal(...a),
+  setInternalSetting: (...a) => nativeMocks.setInternal(...a),
+}));
+
+vi.mock('@/lib/tauri-bridge', () => ({
+  path: { join: (...parts) => parts.join('/') },
+  backend: { invoke: (...a) => nativeMocks.invoke(...a) },
 }));
 
 import {
@@ -69,7 +76,6 @@ import {
   resetFailures,
 } from '@/lib/native/security.js';
 import { persistSecureBlobInBackground } from '@/utils/crypto/safeStorageBlob.js';
-import { getSettingSync, setSetting } from '@/lib/settings';
 import { getSyncPath } from '@/utils/sync/path.js';
 import {
   fetchCloudKeyParams,
@@ -250,9 +256,7 @@ describe('ensureKeyReadyForWrite vault-join guard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     getSyncPath.mockResolvedValue('');
-    getSettingSync.mockImplementation((key) =>
-      key === 'onboardingCompleted' ? 'true' : null
-    );
+    nativeMocks.getInternal.mockResolvedValue('');
   });
 
   // A minted vault key is one nobody typed and nobody sees: its only copy is
@@ -273,7 +277,6 @@ describe('ensureKeyReadyForWrite vault-join guard', () => {
   it('refuses to auto-mint before onboarding completed', async () => {
     getEncryptionState.mockResolvedValue({ enabled: false, unlocked: false });
     hasRemoteKeyParams.mockResolvedValue(false);
-    getSettingSync.mockReturnValue(null);
 
     await expect(ensureKeyReadyForWrite()).rejects.toThrow(/vault key/i);
     expect(submitEncryptionPassword).not.toHaveBeenCalled();
@@ -292,21 +295,43 @@ describe('ensureKeyReadyForWrite vault-join guard', () => {
     getEncryptionState.mockResolvedValue({ enabled: false, unlocked: false });
     hasRemoteKeyParams.mockResolvedValue(true);
     getSyncPath.mockResolvedValue('/sync');
-    getSettingSync.mockReturnValue('/sync');
+    nativeMocks.getInternal.mockResolvedValue('/sync');
     submitEncryptionPassword.mockResolvedValue({ ok: true, state: { enabled: true, unlocked: true } });
 
     await expect(ensureKeyReadyForWrite()).rejects.toThrow(/vault key/i);
     expect(submitEncryptionPassword).not.toHaveBeenCalled();
+    expect(nativeMocks.getInternal).toHaveBeenCalledWith('vaultJoinDeclinedPath');
   });
 
   it('blocks when declined for a different folder', async () => {
     getEncryptionState.mockResolvedValue({ enabled: false, unlocked: false });
     hasRemoteKeyParams.mockResolvedValue(true);
     getSyncPath.mockResolvedValue('/sync');
-    getSettingSync.mockReturnValue('/other');
+    nativeMocks.getInternal.mockResolvedValue('/other');
 
     await expect(ensureKeyReadyForWrite()).rejects.toThrow(/vault/i);
     expect(submitEncryptionPassword).not.toHaveBeenCalled();
+  });
+
+  it('stores and reads the declined vault path through the typed internal row', async () => {
+    const { getDeclinedVaultJoinPath, setDeclinedVaultJoin } = await import(
+      '@/utils/crypto/encryption.js'
+    );
+    nativeMocks.getInternal.mockResolvedValue('/vault');
+
+    await expect(getDeclinedVaultJoinPath()).resolves.toBe('/vault');
+    expect(nativeMocks.getInternal).toHaveBeenCalledWith('vaultJoinDeclinedPath');
+
+    await setDeclinedVaultJoin('/vault-2');
+    expect(nativeMocks.setInternal).toHaveBeenCalledWith(
+      'vaultJoinDeclinedPath',
+      '/vault-2'
+    );
+    await setDeclinedVaultJoin(null);
+    expect(nativeMocks.setInternal).toHaveBeenLastCalledWith(
+      'vaultJoinDeclinedPath',
+      ''
+    );
   });
 });
 
@@ -331,10 +356,8 @@ describe('verifyPassphrase key persistence', () => {
 
     expect(res.ok).toBe(true);
     expect(res.stored).toBe(false);
-    expect(setSetting).toHaveBeenCalledWith(
-      'vaultKeyPersistFailedAt',
-      expect.any(Number)
-    );
+    expect(nativeMocks.invoke).toHaveBeenCalledWith('vault_key_persist_mark_failed');
+    expect(nativeMocks.setInternal).not.toHaveBeenCalled();
   });
 
   it('does not raise the warning when the keyring accepted the write', async () => {
@@ -343,21 +366,36 @@ describe('verifyPassphrase key persistence', () => {
     const res = await verifyPassphrase('the-vault-key');
 
     expect(res.stored).toBe(true);
-    expect(setSetting).not.toHaveBeenCalledWith(
-      'vaultKeyPersistFailedAt',
-      expect.any(Number)
+    expect(nativeMocks.invoke).not.toHaveBeenCalledWith(
+      'vault_key_persist_mark_failed'
     );
   });
 
-  it('reads and clears the persist-failure flag for the Settings banner', async () => {
+  it('reads and clears the persist-failure state through native security commands', async () => {
     const { vaultKeyPersistFailedAt, clearVaultKeyPersistFailed } = await import(
       '@/utils/crypto/encryption.js'
     );
-    getSettingSync.mockReturnValue(1234);
+    nativeMocks.invoke.mockImplementation(async (channel) =>
+      channel === 'vault_key_persist_failed_at' ? 1234 : undefined
+    );
     await expect(vaultKeyPersistFailedAt()).resolves.toBe(1234);
+    expect(nativeMocks.invoke).toHaveBeenCalledWith('vault_key_persist_failed_at');
 
     await clearVaultKeyPersistFailed();
-    expect(setSetting).toHaveBeenCalledWith('vaultKeyPersistFailedAt', 0);
+    expect(nativeMocks.invoke).toHaveBeenCalledWith('clear_vault_key_persist_failed');
+    expect(nativeMocks.setInternal).not.toHaveBeenCalled();
+    expect(nativeMocks.setInternal).not.toHaveBeenCalledWith(
+      'vaultKeyPersistFailedAt',
+      expect.anything()
+    );
+  });
+
+  it('reports no keyring warning when the native state cannot be read', async () => {
+    const { vaultKeyPersistFailedAt } = await import(
+      '@/utils/crypto/encryption.js'
+    );
+    nativeMocks.invoke.mockRejectedValueOnce(new Error('ipc closed'));
+    await expect(vaultKeyPersistFailedAt()).resolves.toBe(0);
   });
 });
 

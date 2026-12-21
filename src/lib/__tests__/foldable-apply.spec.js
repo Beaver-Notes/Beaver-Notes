@@ -4,6 +4,7 @@ import { applyFoldLayout } from '@/lib/foldable/apply';
 const SPLIT = {
   source: 'native',
   orientation: 'vertical',
+  folded: true,
   crease: { left: 473, top: 0, width: 5, height: 669 },
   segments: [],
   segmentWidth: 473,
@@ -15,6 +16,7 @@ describe('applyFoldLayout', () => {
     applyFoldLayout(SPLIT, root);
 
     expect(root.classList.contains('runtime-foldable')).toBe(true);
+    expect(root.classList.contains('runtime-folded')).toBe(true);
     expect(root.style.getPropertyValue('--fold-segment-width')).toBe('473px');
     expect(root.style.getPropertyValue('--fold-crease-left')).toBe('473px');
     expect(root.style.getPropertyValue('--fold-crease-width')).toBe('5px');
@@ -30,6 +32,15 @@ describe('applyFoldLayout', () => {
     );
 
     expect(root.classList.contains('runtime-foldable')).toBe(false);
+    expect(root.classList.contains('runtime-folded')).toBe(false);
     expect(root.style.getPropertyValue('--fold-crease-width')).toBe('0px');
+  });
+
+  it('keeps a flat-open inner display foldable without marking it folded', () => {
+    const root = document.createElement('html');
+    applyFoldLayout({ ...SPLIT, folded: false }, root);
+
+    expect(root.classList.contains('runtime-foldable')).toBe(true);
+    expect(root.classList.contains('runtime-folded')).toBe(false);
   });
 });

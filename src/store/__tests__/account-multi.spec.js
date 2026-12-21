@@ -55,11 +55,6 @@ vi.mock('@/lib/native/updates', () => ({
   installUpdate: vi.fn(),
   isUpdateManaged: vi.fn(),
 }));
-vi.mock('@/utils/ui/zoom', () => ({
-  getStoredZoomLevel: vi.fn(() => 1),
-  setStoredZoomLevel: vi.fn(),
-  wasZoomAppliedAtBoot: vi.fn(() => false),
-}));
 vi.mock('@/utils/crypto/encryption.js', () => ({
   encryptionIsConfigured: vi.fn(),
   isKeyLoaded: vi.fn(),
@@ -158,6 +153,92 @@ describe('account store: several accounts at once', () => {
     });
     expect(store.plan).toBe('team');
     expect(store.isPaidPlan).toBe(true);
+  });
+
+  it('resolves an org-owned workspace entitlement from its owning org', async () => {
+    const store = useAccountStore();
+    await store.hydrateAccounts();
+    await store.persistActiveAccount({
+      id: 't1',
+      email: 'team@test.test',
+      subscription: { plan: 'pro' },
+      organizations: [
+        { id: 'o1', subscription: { plan: 'pro' }, workspaces: [{ id: 'w1' }] },
+        { id: 'o2', subscription: { plan: 'team' }, workspaces: [{ id: 'w2' }] },
+      ],
+      activeOrgId: 'o1',
+      activeWorkspaceId: 'w2',
+    });
+    expect(store.activeOrg?.id).toBe('o2');
+    expect(store.plan).toBe('team');
+    expect(store.isPaidPlan).toBe(true);
+  });
+
+  it('uses the workspace effective plan for a workspace-only org member without fabricating an org', async () => {
+    const store = useAccountStore();
+    await store.hydrateAccounts();
+    await store.persistActiveAccount({
+      id: 'w1',
+      email: 'member@test.test',
+      subscription: { plan: 'free' },
+      organizations: [],
+      workspaces: [{ id: 'w-org', role: 'editor', orgId: 'org-hidden' }],
+      activeWorkspaceId: 'w-org',
+      activeOrgId: null,
+      planLimits: { plan: 'team', historyDays: null, quotaBytes: 1024 },
+    });
+    store.status = 'authenticated';
+    store.token = 'session-w1';
+
+    expect(store.activeOrg).toBeNull();
+    expect(store.activeOrgId).toBeNull();
+    expect(store.plan).toBe('team');
+    expect(store.isPaidPlan).toBe(true);
+    expect(store.canUseCloudSync).toBe(true);
+    expect(store.activeAccount.workspaces[0].role).toBe('editor');
+  });
+
+  it('does not borrow a stale org plan when the active workspace belongs to another org', async () => {
+    const store = useAccountStore();
+    await store.hydrateAccounts();
+    await store.persistActiveAccount({
+      id: 'w2',
+      email: 'member@test.test',
+      subscription: { plan: 'free' },
+      organizations: [
+        { id: 'o-personal', subscription: { plan: 'pro' }, workspaces: [{ id: 'w-personal' }] },
+      ],
+      workspaces: [
+        { id: 'w-personal', role: 'owner', orgId: 'o-personal' },
+        { id: 'w-org', role: 'editor', orgId: 'org-hidden' },
+      ],
+      activeWorkspaceId: 'w-org',
+      activeOrgId: 'o-personal',
+      planLimits: { plan: 'team', historyDays: null, quotaBytes: 1024 },
+    });
+
+    expect(store.activeOrg).toBeNull();
+    expect(store.activeOrgId).toBeNull();
+    expect(store.plan).toBe('team');
+    expect(store.isPaidPlan).toBe(true);
+  });
+
+  it('does not let cached workspace plan limits upgrade a known personal workspace', async () => {
+    const store = useAccountStore();
+    await store.hydrateAccounts();
+    await store.persistActiveAccount({
+      id: 'p2',
+      email: 'personal@test.test',
+      subscription: { plan: 'free' },
+      organizations: [],
+      workspaces: [{ id: 'w-personal', role: 'owner', orgId: null }],
+      activeWorkspaceId: 'w-personal',
+      planLimits: { plan: 'team', historyDays: 90, quotaBytes: 1024 },
+    });
+
+    expect(store.activeOrg).toBeNull();
+    expect(store.plan).toBe('free');
+    expect(store.isPaidPlan).toBe(false);
   });
 
   it('forgetting the active account keeps the other one usable', async () => {

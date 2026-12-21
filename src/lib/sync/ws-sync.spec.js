@@ -45,6 +45,7 @@ vi.mock('@/utils/crypto/identity', () => ({
 vi.mock('@/lib/api/workspaces', () => ({
   getWorkspaceKey: vi.fn(),
   getCachedWorkspaceKey: vi.fn(() => 'b'.repeat(64)),
+  getCachedWorkspacePreviousKeys: vi.fn(() => []),
 }))
 vi.mock('@/utils/permissions', () => ({
   ROLES: { OWNER: 'owner', EDITOR: 'editor', VIEWER: 'viewer', GUEST: 'guest' },

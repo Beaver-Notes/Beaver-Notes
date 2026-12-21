@@ -4,6 +4,7 @@ import {
   normalizeSubscription,
   normalizeAccountResponse,
   normalizeSyncTransport,
+  normalizeWorkspace,
   resolveSyncTransport,
   canUseCloudSync,
   isPaidPlan,
@@ -28,6 +29,15 @@ describe('normalizeProfile', () => {
   it('defaults kemPublicKey to null when absent', () => {
     const profile = normalizeProfile({ id: 'u_123' });
     expect(profile.kemPublicKey).toBeNull();
+  });
+});
+
+describe('normalizeWorkspace', () => {
+  it('carries the server rotation marker and defaults it to false', () => {
+    expect(normalizeWorkspace({ id: 'w1', keyRotationNeeded: true }).keyRotationNeeded).toBe(true);
+    expect(normalizeWorkspace({ id: 'w1' }).keyRotationNeeded).toBe(false);
+    // Only a literal true arms a rotation.
+    expect(normalizeWorkspace({ id: 'w1', keyRotationNeeded: 'yes' }).keyRotationNeeded).toBe(false);
   });
 });
 
@@ -107,6 +117,21 @@ describe('normalizeSubscription fail-closed', () => {
   it('canUseCloudSync true only for paid plan', () => {
     expect(canUseCloudSync({ plan: 'pro', status: 'active' })).toBe(true);
     expect(canUseCloudSync({ plan: 'team', status: 'active' })).toBe(true);
+  });
+
+  it('never mirrors sealed org ciphertext into the display name', () => {
+    const res = normalizeAccountResponse({
+      user: { id: 'u1' },
+      organizations: [{ id: 'o1', name: 'sealed', nameEncrypted: 'sealed', slug: 'acme' }],
+      subscription: {},
+      devices: [],
+    });
+    expect(res.organizations[0]).toMatchObject({
+      id: 'o1',
+      name: null,
+      nameEncrypted: 'sealed',
+      slug: 'acme',
+    });
   });
 
   it('normalizeAccountResponse with missing subscription is fail-closed', () => {

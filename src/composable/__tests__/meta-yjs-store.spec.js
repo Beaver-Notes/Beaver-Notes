@@ -246,6 +246,35 @@ describe('seedWorkspaceDocFromData (frontend-led import)', () => {
     expect(yNote.get('id')).toBe('note-1');
     expect(yNote.get('title')).toBe('Correct');
   });
+
+  it('keeps existing meta when a resumed import re-seeds', async () => {
+    // A partial import left n1 in the workspace list; the user may have edited
+    // it since. The resumed import must not clobber it, but still seeds n2.
+    const { seedWorkspaceDocFromData } = await import('@/lib/yjs/meta-store.js');
+    const doc = docHolder.doc;
+    const edited = new Y.Map();
+    edited.set('id', 'n1');
+    edited.set('title', 'edited');
+    doc.getMap('notes').set('n1', edited);
+
+    await seedWorkspaceDocFromData(
+      {
+        n1: { id: 'n1', title: 'legacy' },
+        n2: { id: 'n2', title: 'new' },
+      },
+      {},
+      [],
+      {},
+      {},
+      {},
+      new Set(),
+      { skipExistingNotes: true },
+    );
+
+    expect(doc.getMap('notes').get('n1')).toBe(edited);
+    expect(doc.getMap('notes').get('n1').get('title')).toBe('edited');
+    expect(doc.getMap('notes').get('n2').get('title')).toBe('new');
+  });
 });
 
 describe('adoptDocTitle', () => {

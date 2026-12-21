@@ -89,6 +89,7 @@ describe('computeFoldLayout', () => {
 
     expect(layout.source).toBe('inferred');
     expect(layout.orientation).toBe('vertical');
+    expect(layout.folded).toBe(true);
     expect(layout.crease.left).toBeCloseTo(475.5);
     expect(layout.crease.width).toBe(0);
     expect(layout.segments).toHaveLength(2);
@@ -102,6 +103,20 @@ describe('computeFoldLayout', () => {
 
     expect(layout.source).toBe('native');
     expect(layout.segmentWidth).toBe(233);
+    // The inner display reports an inactive division region when flat-open.
+    expect(layout.folded).toBe(false);
+  });
+
+  it('keeps the fallback rail when the outer display reports no fold region', () => {
+    const layout = computeFoldLayout({
+      state: { foldable: false, crease: null },
+      viewport: DUO_CLOSED,
+      fallbackFoldable: true,
+    });
+
+    expect(layout.source).toBe('inferred');
+    expect(layout.folded).toBe(true);
+    expect(layout.orientation).toBe('vertical');
   });
 
   it('never yields a negative width for a zero-size viewport', () => {

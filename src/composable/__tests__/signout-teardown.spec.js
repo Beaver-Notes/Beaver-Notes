@@ -1,4 +1,7 @@
 import { describe, test, expect, vi, beforeEach } from 'vitest';
+
+const clearImagesSpy = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/api/images', () => ({ clearImageObjectUrlCache: clearImagesSpy }));
 import { setActivePinia, createPinia } from 'pinia';
 
 vi.mock('@/lib/api/auth', () => ({
@@ -49,6 +52,7 @@ describe('sign-out destroys every secret the previous account owned', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     vi.clearAllMocks();
+    clearImagesSpy.mockClear();
   });
 
   test('CONTROL: the state really is populated before teardown', () => {
@@ -84,5 +88,10 @@ describe('sign-out destroys every secret the previous account owned', () => {
   test('DESIRED: decrypted workspace names are gone', async () => {
     await signOutWithLiveState();
     expect(useWorkspaceStore().workspaces).toEqual([]);
+  });
+
+  test('DESIRED: cached profile-image object URLs are cleared on sign-out', async () => {
+    await signOutWithLiveState();
+    expect(clearImagesSpy).toHaveBeenCalled();
   });
 });

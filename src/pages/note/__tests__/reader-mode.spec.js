@@ -29,7 +29,6 @@ vi.mock('@/lib/native/exports', () => ({ readExportData: vi.fn(async () => '') }
 vi.mock('@/lib/native/dialog', () => ({ saveDialog: vi.fn(async () => ({ canceled: true })) }));
 vi.mock('@/lib/native/share', () => ({ shareFileViaNative: vi.fn(async () => {}) }));
 vi.mock('@/utils/assets/storage.js', () => ({ saveFile: vi.fn(async () => ({ fileName: 'f', relativePath: 'p' })) }));
-vi.mock('@/utils/ui/zoom', () => ({ getStoredZoomLevel: vi.fn(() => 100), setStoredZoomLevel: vi.fn() }));
 vi.mock('@/utils/ui/globalShortcuts.js', () => ({ bindGlobalShortcuts: vi.fn(() => () => {}) }));
 vi.mock('mime', () => ({ default: { getType: () => 'text/plain' } }));
 

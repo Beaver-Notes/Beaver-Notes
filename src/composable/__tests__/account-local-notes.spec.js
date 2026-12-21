@@ -173,29 +173,21 @@ vi.mock('@/lib/yjs/meta-store', () => ({
 
 // Model the native settings pool per workspace. workspace_switch points Rust at
 // a fresh settings.db, so reads after the swap see the arriving workspace's
-// rows; the localStorage mirror is install-wide and keeps the leaving value.
-const { settingsPools, activePool, setSettingSpy } = vi.hoisted(() => ({
+// rows. The real Pinia settings store reads/writes through the storage adapter.
+const { settingsPools, activePool } = vi.hoisted(() => ({
   settingsPools: { value: {} },
   activePool: { value: 'default' },
-  setSettingSpy: vi.fn(async (key, value) => {
+}));
+vi.mock('@/lib/native/storage', () => ({
+  getStoredValue: vi.fn(async (_name, key, def) => {
+    const pool = settingsPools.value[activePool.value] || {};
+    return key in pool ? pool[key] : def;
+  }),
+  setStoredValue: vi.fn(async (_name, key, value) => {
     const pool = (settingsPools.value[activePool.value] ||= {});
     pool[key] = value;
   }),
 }));
-vi.mock('@/lib/settings', async (importOriginal) => {
-  const actual = await importOriginal();
-  return {
-    ...actual,
-    setSetting: setSettingSpy,
-    // A real read goes to the active pool and falls back to the definition's
-    // default, never to the install-wide mirror: the arriving workspace's
-    // settings.db is empty, which is exactly the state the carry has to see.
-    getSetting: vi.fn(async (key) => {
-      const pool = settingsPools.value[activePool.value] || {};
-      return key in pool ? pool[key] : undefined;
-    }),
-  };
-});
 
 vi.mock('@/lib/native/workspaces', async (importOriginal) => {
   const actual = await importOriginal();
@@ -214,6 +206,7 @@ vi.mock('@/lib/native/workspaces', async (importOriginal) => {
 });
 
 import { useAccountAuth } from '@/composable/useAccountAuth';
+import { useSettingsStore } from '@/store/settings';
 import { clearIndex } from '@/lib/accounts-index';
 
 describe('adding an account to an install with local notes', () => {
@@ -239,6 +232,7 @@ describe('adding an account to an install with local notes', () => {
     // shows it. The arriving cloud workspace has an empty settings pool.
     settingsPools.value = { default: { onboardingCompleted: true } };
     activePool.value = 'default';
+    await useSettingsStore().load();
     localStorage.setItem('onboardingCompleted', 'true');
     await clearIndex();
     signIn = useAccountAuth().signInWithPassword;
@@ -261,6 +255,26 @@ describe('adding an account to an install with local notes', () => {
     expect(appendBatchSpy).not.toHaveBeenCalled();
     expect(seedSpy).not.toHaveBeenCalled();
     expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
+  it('gates settings through the native adoption rename and reloads after', async () => {
+    const settings = useSettingsStore();
+    const calls = [];
+    vi.spyOn(settings, 'beginWorkspaceChange').mockImplementation(async () => {
+      calls.push('begin');
+    });
+    vi.spyOn(settings, 'endWorkspaceChange').mockImplementation(async () => {
+      calls.push('end');
+    });
+    const adoptImpl = adoptSpy.getMockImplementation();
+    adoptSpy.mockImplementationOnce(async (args) => {
+      calls.push('adopt');
+      return adoptImpl(args);
+    });
+
+    await useAccountAuth().signUpWithPassword('new@test.test', 'password123456');
+
+    expect(calls.slice(0, 3)).toEqual(['begin', 'adopt', 'end']);
   });
 
   it('keeps the workspace local when the server did not adopt its id', async () => {

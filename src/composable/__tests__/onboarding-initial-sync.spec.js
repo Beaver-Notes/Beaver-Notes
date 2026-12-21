@@ -5,16 +5,15 @@ vi.mock('@/composable/useTranslations', () => ({
   useTranslations: () => ({ translations: ref({}) }),
 }));
 
-vi.mock('@/composable/useTheme', () => ({
-  useTheme: () => ({ loadTheme: vi.fn() }),
+vi.mock('@/composable/theme', () => ({
+  useTheme: () => ({ loadTheme: vi.fn(), isDark: () => false }),
 }));
 
-vi.mock('@/lib/settings', () => ({
-  DEFAULT_UI_FONT_STACK: "'Inter'",
-  getSetting: vi.fn(async () => null),
-  getSettingSync: vi.fn(() => null),
-  invalidateSettingMirrors: vi.fn(),
-  setSetting: vi.fn(async () => {}),
+vi.mock('@/store/settings', () => ({
+  useSettingsStore: () => ({
+    values: { syncTransport: 'folder', syncPath: '' },
+    set: vi.fn(async () => {}),
+  }),
 }));
 
 vi.mock('@/store/account', () => ({

@@ -60,6 +60,7 @@ vi.mock('@/utils/crypto/identity', () => ({
 vi.mock('@/lib/api/workspaces', () => ({
   getWorkspaceKey: vi.fn(async () => null),
   getCachedWorkspaceKey: vi.fn(() => null),
+  getCachedWorkspacePreviousKeys: vi.fn(() => []),
   recoverWorkspaceKeyHex: vi.fn(async () => null),
   clearWorkspaceKeyCache: vi.fn(),
 }))

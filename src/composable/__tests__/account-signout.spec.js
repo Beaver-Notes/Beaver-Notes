@@ -1,15 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 
-const { blobs, teardownSpy, switchSpy, detachSpy, listLocalSpy, activeLocalSpy, runInitSpy, fetchWsSpy } = vi.hoisted(() => ({
+const { blobs, teardownSpy, switchSpy, detachSpy, listLocalSpy, activeLocalSpy, runInitSpy, fetchWsSpy, blobGate } = vi.hoisted(() => ({
   detachSpy: vi.fn(async () => {}),
   listLocalSpy: vi.fn(async () => []),
   activeLocalSpy: vi.fn(async () => null),
   blobs: new Map(),
+  blobGate: { match: null, promise: null, onEnter: null },
   teardownSpy: vi.fn(async () => {}),
   switchSpy: vi.fn(async () => {}),
   runInitSpy: vi.fn(async () => {}),
   fetchWsSpy: vi.fn(async () => {}),
+}));
+
+const { internalPlanLimits } = vi.hoisted(() => ({
+  internalPlanLimits: { value: null },
+}));
+
+vi.mock('@/lib/settings-internal', () => ({
+  getInternalSetting: vi.fn(async (key) =>
+    key === 'accountPlanLimits' ? internalPlanLimits.value : null
+  ),
+  setInternalSetting: vi.fn(async (_key, value) => value),
 }));
 
 vi.mock('@/lib/native/security', () => ({
@@ -17,6 +29,10 @@ vi.mock('@/lib/native/security', () => ({
   encryptString: vi.fn(async (s) => `cipher:${s}`),
   decryptString: vi.fn(async (s) => s.replace(/^cipher:/, '')),
   storeSecureBlob: vi.fn(async (key, value) => {
+    if (blobGate.promise && blobGate.match?.(key)) {
+      blobGate.onEnter?.();
+      await blobGate.promise;
+    }
     blobs.set(key, value);
   }),
   fetchSecureBlob: vi.fn(async (key) => blobs.get(key) ?? null),
@@ -116,6 +132,7 @@ describe('signInWithPassword', () => {
     localStorage.clear();
     blobs.clear();
     vi.clearAllMocks();
+    internalPlanLimits.value = null;
     await clearIndex();
     signIn = useAccountAuth().signInWithPassword;
   });
@@ -170,6 +187,32 @@ describe('signInWithPassword', () => {
     ]);
   });
 
+  it('does not persist the leaving paid account plan limits into the arriving account record', async () => {
+    const paidLimits = { plan: 'team', quotaBytes: 4096, historyDays: 90 };
+    // Cold boot as paid A: its record carries no cache, the internal row does.
+    internalPlanLimits.value = paidLimits;
+    await saveIndex({
+      accounts: [{ ...PERSONAL, planLimits: null }],
+      activeAccountId: 'p1',
+    });
+    await saveSessionToken('personal-token', 'p1');
+    const store = useAccountStore();
+    await store.hydrateAccounts();
+    expect(store.planLimits).toEqual(paidLimits);
+
+    await signIn('new@test.test', 'password');
+
+    const arriving = listAccounts().find((account) => account.id === 'n1');
+    expect(arriving).toBeTruthy();
+    expect(arriving.planLimits ?? null).toBeNull();
+    // The leaving account keeps the cache that is its own.
+    const leaving = listAccounts().find((account) => account.id === 'p1');
+    expect(leaving.planLimits ?? null).toBeNull();
+    expect(store.activeAccountId).toBe('n1');
+    expect(store.planLimits).toBeNull();
+    expect(store.historyDays).toBeNull();
+  });
+
   it('moves the live workspace to the arriving account', async () => {
     // Workspaces belong to accounts. Adding one in place left the previous
     // account's workspace live, so the notes list and the sync scope belonged
@@ -196,6 +239,300 @@ describe('signInWithPassword', () => {
     expect(switchSpy).toHaveBeenCalledWith('w-new');
     expect(useCloudWorkspaces().activeId.value).toBe('w-new');
     expect(useAccountStore().activeWorkspaceId).toBe('w-new');
+  });
+});
+
+describe('signOut', () => {
+  let signOut = null;
+
+  beforeEach(async () => {
+    setActivePinia(createPinia());
+    localStorage.clear();
+    blobs.clear();
+    vi.clearAllMocks();
+    teardownSpy.mockImplementation(async () => {});
+    switchSpy.mockImplementation(async () => {});
+    detachSpy.mockImplementation(async () => {});
+    listLocalSpy.mockImplementation(async () => []);
+    activeLocalSpy.mockImplementation(async () => null);
+    runInitSpy.mockImplementation(async () => {});
+    await clearIndex();
+    useCloudWorkspaces().activeId.value = null;
+    signOut = useAccountAuth().signOut;
+  });
+
+  it('returns to the local workspace and reloads stores when the UI signs out', async () => {
+    await saveIndex({ accounts: [PERSONAL], activeAccountId: 'p1' });
+    await saveSessionToken('session-p1', 'p1');
+    await useAccountStore().hydrateAccounts();
+    useCloudWorkspaces().workspaces.value = [{ id: 'w-cloud', name: 'Cloud' }];
+    useCloudWorkspaces().activeId.value = 'w-cloud';
+    listLocalSpy.mockResolvedValue([
+      { id: 'w-cloud', workspaceType: 'personal', cloudSync: true },
+      { id: 'default', workspaceType: 'personal', cloudSync: false },
+    ]);
+    activeLocalSpy.mockResolvedValue({ id: 'w-cloud', workspaceType: 'personal', cloudSync: true });
+
+    await signOut();
+
+    expect(switchSpy).toHaveBeenCalledWith('default');
+    expect(runInitSpy).toHaveBeenCalledTimes(1);
+    expect(listAccounts()).toEqual([]);
+    expect(useAccountStore().status).toBe('anonymous');
+  });
+});
+
+describe('fetchProfile', () => {
+  let store = null;
+
+  beforeEach(async () => {
+    setActivePinia(createPinia());
+    localStorage.clear();
+    blobs.clear();
+    blobGate.match = null;
+    blobGate.promise = null;
+    blobGate.onEnter = null;
+    vi.clearAllMocks();
+    await clearIndex();
+    store = useAccountStore();
+  });
+
+  function deferred() {
+    let resolve;
+    const promise = new Promise((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  it('persists refreshed organizations into the active account record', async () => {
+    await saveIndex({ accounts: [PERSONAL], activeAccountId: 'p1' });
+    await saveSessionToken('session-p1', 'p1');
+    await store.activateAccount('p1');
+    const organization = {
+      id: 'o1',
+      role: 'owner',
+      subscription: { plan: 'team' },
+      workspaces: [{ id: 'w-new', name: 'New Team' }],
+    };
+    getAccount.mockResolvedValueOnce({
+      profile: { id: 'p1', email: 'me@test.test', kemPublicKey: 'pk' },
+      subscription: { plan: 'team' },
+      organizations: [organization],
+      devices: [],
+    });
+
+    await useAccountAuth().refreshProfile();
+
+    expect(store.activeAccount.organizations).toEqual([organization]);
+    expect(listAccounts().find((account) => account.id === 'p1').organizations).toEqual([
+      organization,
+    ]);
+    expect(store.activeOrgId).toBe('o1');
+  });
+
+  it('keeps a persisted org/workspace selection instead of resetting to the first org', async () => {
+    const selected = {
+      ...PERSONAL,
+      organizations: [
+        { id: 'o1', subscription: { plan: 'pro' }, workspaces: [{ id: 'w1' }] },
+        { id: 'o2', subscription: { plan: 'team' }, workspaces: [{ id: 'w2' }] },
+      ],
+      activeOrgId: 'o2',
+      activeWorkspaceId: 'w2',
+    };
+    await saveIndex({ accounts: [selected], activeAccountId: 'p1' });
+    await saveSessionToken('session-p1', 'p1');
+    await store.activateAccount('p1');
+    getAccount.mockResolvedValueOnce({
+      profile: { id: 'p1', email: 'me@test.test', kemPublicKey: 'pk' },
+      subscription: { plan: 'pro' },
+      organizations: selected.organizations,
+      devices: [],
+    });
+
+    await useAccountAuth().refreshProfile();
+
+    expect(store.activeOrgId).toBe('o2');
+    expect(store.activeWorkspaceId).toBe('w2');
+    expect(store.plan).toBe('team');
+    const record = listAccounts().find((account) => account.id === 'p1');
+    expect(record.activeOrgId).toBe('o2');
+    expect(record.activeWorkspaceId).toBe('w2');
+  });
+
+  it('derives and persists the owning org when only an org workspace is selected', async () => {
+    const selected = {
+      ...PERSONAL,
+      organizations: [
+        { id: 'o1', subscription: { plan: 'pro' }, workspaces: [{ id: 'w1' }] },
+        { id: 'o2', subscription: { plan: 'team' }, workspaces: [{ id: 'w2' }] },
+      ],
+      activeOrgId: null,
+      activeWorkspaceId: 'w2',
+    };
+    await saveIndex({ accounts: [selected], activeAccountId: 'p1' });
+    await saveSessionToken('session-p1', 'p1');
+    await store.activateAccount('p1');
+    expect(store.plan).toBe('team');
+    getAccount.mockResolvedValueOnce({
+      profile: { id: 'p1', email: 'me@test.test', kemPublicKey: 'pk' },
+      subscription: { plan: 'pro' },
+      organizations: selected.organizations,
+      devices: [],
+    });
+
+    await useAccountAuth().refreshProfile();
+
+    expect(store.activeOrgId).toBe('o2');
+    expect(store.activeWorkspaceId).toBe('w2');
+    expect(store.plan).toBe('team');
+    const record = listAccounts().find((account) => account.id === 'p1');
+    expect(record.activeOrgId).toBe('o2');
+    expect(record.activeWorkspaceId).toBe('w2');
+  });
+
+  it('clears a stale org selection when the active workspace is a workspace-only org membership', async () => {
+    const selected = {
+      ...PERSONAL,
+      organizations: [
+        { id: 'o1', subscription: { plan: 'pro' }, workspaces: [{ id: 'w1' }] },
+      ],
+      workspaces: [
+        { id: 'w1', role: 'owner', orgId: 'o1' },
+        { id: 'w2', role: 'editor', orgId: 'org-hidden' },
+      ],
+      activeOrgId: 'o1',
+      activeWorkspaceId: 'w2',
+    };
+    await saveIndex({ accounts: [selected], activeAccountId: 'p1' });
+    await saveSessionToken('session-p1', 'p1');
+    await store.activateAccount('p1');
+    // Simulate a legacy record that still has the old org selection live.
+    store.activeOrgId = 'o1';
+    getAccount.mockResolvedValueOnce({
+      profile: { id: 'p1', email: 'me@test.test', kemPublicKey: 'pk' },
+      subscription: { plan: 'pro' },
+      organizations: selected.organizations,
+      devices: [],
+    });
+
+    await useAccountAuth().refreshProfile();
+
+    expect(store.activeOrgId).toBeNull();
+    expect(store.activeOrg).toBeNull();
+    expect(store.activeWorkspaceId).toBe('w2');
+    const record = listAccounts().find((account) => account.id === 'p1');
+    expect(record.activeOrgId).toBeNull();
+    expect(record.activeWorkspaceId).toBe('w2');
+  });
+
+  it('clears a stale org selection when /account reports no organisation memberships', async () => {
+    const selected = {
+      ...PERSONAL,
+      organizations: [{ id: 'o1', subscription: { plan: 'team' }, workspaces: [] }],
+      activeOrgId: 'o1',
+    };
+    await saveIndex({ accounts: [selected], activeAccountId: 'p1' });
+    await saveSessionToken('session-p1', 'p1');
+    await store.activateAccount('p1');
+    getAccount.mockResolvedValueOnce({
+      profile: { id: 'p1', email: 'me@test.test', kemPublicKey: 'pk' },
+      subscription: { plan: 'free' },
+      organizations: [],
+      devices: [],
+    });
+
+    await useAccountAuth().refreshProfile();
+
+    expect(store.activeOrgId).toBeNull();
+    const record = listAccounts().find((account) => account.id === 'p1');
+    expect(record.activeOrgId).toBeNull();
+    expect(record.organizations).toEqual([]);
+  });
+
+  it('does not apply a stale profile response after the active account switches during profile caching', async () => {
+    const team = { ...TEAM, profile: { id: 't1', email: 'team@test.test' } };
+    await saveIndex({ accounts: [PERSONAL, team], activeAccountId: 'p1' });
+    await saveSessionToken('session-p1', 'p1');
+    await saveSessionToken('session-t1', 't1');
+    await store.activateAccount('p1');
+    const oldOrganization = {
+      id: 'o-old',
+      subscription: { plan: 'team' },
+      workspaces: [{ id: 'w-old' }],
+    };
+    getAccount.mockResolvedValueOnce({
+      profile: { id: 'p1', email: 'me@test.test' },
+      subscription: { plan: 'team' },
+      organizations: [oldOrganization],
+      devices: [{ id: 'd-old' }],
+    });
+
+    const gate = deferred();
+    let entered;
+    const atGate = new Promise((resolve) => {
+      entered = resolve;
+    });
+    blobGate.match = (key) => String(key).startsWith('accountProfile:');
+    blobGate.promise = gate.promise;
+    blobGate.onEnter = entered;
+
+    const pending = useAccountAuth().refreshProfile();
+    await atGate;
+    await store.activateAccount('t1');
+    expect(store.profile?.id).toBe('t1');
+
+    gate.resolve();
+    await pending;
+
+    expect(store.activeAccountId).toBe('t1');
+    expect(store.profile).toEqual({ id: 't1', email: 'team@test.test' });
+    expect(store.activeOrgId).toBeNull();
+    expect(store.activeWorkspaceId).toBe('w-team');
+    expect(listAccounts().find((account) => account.id === 'p1').organizations).toBeUndefined();
+  });
+
+  it('does not apply a stale profile response after the active account switches while its organizations persist', async () => {
+    const team = {
+      ...TEAM,
+      profile: { id: 't1', email: 'team@test.test' },
+      organizations: [{ id: 'o-team', workspaces: [{ id: 'w-team-2' }] }],
+      activeOrgId: 'o-team',
+      activeWorkspaceId: 'w-team-2',
+    };
+    await saveIndex({ accounts: [PERSONAL, team], activeAccountId: 'p1' });
+    await saveSessionToken('session-p1', 'p1');
+    await saveSessionToken('session-t1', 't1');
+    await store.activateAccount('p1');
+    getAccount.mockResolvedValueOnce({
+      profile: { id: 'p1', email: 'me@test.test' },
+      subscription: { plan: 'team' },
+      organizations: [{ id: 'o-old', workspaces: [{ id: 'w-old' }] }],
+      devices: [],
+    });
+
+    const gate = deferred();
+    let entered;
+    const atGate = new Promise((resolve) => {
+      entered = resolve;
+    });
+    blobGate.match = (key) => key === 'accountsIndex';
+    blobGate.promise = gate.promise;
+    blobGate.onEnter = entered;
+
+    const pending = useAccountAuth().refreshProfile();
+    await atGate;
+    await store.activateAccount('t1');
+    expect(store.activeAccountId).toBe('t1');
+
+    gate.resolve();
+    await pending;
+
+    expect(store.activeAccountId).toBe('t1');
+    expect(store.activeOrgId).toBe('o-team');
+    expect(store.activeWorkspaceId).toBe('w-team-2');
+    expect(store.subscription).toBeNull();
   });
 });
 
@@ -251,8 +588,41 @@ describe('signOutAccount', () => {
     expect(result).toEqual({ switched: false, reason: 'no-accounts' });
     expect(detachSpy).toHaveBeenCalledWith('w-cloud');
     expect(switchSpy).not.toHaveBeenCalled();
+    expect(runInitSpy).toHaveBeenCalledTimes(1);
     expect(useCloudWorkspaces().workspaces.value).toEqual([]);
     expect(useCloudWorkspaces().activeId.value).toBeNull();
+  });
+
+  it('gates settings through the sign-out workspace fallback and reloads after', async () => {
+    await saveIndex({ accounts: [PERSONAL], activeAccountId: 'p1' });
+    await saveSessionToken('session-p1', 'p1');
+    useCloudWorkspaces().workspaces.value = [{ id: 'w-cloud', name: 'Cloud' }];
+    useCloudWorkspaces().activeId.value = 'w-cloud';
+    listLocalSpy.mockResolvedValue([
+      { id: 'w-cloud', workspaceType: 'personal', cloudSync: true },
+      { id: 'default', workspaceType: 'personal', cloudSync: false },
+    ]);
+    activeLocalSpy.mockResolvedValue({ id: 'w-cloud', workspaceType: 'personal', cloudSync: true });
+
+    const { useSettingsStore } = await import('@/store/settings');
+    const settings = useSettingsStore();
+    const calls = [];
+    vi.spyOn(settings, 'beginWorkspaceChange').mockImplementation(async () => {
+      calls.push('begin');
+    });
+    vi.spyOn(settings, 'endWorkspaceChange').mockImplementation(async () => {
+      calls.push('end');
+    });
+    switchSpy.mockImplementation(async () => {
+      calls.push('switch');
+    });
+    runInitSpy.mockImplementation(async () => {
+      calls.push('init');
+    });
+
+    await signOutAccount('p1');
+
+    expect(calls).toEqual(['begin', 'switch', 'init', 'end']);
   });
 
   it('returns to the local workspace when a copy left the real notes behind', async () => {
@@ -274,6 +644,24 @@ describe('signOutAccount', () => {
     expect(result).toEqual({ switched: false, reason: 'no-accounts' });
     expect(switchSpy).toHaveBeenCalledWith('default');
     expect(detachSpy).not.toHaveBeenCalled();
+    // The reset store must be projected from the workspace the native switch selected.
+    expect(runInitSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes the stores when native already landed on the local workspace', async () => {
+    await saveIndex({ accounts: [PERSONAL], activeAccountId: 'p1' });
+    await saveSessionToken('session-p1', 'p1');
+    useCloudWorkspaces().workspaces.value = [{ id: 'w-cloud', name: 'Cloud' }];
+    useCloudWorkspaces().activeId.value = 'w-cloud';
+    const local = { id: 'default', workspaceType: 'personal', cloudSync: false };
+    listLocalSpy.mockResolvedValue([local]);
+    activeLocalSpy.mockResolvedValue(local);
+
+    const result = await signOutAccount('p1');
+
+    expect(result).toEqual({ switched: false, reason: 'no-accounts' });
+    expect(switchSpy).not.toHaveBeenCalled();
+    expect(runInitSpy).toHaveBeenCalledTimes(1);
   });
 
   it('leaves the active account alone when an inactive one signs out', async () => {

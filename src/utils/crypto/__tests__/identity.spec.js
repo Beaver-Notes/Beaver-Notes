@@ -43,6 +43,16 @@ describe('identity', () => {
     });
   });
 
+  it('coalesces a duplicate identity publish from boot callers', async () => {
+    const { setKeypair } = await import('@/lib/api/auth');
+    const { publishIdentity } = await import('@/utils/crypto/identity');
+    const identity = { publicKeyHex: 'ef'.repeat(1184), privateKeyHex: '12' };
+    const p1 = publishIdentity(identity, 'device-dup', 'http://localhost:4001');
+    const p2 = publishIdentity(identity, 'device-dup', 'http://localhost:4001');
+    await Promise.all([p1, p2]);
+    expect(setKeypair).toHaveBeenCalledTimes(1);
+  });
+
   // Two accounts must not be linkable by key: a shared identity would let the
   // server tie both accounts to one device.
   it('gives each account its own keypair and never shares one', async () => {

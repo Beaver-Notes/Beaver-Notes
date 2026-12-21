@@ -8,6 +8,13 @@ const apiRecoverWorkspaceKeyFromRecord = vi.fn();
 const apiProvisionWorkspaceKey = vi.fn();
 const apiPublishWorkspaceVaultKeys = vi.fn();
 const apiGetCachedWorkspaceKey = vi.fn();
+const apiGetCachedWorkspacePreviousKeys = vi.fn(() => []);
+const autoWrapOrganizationKeysForActiveAccount = vi.fn(async () => 0);
+
+vi.mock('@/lib/org-key-auto-wrap', () => ({
+  autoWrapOrganizationKeysForActiveAccount: (...args) =>
+    autoWrapOrganizationKeysForActiveAccount(...args),
+}));
 
 vi.mock('@/lib/api/workspaces', () => ({
   getWorkspaces: (...args) => apiGetWorkspaces(...args),
@@ -25,6 +32,7 @@ vi.mock('@/lib/api/workspaces', () => ({
   provisionWorkspaceKey: (...args) => apiProvisionWorkspaceKey(...args),
   publishWorkspaceVaultKeys: (...args) => apiPublishWorkspaceVaultKeys(...args),
   getCachedWorkspaceKey: (...args) => apiGetCachedWorkspaceKey(...args),
+  getCachedWorkspacePreviousKeys: (...args) => apiGetCachedWorkspacePreviousKeys(...args),
 }));
 
 vi.mock('@/lib/api/types', () => ({
@@ -46,6 +54,8 @@ vi.mock('@/utils/crypto/identity', () => ({
 
 vi.mock('@/utils/crypto/note-key', () => ({
   wrapNoteKeyForRecipient: vi.fn(async () => 'wrapped-key'),
+  buildNoteKeyPayload: (current, previous = []) =>
+    JSON.stringify({ v: 1, cur: current, prev: previous }),
 }));
 
 import { useCloudWorkspaces } from '../useCloudWorkspaces.js';
@@ -63,6 +73,8 @@ describe('useCloudWorkspaces provisioning issue', () => {
     apiProvisionWorkspaceKey.mockResolvedValue({});
     apiPublishWorkspaceVaultKeys.mockResolvedValue(null);
     apiGetCachedWorkspaceKey.mockReturnValue(null);
+    apiGetCachedWorkspacePreviousKeys.mockReturnValue([]);
+    autoWrapOrganizationKeysForActiveAccount.mockClear();
 
     const cloud = useCloudWorkspaces();
     cloud.workspaces.value = [];
@@ -96,6 +108,45 @@ describe('useCloudWorkspaces provisioning issue', () => {
     await cloud.autoProvisionPendingKeys();
 
     expect(cloud.provisioningIssue.value).toBe('not-synced');
+    expect(apiProvisionWorkspaceKey).not.toHaveBeenCalled();
+  });
+
+  it('auto-wraps only members/devices missing a workspace envelope with the local key', async () => {
+    const cloud = useCloudWorkspaces();
+    cloud.workspaces.value = [OWNER_WORKSPACE];
+    apiGetCachedWorkspaceKey.mockReturnValue('workspace-key-hex');
+    apiGetWorkspacePublicKeys.mockResolvedValue([
+      { userId: 'me', deviceId: 'd1', kemPublicKey: 'k-self', hasEnvelope: true },
+      { userId: 'bob', deviceId: 'd2', kemPublicKey: 'k-bob', hasEnvelope: false },
+      { userId: 'eve', deviceId: 'd3', kemPublicKey: 'k-eve', hasEnvelope: true },
+    ]);
+
+    await cloud.autoProvisionPendingKeys();
+
+    expect(apiProvisionWorkspaceKey).toHaveBeenCalledTimes(1);
+    expect(apiProvisionWorkspaceKey).toHaveBeenCalledWith(
+      'w1',
+      [{ userId: 'bob', deviceId: 'd2', wrappedKey: 'wrapped-key' }],
+      { baseUrl: 'https://api.test' },
+    );
+  });
+
+  it('wraps the whole keyring, not just the current key, after a rotation', async () => {
+    const cloud = useCloudWorkspaces();
+    cloud.workspaces.value = [OWNER_WORKSPACE];
+    apiGetCachedWorkspaceKey.mockReturnValue('workspace-key-hex');
+    apiGetCachedWorkspacePreviousKeys.mockReturnValue(['previous-key-hex']);
+    apiGetWorkspacePublicKeys.mockResolvedValue([
+      { userId: 'bob', deviceId: 'd2', kemPublicKey: 'k-bob', hasEnvelope: false },
+    ]);
+    const { wrapNoteKeyForRecipient } = await import('@/utils/crypto/note-key');
+
+    await cloud.autoProvisionPendingKeys();
+
+    expect(wrapNoteKeyForRecipient).toHaveBeenCalledWith(
+      'k-bob',
+      JSON.stringify({ v: 1, cur: 'workspace-key-hex', prev: ['previous-key-hex'] }),
+    );
   });
 
   it('flags a refused device-key change distinctly and shares nothing', async () => {
@@ -144,6 +195,7 @@ describe('useCloudWorkspaces provisioning issue', () => {
     const [record, identity] = apiRecoverWorkspaceKeyFromRecord.mock.calls[0];
     expect(record.id).toBe('w2');
     expect(identity).toEqual({ privateKeyHex: 'priv' });
+    expect(autoWrapOrganizationKeysForActiveAccount).toHaveBeenCalledTimes(1);
   });
 
   // A workspace provisioned before the account had a vault key is wrapped for

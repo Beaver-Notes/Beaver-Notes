@@ -32,15 +32,15 @@ const CASES = [
     name: 'app',
     use: useAppStore,
     defaults: (s) => {
-      expect(s.setting.collapsibleHeading).toBe(true);
+      expect(s.setting).toBeUndefined();
+      expect(s.toolbarStorage).toBeUndefined();
       expect(s.loading).toBe(false);
     },
     async mutate() {
-      vi.mocked(invokeCommand).mockResolvedValueOnce(undefined);
       const s = useAppStore();
-      await s.setSettingStorage('soundsEnabled', false);
-      expect(s.setting.soundsEnabled).toBe(false);
-      expect(invokeCommand).toHaveBeenCalled();
+      s.loading = true;
+      expect(s.loading).toBe(true);
+      s.loading = false;
     },
   },
   {
@@ -61,13 +61,12 @@ const CASES = [
   {
     name: 'i18n',
     use: useI18nStore,
-    defaults: (s) => expect(typeof s.lang).toBe('string'),
+    defaults: (s) => expect(s.lang).toBe('en'),
     async mutate() {
-      vi.mocked(invokeCommand).mockResolvedValueOnce(undefined);
       const s = useI18nStore();
       await s.setLanguage('en');
       expect(s.lang).toBe('en');
-      expect(document.documentElement.getAttribute('lang')).toBe('en');
+      expect(invokeCommand).toHaveBeenCalled();
     },
   },
   {

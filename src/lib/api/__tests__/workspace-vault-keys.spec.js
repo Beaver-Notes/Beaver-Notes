@@ -78,12 +78,33 @@ vi.mock('@/utils/crypto/identity', () => ({
   loadOrCreateIdentity: async () => ({ publicKeyHex: 'pk-hex', privateKeyHex: 'sk-hex' }),
 }));
 const wrapCalls = [];
+const KEY_HEX = /^[0-9a-f]{64}$/;
 vi.mock('@/utils/crypto/note-key', () => ({
   wrapNoteKeyForRecipient: async (_pub, hex) => {
     wrapCalls.push(hex);
     return `wrapped:${hex}`;
   },
   unwrapNoteKey: async () => 'unused',
+  // The real keyring payload helpers are pure; mirror them here because this
+  // spec only needs the workspace-key persistence path, not ML-KEM.
+  buildNoteKeyPayload: (current, previous = []) =>
+    JSON.stringify({ v: 1, cur: current, prev: previous.filter(Boolean) }),
+  parseNoteKeyPayload: (payload) => {
+    if (typeof payload !== 'string' || !payload) return null;
+    if (KEY_HEX.test(payload)) return { current: payload, previous: [] };
+    try {
+      const obj = JSON.parse(payload);
+      if (obj && KEY_HEX.test(obj.cur)) {
+        return {
+          current: obj.cur,
+          previous: Array.isArray(obj.prev) ? obj.prev.filter((k) => KEY_HEX.test(k)) : [],
+        };
+      }
+    } catch {
+      // Not a keyring payload.
+    }
+    return null;
+  },
 }));
 vi.mock('@/utils/crypto/collab', () => ({
   importCollabKey: async () => ({ alg: 'AES-GCM' }),
@@ -109,6 +130,7 @@ const {
   buildVaultWrappedKeys,
   unwrapWorkspaceKeysFromVault,
   createWorkspace,
+  addMember,
   publishWorkspaceVaultKeys,
   getCachedWorkspaceKey,
   setCachedWorkspaceKey,
@@ -153,7 +175,7 @@ describe('vault-wrapped workspace keys', () => {
   test('envelope round-trips through decryptJSON back to the raw key hex', async () => {
     const env = await buildVaultWrappedKeys(HEX);
     const recovered = await unwrapWorkspaceKeysFromVault(env);
-    expect(recovered).toEqual({ workspaceKeyHex: HEX });
+    expect(recovered).toEqual({ workspaceKeyHex: HEX, previousWorkspaceKeys: [] });
   });
 
   test('unwrap returns null for garbage or tampered envelopes instead of throwing', async () => {
@@ -202,6 +224,7 @@ describe('vault-wrapped workspace keys', () => {
       parsed.v = v;
       expect(await unwrapWorkspaceKeysFromVault(JSON.stringify(parsed))).toEqual({
         workspaceKeyHex: HEX,
+        previousWorkspaceKeys: [],
       });
     }
   });
@@ -230,6 +253,29 @@ describe('vault-wrapped workspace keys', () => {
 
     // The creator knows the raw key up front: seed the local cache immediately.
     expect(getCachedWorkspaceKey('ws-create')).toBe(wrapCalls[0]);
+  });
+
+  test('addMember sends requireApproval only when forced by policy', async () => {
+    clientMock.post.mockResolvedValue({ workspaceId: 'ws-1', token: 'tok' });
+
+    await addMember('ws-1', 'Alice@Test.Test', 'editor', {
+      requireApproval: true,
+      baseUrl: 'https://api.test',
+    });
+    await addMember('ws-1', 'Bob@Test.Test', 'viewer', {
+      baseUrl: 'https://api.test',
+    });
+
+    const firstBody = clientMock.post.mock.calls[0][1];
+    expect(firstBody).toEqual({
+      email: 'alice@test.test',
+      role: 'editor',
+      requireApproval: true,
+    });
+    expect(clientMock.post.mock.calls[1][1]).toEqual({
+      email: 'bob@test.test',
+      role: 'viewer',
+    });
   });
 
   test('adoptWorkspaceKeysFromVault caches the recovered key with zero network calls', async () => {
@@ -311,11 +357,13 @@ describe('SC-1-02: workspace keys persist through safeStorage, not plaintext', (
     });
     const cipher = wsBlobs.get('workspaceKeysSecure');
     expect(cipher).toMatch(/^cipher:/);
-    expect(localStorage.getItem('workspace-keys-v2')).toBe(cipher);
-    // No plaintext copy anywhere on disk: the pre-fix mirror key is gone and
-    // the v2 mirror holds only the safeStorage cipher.
+    expect(localStorage.getItem('beaver:workspace-key-cache:encrypted-v2')).toBe(cipher);
+    // The credential cache has its own dedicated namespace: no settings mirror
+    // key and no pre-fix plaintext copy exists on disk.
     expect(localStorage.getItem('workspace-keys')).toBeNull();
-    expect(localStorage.getItem('workspace-keys-v2')).not.toContain(HEX);
+    expect(localStorage.getItem('workspace-keys-v2')).toBeNull();
+    expect(localStorage.getItem('beaver:workspace-key-cache:encrypted-v2')).not.toContain(HEX);
+    expect(Object.keys(localStorage).some((key) => key.includes('::workspace-keys'))).toBe(false);
   });
 
   test('hydrateWorkspaceKeys re-seeds the cache from the secure blob on cold start', async () => {
@@ -347,7 +395,7 @@ describe('SC-1-02: workspace keys persist through safeStorage, not plaintext', (
       expect(wsBlobs.get('workspaceKeysSecure')).toMatch(/^cipher:/);
     });
     expect(localStorage.getItem('workspace-keys')).toBeNull();
-    expect(localStorage.getItem('workspace-keys-v2')).toMatch(/^cipher:/);
+    expect(localStorage.getItem('beaver:workspace-key-cache:encrypted-v2')).toMatch(/^cipher:/);
   });
 
   test('clearWorkspaceKeyCache wipes the secure blob and both mirrors', async () => {
@@ -359,7 +407,7 @@ describe('SC-1-02: workspace keys persist through safeStorage, not plaintext', (
     clearWorkspaceKeyCache();
 
     expect(getCachedWorkspaceKey('ws-wipe')).toBeNull();
-    expect(localStorage.getItem('workspace-keys-v2')).toBeNull();
+    expect(localStorage.getItem('beaver:workspace-key-cache:encrypted-v2')).toBeNull();
     expect(localStorage.getItem('workspace-keys')).toBeNull();
     // The blob wipe rides the persist chain (ISSUE-3), so it lands a tick later.
     await vi.waitFor(() => {
@@ -387,7 +435,7 @@ describe('SC-1-02: workspace keys persist through safeStorage, not plaintext', (
     // Let the chain settle: the dropped task, then the chained blob wipe.
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(localStorage.getItem('workspace-keys-v2')).toBeNull();
+    expect(localStorage.getItem('beaver:workspace-key-cache:encrypted-v2')).toBeNull();
     expect(wsBlobs.get('workspaceKeysSecure')).toBeUndefined();
     expect(getCachedWorkspaceKey('ws-race')).toBeNull();
   });

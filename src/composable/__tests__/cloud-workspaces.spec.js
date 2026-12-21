@@ -21,6 +21,7 @@ vi.mock('@/lib/api/workspaces', () => ({
     apiUpdateWorkspaceDecoration(...args),
   recoverWorkspaceKeyHex: (...args) => apiRecoverWorkspaceKeyHex(...args),
   getCachedWorkspaceKey: () => null,
+  getCachedWorkspacePreviousKeys: () => [],
 }));
 
 vi.mock('@/utils/crypto/collab', () => ({
@@ -49,7 +50,7 @@ vi.mock('@/store/account', () => ({
   }),
 }));
 
-import { useCloudWorkspaces } from '../useCloudWorkspaces.js';
+import { useCloudWorkspaces, restoreWorkspaceModuleState } from '../useCloudWorkspaces.js';
 
 describe('useCloudWorkspaces.fetchWorkspaces dedup', () => {
   beforeEach(() => {
@@ -84,6 +85,29 @@ describe('useCloudWorkspaces.fetchWorkspaces dedup', () => {
     await cloud.fetchWorkspaces();
 
     expect(apiGetWorkspaces).toHaveBeenCalledTimes(2);
+  });
+
+  it('reuses a just-settled list only for boot callers that opt in', async () => {
+    apiGetWorkspaces.mockResolvedValue([]);
+    normalizeWorkspaceList.mockImplementation((raw) => raw);
+
+    const cloud = useCloudWorkspaces();
+    await cloud.fetchWorkspaces();
+    await cloud.fetchWorkspaces({ reuseRecentMs: 2000 });
+
+    expect(apiGetWorkspaces).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses a restored same-account snapshot without refetching on workspace init', async () => {
+    apiGetWorkspaces.mockResolvedValue([]);
+    const cloud = useCloudWorkspaces();
+    restoreWorkspaceModuleState([{ id: 'w1', name: 'One' }], {
+      baseUrl: 'https://api.test',
+      accountId: '',
+    });
+    await cloud.fetchWorkspaces({ reuseRecentMs: 10000 });
+    expect(apiGetWorkspaces).not.toHaveBeenCalled();
+    expect(cloud.workspaces.value).toHaveLength(1);
   });
 });
 

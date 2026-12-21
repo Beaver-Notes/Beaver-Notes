@@ -27,7 +27,6 @@ vi.mock('@/store/collaborator', () => ({ useCollaboratorStore: () => ({}) }));
 vi.mock('@/store/workspace', () => ({ useWorkspaceStore: () => ({ activeId: null }) }));
 vi.mock('@/lib/api/collaboration', () => ({}));
 vi.mock('@/lib/api/workspaces', () => ({}));
-vi.mock('@/lib/settings', () => ({ getSettingSync: () => false }));
 vi.mock('@/utils/crypto/identity', () => ({
   loadOrCreateIdentity: async () => ({ privateKeyHex: 'sk', publicKeyHex: 'pk' }),
 }));

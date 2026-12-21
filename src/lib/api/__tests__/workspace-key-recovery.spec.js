@@ -36,10 +36,13 @@ const {
   recoverWorkspaceKeyFromRecord,
   recoverWorkspaceKeyHex,
   getCachedWorkspaceKey,
+  getCachedWorkspacePreviousKeys,
   getWorkspaceKey,
   getWorkspaces,
   buildVaultWrappedKeys,
+  unwrapWorkspaceKeysFromVault,
 } = await import('../workspaces.js');
+const { buildNoteKeyPayload } = await import('@/utils/crypto/note-key');
 
 async function hex(buf) {
   return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -72,6 +75,66 @@ describe('workspace key recovery without any password', () => {
 
     expect(recovered).toBe(KEY);
     expect(getCachedWorkspaceKey('ws-device-1')).toBe(KEY);
+  });
+
+  test('recovers a rotated keyring as current + previous, never prev as current', async () => {
+    const device = await makeKeypair();
+    const oldKey = '11'.repeat(32);
+    const newKey = '22'.repeat(32);
+    const ws = {
+      id: 'ws-ring-device',
+      wrappedKeys: [
+        {
+          deviceId: 'dev-a',
+          wrappedKey: await deviceEnvelope(device.pkHex, buildNoteKeyPayload(newKey, [oldKey])),
+        },
+      ],
+    };
+
+    const recovered = await recoverWorkspaceKeyFromRecord(ws, { privateKeyHex: device.skHex });
+
+    expect(recovered).toBe(newKey);
+    expect(getCachedWorkspaceKey('ws-ring-device')).toBe(newKey);
+    expect(getCachedWorkspacePreviousKeys('ws-ring-device')).toEqual([oldKey]);
+  });
+
+  test('vault copy keyring keeps the previous generation while returning the current key', async () => {
+    const device = await makeKeypair();
+    const oldKey = '11'.repeat(32);
+    const newKey = '22'.repeat(32);
+    const vault = await buildVaultWrappedKeys(newKey, [oldKey]);
+
+    expect(await unwrapWorkspaceKeysFromVault(vault)).toEqual({
+      workspaceKeyHex: newKey,
+      previousWorkspaceKeys: [oldKey],
+    });
+
+    const ws = { id: 'ws-ring-vault', vaultWrappedKeys: vault };
+    const recovered = await recoverWorkspaceKeyFromRecord(ws, { privateKeyHex: device.skHex });
+
+    expect(recovered).toBe(newKey);
+    expect(getCachedWorkspacePreviousKeys('ws-ring-vault')).toEqual([oldKey]);
+  });
+
+  test('a legacy vault copy (bare 64-hex) still recovers with an empty ring', async () => {
+    const device = await makeKeypair();
+    // Pre-fix envelope shape: the payload field holds the raw key, not a ring.
+    const legacyVault = JSON.stringify({
+      device: 'beaver-vault',
+      ts: 1,
+      noteId: 'workspace-keys',
+      update: btoa(JSON.stringify({ workspaceKey: KEY })),
+    });
+
+    expect(await unwrapWorkspaceKeysFromVault(legacyVault)).toEqual({
+      workspaceKeyHex: KEY,
+      previousWorkspaceKeys: [],
+    });
+    const recovered = await recoverWorkspaceKeyFromRecord(
+      { id: 'ws-legacy-vault', vaultWrappedKeys: legacyVault },
+      { privateKeyHex: device.skHex }
+    );
+    expect(recovered).toBe(KEY);
   });
 
   test('a second device of an existing member recovers its own envelope', async () => {

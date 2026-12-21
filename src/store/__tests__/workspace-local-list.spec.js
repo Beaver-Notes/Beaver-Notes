@@ -33,7 +33,7 @@ describe('workspace store local workspaces', () => {
   });
 
   it('lists a local-only workspace next to the cloud ones', async () => {
-    cloud.workspaces = [{ id: 'w-cloud', name: 'Team' }];
+    cloud.workspaces = [{ id: 'w-cloud', name: 'Team', orgId: 'org-1' }];
     cloud.activeId = 'w-cloud';
     native.list = [
       { id: 'default', name: 'Default', cloudSync: false },
@@ -44,13 +44,13 @@ describe('workspace store local workspaces', () => {
     await store.retrieve();
 
     expect(store.workspaces).toEqual([
-      { id: 'w-cloud', name: 'Team', role: undefined, ownerId: undefined, storageUsedBytes: undefined, createdAt: undefined, emoji: undefined, color: undefined },
+      { id: 'w-cloud', name: 'Team', role: undefined, ownerId: undefined, storageUsedBytes: undefined, createdAt: undefined, emoji: undefined, color: undefined, orgId: 'org-1', isDefault: false },
       { id: 'default', name: 'Default', local: true },
     ]);
   });
 
   it('takes the active id from the device registry, not the cloud list', async () => {
-    cloud.workspaces = [{ id: 'w-cloud', name: 'Team' }];
+    cloud.workspaces = [{ id: 'w-cloud', name: 'Team', orgId: 'org-1' }];
     cloud.activeId = 'w-cloud';
     native.active = { id: 'default', cloudSync: false };
 

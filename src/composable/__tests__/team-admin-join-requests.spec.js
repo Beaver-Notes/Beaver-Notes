@@ -21,6 +21,10 @@ vi.mock('@/lib/api/admin', () => ({
 vi.mock('@/lib/api/workspaces', () => ({
   addMember: vi.fn(),
   removeMember: vi.fn(),
+  getWorkspaceActivity: vi.fn(),
+  listWorkspaceInvites: vi.fn(),
+  resendWorkspaceInvite: vi.fn(),
+  revokeWorkspaceInvite: vi.fn(),
   listAllWorkspaceJoinRequests: (...a) => api.listWorkspaceRequests(...a),
   approveWorkspaceJoinRequest: (...a) => api.approveWorkspaceRequest(...a),
   denyWorkspaceJoinRequest: (...a) => api.denyWorkspaceRequest(...a),

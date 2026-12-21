@@ -26,11 +26,6 @@ vi.mock('@/lib/api/types', async (importOriginal) => ({
   PLAN_NAMES: { TEAM: 'team', ENTERPRISE: 'enterprise' },
 }));
 
-vi.mock('@/lib/settings', async (importOriginal) => ({
-  ...(await importOriginal()),
-  setSetting: vi.fn(async () => {}),
-}));
-
 vi.mock('@/lib/api/account', () => ({
   updateUsername: vi.fn(async () => {}),
   getAccountExport: vi.fn(async () => ({})),

@@ -100,13 +100,24 @@ import {
 import { provisionNoteKey, recoverNoteKeyFromEnvelopes } from '@/utils/crypto/note-key';
 import { accountStore } from '@/store/account';
 
+const settingsCtl = vi.hoisted(() => ({ collaborationEnabled: false }));
+vi.mock('@/store/settings', () => ({
+  useSettingsStore: () => ({
+    values: {
+      get collaborationEnabled() {
+        return settingsCtl.collaborationEnabled;
+      },
+    },
+  }),
+}));
+
 const NOTE_KEY = 'ab'.repeat(32);
 
 describe('personal notes keep ML-KEM fan-out inert', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     accountStore.profile = null;
-    localStorage.setItem('collaborationEnabled', 'false');
+    settingsCtl.collaborationEnabled = false;
   });
 
   it('returns null immediately without any collaboration API traffic when the setting is unset', async () => {
@@ -120,7 +131,7 @@ describe('personal notes keep ML-KEM fan-out inert', () => {
   });
 
   it('still provisions when collaborationEnabled is explicitly turned on', async () => {
-    localStorage.setItem('collaborationEnabled', 'true');
+    settingsCtl.collaborationEnabled = true;
     provisionNoteKey.mockResolvedValue(NOTE_KEY);
 
     const result = await useNoteSharing().ensureNoteKey('note-1');
@@ -130,7 +141,7 @@ describe('personal notes keep ML-KEM fan-out inert', () => {
   });
 
   it('hands the resolved key to the durable sync engine for a cross-account note', async () => {
-    localStorage.setItem('collaborationEnabled', 'true');
+    settingsCtl.collaborationEnabled = true;
     provisionNoteKey.mockResolvedValue(NOTE_KEY);
     accountStore.profile = { id: 'self' };
     listCollaboratorPublicKeys.mockResolvedValue({
@@ -147,7 +158,7 @@ describe('personal notes keep ML-KEM fan-out inert', () => {
   });
 
   it('keeps a personal note on the items key (no shared-key registration)', async () => {
-    localStorage.setItem('collaborationEnabled', 'true');
+    settingsCtl.collaborationEnabled = true;
     provisionNoteKey.mockResolvedValue(NOTE_KEY);
     accountStore.profile = { id: 'self' };
     listCollaboratorPublicKeys.mockResolvedValue({
@@ -162,7 +173,7 @@ describe('personal notes keep ML-KEM fan-out inert', () => {
   });
 
   it('leaves no request-queue path for a late joiner to file a request through', async () => {
-    localStorage.setItem('collaborationEnabled', 'true');
+    settingsCtl.collaborationEnabled = true;
     provisionNoteKey.mockResolvedValue(null);
 
     const actualApi = await vi.importActual('@/lib/api/collaboration');
@@ -181,7 +192,7 @@ describe('personal notes keep ML-KEM fan-out inert', () => {
   });
 
   it('registers the minted shared key even when the collaborator lookup rejects (L5)', async () => {
-    localStorage.setItem('collaborationEnabled', 'true');
+    settingsCtl.collaborationEnabled = true;
     provisionNoteKey.mockResolvedValue(NOTE_KEY);
     listCollaboratorPublicKeys.mockRejectedValue(new Error('network down'));
 
@@ -205,7 +216,7 @@ describe('personal notes keep ML-KEM fan-out inert', () => {
   });
 
   it('retries on demand for a second device whose envelope is not there yet', async () => {
-    localStorage.setItem('collaborationEnabled', 'true');
+    settingsCtl.collaborationEnabled = true;
     provisionNoteKey.mockResolvedValue(null);
     getCollaborationKey.mockResolvedValue({
       wrappedKeys: [{ deviceId: 'd2', wrappedKey: 'wk' }],
@@ -235,7 +246,7 @@ describe('removing a collaborator rotates the note key (L8)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     accountStore.profile = { id: 'self' };
-    localStorage.setItem('collaborationEnabled', 'true');
+    settingsCtl.collaborationEnabled = true;
   });
 
   it('mints a new key, publishes it for the remaining members, and archives the old one', async () => {
@@ -333,7 +344,7 @@ describe('background envelope recovery keeps the editor off the critical path (L
   beforeEach(() => {
     vi.clearAllMocks();
     accountStore.profile = null;
-    localStorage.setItem('collaborationEnabled', 'true');
+    settingsCtl.collaborationEnabled = true;
   });
 
   it('returns without sleeping and recovers the key in the background', async () => {
@@ -367,7 +378,7 @@ describe('background envelope recovery keeps the editor off the critical path (L
 describe('revoking an invite link', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    localStorage.setItem('collaborationEnabled', 'true');
+    settingsCtl.collaborationEnabled = true;
   });
 
   it('restores the row and surfaces the failure when the revoke POST fails', async () => {

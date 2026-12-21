@@ -6,21 +6,11 @@ function source(relative) {
   return readFileSync(resolve(process.cwd(), relative), 'utf8');
 }
 
+// Behavioural coverage for the settings parts of #471 lives in
+// settings-boot-proof.spec.ts (bounded wait and onboarding proof),
+// settings-boot.spec.js (real boot mounts after the timeout and applies a late
+// snapshot) and settings-startup-routing.spec.js (router guards).
 describe('issue 471 startup hardening', () => {
-  it('fails open when the onboarding settings read stalls', () => {
-    const router = source('src/router.js');
-    expect(router).toContain('Promise.race');
-    expect(router).toContain("getSettingSync('onboardingCompleted')");
-    expect(router).not.toContain("await getSetting('onboardingCompleted')");
-  });
-
-  it('does not block app mount on the app directory IPC', () => {
-    const index = source('src/index.js');
-    expect(index).toContain("setSettingsMirrorNamespace('')");
-    expect(index).toContain('getAppDirectory().then');
-    expect(index).not.toContain('await getAppDirectory()');
-  });
-
   it('registers JS menu listeners before the onboarding early return', () => {
     const shell = source('src/composable/useAppShell.js');
     const listener = shell.indexOf("backend.listen('menu-new-note'");
@@ -28,19 +18,6 @@ describe('issue 471 startup hardening', () => {
     expect(listener).toBeGreaterThan(-1);
     expect(earlyReturn).toBeGreaterThan(-1);
     expect(listener).toBeLessThan(earlyReturn);
-  });
-
-  it('re-applies the settings hydration so boot-time reads are not lost', () => {
-    // Boot-time reads happen while the settings mirror namespace is still the
-    // placeholder, so the shell captures defaults; the hydrated values have to
-    // be applied back or the user's choice is dropped on every restart.
-    const shell = source('src/composable/useAppShell.js');
-    expect(shell).toContain(
-      'const hydratedSettings = await hydrateSettingsStore();',
-    );
-    expect(shell).toContain(
-      'applyHydratedSettings(appStore, theme, hydratedSettings);',
-    );
   });
 
   it('paints before the keystore reads, and bounds the account adoption', () => {

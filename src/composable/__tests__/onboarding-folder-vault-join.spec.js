@@ -5,16 +5,6 @@ import { mount } from '@vue/test-utils';
 // One shared preamble for every entry point that joins an existing folder
 // vault: useOnboardingFlow reads, useSettingsData reads, and the account
 // revoke-confirm smoke. Same behavior, different hosts.
-vi.mock('@/lib/settings', () => ({
-  DEFAULT_SERVER_URL: 'https://api.test',
-  DEFAULT_UI_FONT_STACK: "'Inter'",
-  getSetting: vi.fn(async () => null),
-  getSettingSync: vi.fn(() => null),
-  invalidateSettingMirrors: vi.fn(),
-  setSetting: vi.fn(async () => {}),
-  settingsMirrorKey: vi.fn((key) => key),
-}));
-
 // Local (unauthenticated) user: folder sync step is in the flow.
 vi.mock('@/store/account', () => ({
   useAccountStore: () => ({
@@ -135,6 +125,19 @@ vi.mock('@/utils/crypto/codec.js', () => ({
 
 vi.mock('@/store/app', () => ({
   useAppStore: () => ({ setting: {}, setSettingStorage: vi.fn() }),
+}));
+
+vi.mock('@/store/settings', () => ({
+  useSettingsStore: () => ({
+    values: {
+      collapsibleHeading: true,
+      openLastEdited: true,
+      soundsEnabled: true,
+      spotlightEnabled: false,
+      openAfterCreation: true,
+    },
+    set: vi.fn(async () => {}),
+  }),
 }));
 
 vi.mock('@/store/i18n', () => ({

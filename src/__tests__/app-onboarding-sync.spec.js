@@ -7,15 +7,18 @@ function appSource() {
 }
 
 describe('App onboarding flag', () => {
-  it('re-reads the onboarding state, vault-aware, once the shell is ready', () => {
+  it('reads the reactive settings store and accepts vault/data proof once the shell is ready', () => {
     const source = appSource();
-    expect(source).toContain('hasCompletedOnboarding');
+    expect(source).toContain('useSettingsStore');
+    expect(source).toContain('hasOnboardingProof');
     expect(source).toMatch(/watch\(\s*shell\.retrieved/);
-    expect(source).toContain('await hasCompletedOnboarding()');
+    expect(source).toContain('await hasOnboardingProof()');
   });
 
-  it('uses the async setting read on route changes', () => {
+  it('reloads the store on route changes away from onboarding instead of reading defaults', () => {
     const source = appSource();
     expect(source).toMatch(/watch\(\s*\(\)\s*=>\s*route\.name,\s*async/);
+    expect(source).toContain('await settings.reload()');
+    expect(source).toContain('await waitForSettingsBoot(settings)');
   });
 });

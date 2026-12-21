@@ -16,13 +16,12 @@ vi.mock('@/composable/theme', () => ({
   useTheme: () => ({ loadTheme: vi.fn(), isDark: () => false }),
 }));
 
-vi.mock('@/lib/settings', () => ({
-  DEFAULT_UI_FONT_STACK: "'Inter'",
-  getSetting: vi.fn(async () => null),
-  getSettingSync: vi.fn(() => null),
-  invalidateSettingMirrors: vi.fn(),
-  setSetting: vi.fn(async (key, value) => {
-    setSettingCtl.sets.push([key, value]);
+vi.mock('@/store/settings', () => ({
+  useSettingsStore: () => ({
+    values: { syncTransport: 'folder', syncPath: '' },
+    set: vi.fn(async (key, value) => {
+      setSettingCtl.sets.push([key, value]);
+    }),
   }),
 }));
 
@@ -309,22 +308,25 @@ describe('completeAccountStep', () => {
     expect(flow.step.value).toBe('password');
   });
 
-  it('sets remote transport for paid signed-in users', async () => {
+  it('does not write a transport for paid signed-in users', async () => {
     accountCtl.authed = true;
     accountCtl.paid = true;
     const flow = makeFlow();
     flow.goToStep('account');
     await flow.completeAccountStep();
 
-    expect(setSettingCtl.sets).toContainEqual(['syncTransport', 'remote']);
+    // The resolver derives cloud from the plan; the legacy row stays untouched.
+    expect(setSettingCtl.sets).not.toContainEqual([
+      'syncTransport',
+      expect.anything(),
+    ]);
     expect(flow.step.value).toBe('password');
   });
 
   // "Skip for now" on the folder-sync screen must still commit the connect
-  // step: it skipped it, and a signed-in user left onboarding on folder
-  // transport with no account key params published, so a second device minted
-  // a vault of its own instead of joining this one.
-  it('commits the remote transport when the folder sync is skipped', async () => {
+  // step: it skipped it, and a signed-in user left onboarding without the
+  // vault-join detection that follows. The transport itself is plan-derived.
+  it('still commits the connect step when the folder sync is skipped', async () => {
     accountCtl.authed = true;
     accountCtl.paid = true;
     const flow = makeFlow();
@@ -333,7 +335,10 @@ describe('completeAccountStep', () => {
     await flow.skipFolderSync();
 
     expect(syncPrefs.calls[0]).toMatchObject({ syncPath: '' });
-    expect(setSettingCtl.sets).toContainEqual(['syncTransport', 'remote']);
+    expect(setSettingCtl.sets).not.toContainEqual([
+      'syncTransport',
+      expect.anything(),
+    ]);
     expect(flow.step.value).toBe('password');
   });
 

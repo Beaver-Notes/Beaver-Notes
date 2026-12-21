@@ -1,48 +1,75 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPinia, setActivePinia } from 'pinia';
 
-const state = vi.hoisted(() => ({ writes: [], applied: [] }));
+const mocks = vi.hoisted(() => ({
+  readSettingRow: vi.fn(),
+  writeSettingRow: vi.fn(),
+  setZoomLevel: vi.fn(),
+  setMenuVisibility: vi.fn(),
+  isPhone: vi.fn(() => false),
+}));
 
-vi.mock('@/lib/settings', () => ({
-  getSettingSync: () => '1.20',
-  setSetting: (key, value) => {
-    state.writes.push([key, value]);
-    return Promise.resolve();
-  },
+vi.mock('@/lib/settings-storage', () => ({
+  readSettingRow: mocks.readSettingRow,
+  writeSettingRow: mocks.writeSettingRow,
 }));
 vi.mock('@/lib/native/app', () => ({
-  setZoomLevel: (level) => {
-    state.applied.push(level);
-    return Promise.resolve();
-  },
+  setZoomLevel: mocks.setZoomLevel,
+  setMenuVisibility: mocks.setMenuVisibility,
+}));
+vi.mock('@/lib/tauri-bridge', () => ({
+  backend: { isPhoneRuntime: mocks.isPhone },
+}));
+vi.mock('@/lib/tauri/runtime', () => ({
+  isPhoneRuntime: mocks.isPhone,
 }));
 
-import {
-  applyStoredZoomLevel,
-  getStoredZoomLevel,
-  setStoredZoomLevel,
-} from '../zoom.js';
+import { useSettingsStore } from '@/store/settings';
+import { applyDomEffect, setSettingsEffects, applyDomEffects } from '@/lib/settings-effects';
 
-// The entry point applies the stored zoom before the settings namespace
-// resolves, so the value it reads is the default: persisting it there reset the
-// user's zoom to 1.00 on every launch (C-61).
-describe('the boot zoom never writes back', () => {
-  beforeEach(() => {
-    state.writes = [];
-    state.applied = [];
+beforeEach(() => {
+  vi.clearAllMocks();
+  setActivePinia(createPinia());
+  document.body.removeAttribute('style');
+  mocks.isPhone.mockReturnValue(false);
+  mocks.writeSettingRow.mockResolvedValue(undefined);
+  mocks.setZoomLevel.mockResolvedValue(undefined);
+  mocks.setMenuVisibility.mockResolvedValue(undefined);
+  mocks.readSettingRow.mockImplementation(async (key) => {
+    if (key === 'zoomLevel') return { found: true, value: 1.2 };
+    return { found: false, value: undefined };
+  });
+});
+
+afterEach(() => {
+  setSettingsEffects({ applyAll: applyDomEffects, apply: applyDomEffect });
+  document.body.removeAttribute('style');
+});
+
+describe('zoom is store-backed', () => {
+  it('loads numeric zoom without native calls and applies desktop changes once through the store', async () => {
+    const store = useSettingsStore();
+    await store.load();
+
+    expect(store.values.zoomLevel).toBe(1.2);
+    expect(mocks.setZoomLevel).not.toHaveBeenCalled();
+    expect(document.body.style.zoom || '').toBe('');
+
+    await store.set('zoomLevel', 1.3);
+    expect(mocks.writeSettingRow).toHaveBeenCalledWith('zoomLevel', 1.3);
+    expect(mocks.setZoomLevel).toHaveBeenCalledTimes(1);
+    expect(mocks.setZoomLevel).toHaveBeenCalledWith(1.3);
+    expect(document.body.style.zoom || '').toBe('');
   });
 
-  it('applies the stored level without persisting it', async () => {
-    expect(getStoredZoomLevel()).toBe(1.2);
-    await applyStoredZoomLevel(getStoredZoomLevel());
+  it('uses only the CSS fallback on phones', async () => {
+    mocks.isPhone.mockReturnValue(true);
+    const store = useSettingsStore();
+    await store.load();
 
-    expect(state.applied).toEqual([1.2]);
-    expect(state.writes).toEqual([]);
-  });
-
-  it('persists a user choice', async () => {
-    await setStoredZoomLevel(1.2);
-
-    expect(state.applied).toEqual([1.2]);
-    expect(state.writes).toEqual([['zoomLevel', '1.20']]);
+    expect(document.body.style.zoom).toBe('1.2');
+    await store.set('zoomLevel', 1.0);
+    expect(document.body.style.zoom || '').toBe('');
+    expect(mocks.setZoomLevel).not.toHaveBeenCalled();
   });
 });

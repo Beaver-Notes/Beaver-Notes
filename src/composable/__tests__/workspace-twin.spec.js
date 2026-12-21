@@ -24,6 +24,7 @@ const {
   seedSpy,
   confirmSpy,
   alertSpy,
+  progressState,
 } = vi.hoisted(() => ({
   localMeta: { value: null },
   activeDoc: { value: null },
@@ -38,6 +39,7 @@ const {
   seedSpy: vi.fn(async () => ({ seededNotes: 0 })),
   confirmSpy: vi.fn(),
   alertSpy: vi.fn(),
+  progressState: { status: 'idle', phase: '', message: '' },
 }));
 
 vi.mock('@/store/workspace', () => ({ useWorkspaceStore: () => store }));
@@ -63,7 +65,7 @@ vi.mock('@/lib/yjs/meta-store', () => ({
 }));
 vi.mock('@/utils/sync/rust-shim', () => ({ kickRustSync: vi.fn() }));
 vi.mock('@/store/sync-progress', () => ({
-  useSyncProgressStore: () => ({ status: 'idle', phase: '', message: '' }),
+  useSyncProgressStore: () => progressState,
 }));
 vi.mock('@/lib/dialog', () => ({
   useDialog: () => ({ confirm: confirmSpy, alert: alertSpy }),
@@ -99,6 +101,7 @@ describe('one device holding two copies of the same notes', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     vi.clearAllMocks();
+    Object.assign(progressState, { status: 'idle', phase: '', message: '' });
     store.workspaces = [CLOUD, LOCAL];
     mergedSpy.mockResolvedValue(false);
     confirmSpy.mockReset();
@@ -164,6 +167,79 @@ describe('one device holding two copies of the same notes', () => {
     // The switcher is rebuilt from the registry, so the retired copy is gone
     // from the list without waiting for a relaunch.
     expect(store.retrieve).toHaveBeenCalled();
+  });
+
+  it('shows the merge progress while carrying notes over', async () => {
+    compareSpy.mockResolvedValue({
+      localId: 'default',
+      cloudId: 'w-personal',
+      localOnly: [{ id: 'n1', title: 'Before the account' }],
+      cloudOnly: [],
+      shared: 0,
+    });
+    const seen = [];
+    snapshotsSpy.mockImplementation(async (id, ids) => {
+      seen.push({ ...progressState });
+      if (id !== 'default') return {};
+      const out = {};
+      for (const noteId of ids) {
+        out[noteId] = noteId === 'meta' ? localMeta.value : new Uint8Array([1, 2, 3]);
+      }
+      return out;
+    });
+    confirmSpy.mockImplementation(async (options) => {
+      await options.onConfirm();
+    });
+
+    await resolveWorkspaceTwins({ reason: 'test' });
+
+    expect(seen).toContainEqual({
+      status: 'syncing',
+      phase: 'merge',
+      message: 'Bringing your notes over…',
+    });
+    expect(progressState).toEqual({ status: 'idle', phase: '', message: '' });
+  });
+
+  it('clears the merge progress when bringing notes over fails', async () => {
+    compareSpy.mockResolvedValue({
+      localId: 'default',
+      cloudId: 'w-personal',
+      localOnly: [{ id: 'n1', title: 'Only here' }],
+      cloudOnly: [],
+      shared: 0,
+    });
+    snapshotsSpy.mockResolvedValue({});
+    confirmSpy.mockImplementation(async (options) => {
+      await options.onConfirm();
+    });
+
+    await resolveWorkspaceTwins({ reason: 'test' });
+
+    expect(progressState).toEqual({ status: 'idle', phase: '', message: '' });
+  });
+
+  it('shows why the notes could not be brought over', async () => {
+    compareSpy.mockResolvedValue({
+      localId: 'default',
+      cloudId: 'w-personal',
+      localOnly: [{ id: 'n1', title: 'Only here' }],
+      cloudOnly: [],
+      shared: 0,
+    });
+    snapshotsSpy.mockResolvedValue({});
+    confirmSpy.mockImplementation(async (options) => {
+      await options.onConfirm();
+    });
+
+    await resolveWorkspaceTwins({ reason: 'test' });
+
+    expect(alertSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Could not bring the notes over',
+        body: 'The notes could not be read from this device.',
+      }),
+    );
   });
 
   it('keeps both when the user declines, and never asks about that pair again', async () => {

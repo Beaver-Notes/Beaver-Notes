@@ -6,9 +6,14 @@ const mocks = vi.hoisted(() => ({
   onboardingCompleted: true,
 }))
 
-vi.mock('@/lib/settings.js', () => ({
-  getSettingSync: (key) =>
-    key === 'onboardingCompleted' ? mocks.onboardingCompleted : undefined,
+vi.mock('@/store/settings', () => ({
+  useSettingsStore: () => ({
+    values: {
+      get onboardingCompleted() {
+        return mocks.onboardingCompleted
+      },
+    },
+  }),
 }))
 
 vi.mock('@tauri-apps/api/event', () => ({
@@ -43,6 +48,8 @@ describe('describeStatus', () => {
       .toEqual({ tone: 'action', text: 'Notes are locked. Unlock to sync.' })
     expect(describeStatus('authorization-failed'))
       .toEqual({ tone: 'action', text: 'Session expired. Sign in again.' })
+    expect(describeStatus('sso-required'))
+      .toEqual({ tone: 'action', text: 'Single sign-on required. Sign in with SSO to continue syncing.' })
     expect(describeStatus('workspace-reset'))
       .toEqual({ tone: 'action', text: 'Workspace was reset on the server' })
     expect(describeStatus('decrypt-failed', 'bad envelope'))

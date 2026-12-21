@@ -7,15 +7,6 @@ vi.mock('@/utils/crypto/codec.js', () => ({
   base64ToBuf: vi.fn(),
 }));
 
-vi.mock('@/lib/settings', () => ({
-  DEFAULT_UI_FONT_STACK:
-    "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif",
-  getSetting: vi.fn(async () => null),
-  getSettingSync: vi.fn(() => null),
-  invalidateSettingMirrors: vi.fn(),
-  setSetting: vi.fn(async () => {}),
-}));
-
 const setSyncPathMock = vi.fn(async (dir) => dir);
 vi.mock('@/utils/sync/path.js', () => ({
   setSyncPath: (...a) => setSyncPathMock(...a),
@@ -60,6 +51,19 @@ vi.mock('@/store/app', () => ({
   useAppStore: () => ({
     setting: {},
     setSettingStorage: vi.fn(),
+  }),
+}));
+
+vi.mock('@/store/settings', () => ({
+  useSettingsStore: () => ({
+    values: {
+      collapsibleHeading: true,
+      openLastEdited: true,
+      soundsEnabled: true,
+      spotlightEnabled: false,
+      openAfterCreation: true,
+    },
+    set: vi.fn(async () => {}),
   }),
 }));
 

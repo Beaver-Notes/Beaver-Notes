@@ -19,6 +19,7 @@ vi.mock('@/lib/api/workspaces', () => ({
   removeMember: vi.fn(),
   joinWorkspace: vi.fn(),
   getCachedWorkspaceKey: vi.fn(() => null),
+  getCachedWorkspacePreviousKeys: vi.fn(() => []),
 }))
 
 vi.mock('@/utils/crypto/identity', () => ({
@@ -29,6 +30,8 @@ vi.mock('@/utils/crypto/identity', () => ({
 
 vi.mock('@/utils/crypto/note-key', () => ({
   wrapNoteKeyForRecipient: (...a) => wrapNoteKeyForRecipient(...a),
+  buildNoteKeyPayload: (current, previous = []) =>
+    JSON.stringify({ v: 1, cur: current, prev: previous }),
 }))
 
 vi.mock('@/store/account', () => ({

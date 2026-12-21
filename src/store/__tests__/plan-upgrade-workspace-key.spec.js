@@ -70,11 +70,6 @@ vi.mock('@/lib/native/updates', () => ({
   installUpdate: vi.fn(),
   isUpdateManaged: vi.fn(),
 }));
-vi.mock('@/utils/ui/zoom', () => ({
-  getStoredZoomLevel: vi.fn(() => 1),
-  setStoredZoomLevel: vi.fn(),
-  wasZoomAppliedAtBoot: vi.fn(() => false),
-}));
 vi.mock('@/utils/crypto/encryption.js', () => ({
   encryptionIsConfigured: vi.fn(),
   isKeyLoaded: vi.fn(),

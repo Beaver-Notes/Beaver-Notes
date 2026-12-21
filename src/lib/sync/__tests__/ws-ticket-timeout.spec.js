@@ -56,6 +56,7 @@ vi.mock('@/utils/crypto/identity', () => ({
 vi.mock('@/lib/api/workspaces', () => ({
   getWorkspaceKey: vi.fn(async () => null),
   getCachedWorkspaceKey: vi.fn(() => 'ab'.repeat(32)),
+  getCachedWorkspacePreviousKeys: vi.fn(() => []),
   recoverWorkspaceKeyHex: vi.fn(async () => null),
   clearWorkspaceKeyCache: vi.fn(),
 }))
@@ -164,6 +165,24 @@ describe('ws-sync ws-ticket request bounds', () => {
     getWsSync().joinNoteRoom(noteId, { on: vi.fn(), off: vi.fn() })
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(fetchCalls.length).toBe(2)
+  })
+
+  it('pauses ws-ticket retries and skips the socket when the server requires SSO', async () => {
+    let calls = 0
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls += 1
+      return new Response(JSON.stringify({ error: 'sso_required' }), {
+        status: 403,
+        headers: { 'content-type': 'application/json' },
+      })
+    }))
+    const noteId = 'note-sso-gate'
+    await setRoomKey(roomFor(noteId), 'ab'.repeat(32))
+    await getWsSync().joinNoteRoom(noteId, { on: vi.fn(), off: vi.fn() })
+    await getWsSync().joinNoteRoom(noteId, { on: vi.fn(), off: vi.fn() })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(calls).toBe(1)
+    expect(mocks.providerCount).toBe(0)
   })
 })
 

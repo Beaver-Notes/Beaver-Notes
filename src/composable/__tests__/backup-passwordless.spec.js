@@ -3,12 +3,6 @@ import { defineComponent, ref } from 'vue';
 import { mount } from '@vue/test-utils';
 import { bufToBase64, bufToHex } from '@/utils/crypto/codec.js';
 
-vi.mock('@/lib/settings', () => ({
-  getSettingSync: vi.fn(() => null),
-  setSetting: vi.fn(async () => {}),
-  DEFAULT_UI_FONT_STACK: 'ui-sans',
-}));
-
 vi.mock('@/utils/sync/path.js', () => ({
   setSyncPath: vi.fn(async (dir) => dir),
   getSyncPath: vi.fn(async () => ''),
@@ -60,6 +54,19 @@ vi.mock('@/lib/native/fs', () => ({
 
 vi.mock('@/store/app', () => ({
   useAppStore: () => ({ setting: {}, setSettingStorage: vi.fn() }),
+}));
+
+vi.mock('@/store/settings', () => ({
+  useSettingsStore: () => ({
+    values: {
+      collapsibleHeading: true,
+      openLastEdited: true,
+      soundsEnabled: true,
+      spotlightEnabled: false,
+      openAfterCreation: true,
+    },
+    set: vi.fn(async () => {}),
+  }),
 }));
 
 vi.mock('@/store/i18n', () => ({
