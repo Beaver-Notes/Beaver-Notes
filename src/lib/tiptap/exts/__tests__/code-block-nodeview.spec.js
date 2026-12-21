@@ -4,6 +4,7 @@ import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
 import CodeBlock from '../code-block/index.js';
+import { TextDirection } from '../text-direction/index.js';
 
 // happy-dom never fires IntersectionObserver callbacks, so the lazy chrome
 // would not mount here; the node view mounts it eagerly when the API is
@@ -55,6 +56,31 @@ function makeSurroundedEditor(text = '') {
 function type(editor, text, at) {
   editor.view.dispatch(editor.state.tr.insertText(text, at ?? 1));
 }
+
+function makeDirectionEditor(dir) {
+  return new Editor({
+    extensions: [
+      Document,
+      Paragraph,
+      Text,
+      CodeBlock,
+      TextDirection.configure({ types: ['codeBlock'] }),
+    ],
+    content: {
+      type: 'doc',
+      content: [
+        {
+          type: 'codeBlock',
+          ...(dir ? { attrs: { dir } } : {}),
+          content: [{ type: 'text', text: 'const x = 1' }],
+        },
+      ],
+    },
+  });
+}
+
+const blockDir = (editor) =>
+  editor.view.dom.querySelector('pre.codeblock-pre')?.getAttribute('dir');
 
 const gutterNumbers = (editor) =>
   [...editor.view.dom.querySelectorAll('.codeblock-gutter > span')].map(
@@ -232,6 +258,34 @@ describe('code block node view', () => {
     expect(editor.getJSON().content[1].type).toBe('paragraph');
     expect(editor.getJSON().content[1].content[0].text).toBe('const a = 1');
     expect(chromeLeft(editor)).toEqual(NO_CHROME);
+    editor.destroy();
+  });
+
+  it('passes the block direction through to the code block and defaults to auto', () => {
+    const rtl = makeDirectionEditor('rtl');
+    expect(blockDir(rtl)).toBe('rtl');
+    rtl.destroy();
+
+    const ltr = makeDirectionEditor('ltr');
+    expect(blockDir(ltr)).toBe('ltr');
+    ltr.destroy();
+
+    const unpinned = makeDirectionEditor(null);
+    expect(blockDir(unpinned)).toBe('auto');
+    unpinned.destroy();
+  });
+
+  it('updates the rendered direction when the node attribute changes', () => {
+    const editor = makeDirectionEditor('rtl');
+
+    editor.view.dispatch(
+      editor.state.tr.setNodeMarkup(0, undefined, {
+        ...editor.state.doc.nodeAt(0).attrs,
+        dir: 'ltr',
+      })
+    );
+
+    expect(blockDir(editor)).toBe('ltr');
     editor.destroy();
   });
 

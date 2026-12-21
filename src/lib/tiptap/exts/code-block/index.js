@@ -186,6 +186,18 @@ export default CodeBlock.extend({
       let destroyed = false;
       let highlightSeq = 0;
 
+      // The node view bypasses renderHTML, so mirror the text-direction
+      // extension here: a pinned/parsed dir wins; otherwise `auto` lets the
+      // browser lay out RTL code correctly under an LTR interface (issue #444).
+      const applyDirection = () => {
+        const dir = current.attrs.dir;
+        pre.setAttribute(
+          'dir',
+          dir === 'ltr' || dir === 'rtl' || dir === 'auto' ? dir : 'auto'
+        );
+      };
+      applyDirection();
+
       const getNodePos = () =>
         typeof getPos === 'function' ? getPos() : null;
 
@@ -341,6 +353,7 @@ export default CodeBlock.extend({
         update(newNode) {
           if (newNode.type.name !== 'codeBlock') return false;
           current = newNode;
+          applyDirection();
           const lang = current.attrs.language || '';
           code.className = 'hljs' + (lang ? ` language-${lang}` : '');
           if (chrome) {
