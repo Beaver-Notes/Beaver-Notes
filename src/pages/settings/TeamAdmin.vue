@@ -1,40 +1,101 @@
 <template>
   <div class="general mb-14 w-full max-w-xl space-y-6">
-    <!-- Workspace overview: shown on every plan, not just team/enterprise. -->
-    <settings-group :title="tr.workspace || 'Workspace'">
-      <settings-row :label="tr.workspaceName || 'Name'">
-        <span class="max-w-[14rem] truncate text-sm text-neutral-600 dark:text-neutral-400">
-          {{ workspaceName }}
+    <!-- Direction B: the switcher is the page. The identity header names the
+         workspace you are in (tile, editable name, one line of facts); the list
+         below is every workspace in reach with a tick on the open one; "New
+         workspace" is its last row. Delete is advanced, never beside the name. -->
+    <identity-header
+      :emoji="workspace?.emoji || ''"
+      :color="workspace?.color || ''"
+      :name="workspaceName"
+      :subtitle="scopeLine"
+      :can-edit="canCustomizeWorkspace"
+      :can-rename="workspaceNameEditable"
+      :can-edit-image="canEditWorkspaceImage"
+      :image-url="workspaceImageUrl"
+      :image-busy="workspaceImageBusy"
+      :error="nameError"
+      :name-label="tr.renameWorkspace || 'Rename workspace'"
+      :tile-label="tr.customize || 'Change icon and colour'"
+      @customize="openCustomizeDialog"
+      @rename="renameWorkspace"
+      @image-change="handleWorkspaceImageChange"
+      @image-remove="removeWorkspaceImage"
+      @image-error="handleWorkspaceImageError"
+    />
+    <p
+      v-if="workspaceNameManagedHint"
+      data-testid="workspace-name-managed"
+      class="px-1 text-xs text-neutral-500 dark:text-neutral-400"
+    >
+      {{ workspaceNameManagedHint }}
+    </p>
+    <p
+      v-if="workspaceImageError"
+      data-testid="workspace-image-error"
+      class="px-1 text-xs text-red-500"
+      role="alert"
+    >
+      {{ workspaceImageError }}
+    </p>
+
+    <div class="overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+      <div class="px-4 pb-2 pt-3">
+        <div class="flex items-center justify-between">
+          <p class="text-[13px] font-semibold uppercase tracking-[0.03em] text-neutral-500 dark:text-neutral-400">
+            {{ tr.yourWorkspaces || 'Your workspaces' }}
+          </p>
+          <span v-if="workspaceList.length > 1" class="text-xs text-neutral-400">
+            {{ workspaceList.length }}
+          </span>
+        </div>
+        <p class="mt-0.5 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+          {{ tr.workspacesHint || 'Each workspace has its own notes and members. Switch between them here.' }}
+        </p>
+      </div>
+      <button
+        v-for="ws in workspaceList"
+        :key="ws.id"
+        type="button"
+        class="motion-press flex w-full items-center gap-3 border-t border-neutral-100 px-4 py-3 text-left transition-colors hover:bg-neutral-50 dark:border-neutral-800 dark:hover:bg-neutral-800/50"
+        :class="{ 'bg-primary/5': ws.id === workspaceStore.activeId }"
+        :aria-current="ws.id === workspaceStore.activeId ? 'true' : undefined"
+        @click="switchWorkspace(ws.id)"
+      >
+        <span
+          class="grid h-9 w-9 shrink-0 place-items-center rounded-[10px] text-lg leading-none"
+          :style="{ background: (ws.color || '#e5e7eb') + '55' }"
+          aria-hidden="true"
+        >{{ ws.emoji || '📁' }}</span>
+        <span class="min-w-0 flex-1">
+          <span
+            class="block truncate text-[15px]"
+            :class="ws.id === workspaceStore.activeId ? 'font-semibold text-neutral-900 dark:text-neutral-100' : 'font-medium text-neutral-700 dark:text-neutral-300'"
+            :title="ws.name || tr.untitledWorkspace || 'Untitled workspace'"
+          >{{ ws.name || tr.untitledWorkspace || 'Untitled workspace' }}</span>
+          <span class="mt-0.5 block text-xs text-neutral-500 dark:text-neutral-400">
+            {{ wsLabel(ws) }}
+          </span>
         </span>
-      </settings-row>
-      <settings-row :label="tr.yourRole || 'Your role'">
-        <span class="text-sm text-neutral-600 dark:text-neutral-400">{{ workspaceRoleLabel }}</span>
-      </settings-row>
-      <settings-row
-        v-if="canCustomizeWorkspace"
-        :label="tr.customize || 'Customize'"
-        :description="tr.customizeDescription || 'Change the name, icon and color of this workspace.'"
+        <v-remixicon
+          v-if="ws.id === workspaceStore.activeId"
+          name="riCheckLine"
+          size="18"
+          class="shrink-0 text-primary"
+        />
+      </button>
+      <button
+        v-if="canCreateWorkspace"
+        type="button"
+        class="motion-press flex w-full items-center gap-3 border-t border-neutral-100 px-4 py-3 text-left transition-colors hover:bg-neutral-50 dark:border-neutral-800 dark:hover:bg-neutral-800/50"
+        @click="createShow = true"
       >
-        <ui-button variant="secondary" @click="openCustomizeDialog">
-          {{ tr.customize || 'Customize' }}
-        </ui-button>
-      </settings-row>
-      <!-- The switcher is a destination list, so this is where a workspace is
-           managed: renaming and customizing above, removal behind its own
-           confirmation here. -->
-      <settings-row
-        v-if="canDeleteWorkspace"
-        :label="tr.deleteWorkspace || 'Delete workspace'"
-        :description="
-          tr.deleteWorkspaceDescription ||
-          'Deletes this workspace and its notes for every member, on the server and on this device. It cannot be undone.'
-        "
-      >
-        <ui-button variant="danger" @click="confirmDeleteWorkspace">
-          {{ tr.delete || 'Delete' }}
-        </ui-button>
-      </settings-row>
-    </settings-group>
+        <span class="grid h-9 w-9 shrink-0 place-items-center rounded-[10px] bg-neutral-100 text-lg text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400" aria-hidden="true">＋</span>
+        <span class="text-[15px] font-medium text-neutral-500 dark:text-neutral-400">
+          {{ tr.newWorkspace || 'New workspace' }}
+        </span>
+      </button>
+    </div>
 
     <WorkspaceFormDialog
       v-model:show="customizeShow"
@@ -42,18 +103,40 @@
       :workspace="workspace"
       :submit-handler="saveWorkspaceCustomize"
     />
+    <WorkspaceFormDialog
+      v-model:show="createShow"
+      mode="create"
+      :submit-handler="createWorkspace"
+    />
 
-    <!-- Where this workspace's notes sync. It used to live in General, among
-         the behaviour switches, one of four screens that talked about the same
-         thing. -->
-    <sync-settings />
+    <!-- Destructive, one row, behind a disclosure: never a peer of the name. -->
+    <details v-if="canDeleteWorkspace" class="overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+      <summary class="flex cursor-pointer list-none items-center justify-between px-4 py-3 text-[15px] font-semibold text-neutral-800 dark:text-neutral-200">
+        {{ tr.advanced || 'Advanced' }}
+        <span class="text-xs text-neutral-400" aria-hidden="true">›</span>
+      </summary>
+      <settings-row
+        :label="tr.deleteWorkspace || 'Delete workspace'"
+        :description="tr.deleteWorkspaceDescription || 'Deletes this workspace and its notes for every member, on the server and on this device. It cannot be undone.'"
+      >
+        <ui-button variant="danger" @click="confirmDeleteWorkspace">
+          {{ tr.delete || 'Delete' }}
+        </ui-button>
+      </settings-row>
+    </details>
 
     <template v-if="plansLoaded && flags.dashboard">
       <!-- Pending join requests: first thing an admin sees -->
-      <section v-if="joinRequests.length" class="space-y-2">
-        <p class="text-sm font-semibold text-neutral-600 dark:text-neutral-300">
-          {{ tr.pendingRequests || 'Pending requests' }}
-        </p>
+      <section v-if="joinRequests.length" class="space-y-2" aria-labelledby="pending-requests-heading">
+        <div class="flex items-center gap-2 px-1">
+          <h3 id="pending-requests-heading" class="text-sm font-semibold text-neutral-600 dark:text-neutral-300">
+            {{ tr.pendingRequests || 'Pending requests' }}
+          </h3>
+          <span class="inline-flex items-center gap-1 text-[11px] font-medium uppercase tracking-wide text-neutral-400 dark:text-neutral-500">
+            <v-remixicon name="riBuilding2Line" size="12" aria-hidden="true" />
+            {{ tr.workspaceScope || 'Workspace scope' }}
+          </span>
+        </div>
         <div class="space-y-2 rounded-2xl border border-primary/30 bg-primary/5 p-2">
           <p class="px-2 text-xs font-medium text-primary">
             {{ tr.needsAttention || 'Needs your attention' }}
@@ -64,10 +147,10 @@
             class="flex flex-col gap-3 rounded-xl border border-neutral-200/70 bg-white px-3 py-3 dark:border-neutral-800 dark:bg-neutral-950/60 sm:flex-row sm:items-center"
           >
             <div class="flex min-w-0 flex-1 items-center gap-3">
-              <ui-user-avatar :name="req.username || req.accountId" :size="32" />
+              <ui-user-avatar :name="requestUserLabel(req)" :src="accountAvatarUrls[req.accountId] || ''" :size="32" />
               <div class="min-w-0">
                 <p class="text-sm font-medium text-neutral-800 dark:text-neutral-200 truncate">
-                  {{ req.username || req.accountId }}
+                  {{ requestUserLabel(req) }}
                 </p>
                 <p class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
                   {{ requestLabel(req) }}
@@ -94,10 +177,62 @@
         </div>
       </section>
 
-      <!-- Members -->
-      <settings-group :title="tr.members || 'Members'">
+      <!-- Workspace members (distinct from organisation membership below) -->
+      <settings-group
+        :title="tr.workspaceMembers || 'Workspace members'"
+        :badge="String(members.length)"
+      >
         <div class="p-3 space-y-2">
-            <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div class="space-y-1.5">
+              <p class="text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+                {{ tr.workspaceMembersHint || 'People who can access this workspace and its notes.' }}
+              </p>
+            </div>
+            <div
+              v-if="showAddFromOrganisation"
+              class="flex flex-col gap-2 sm:flex-row sm:items-center"
+              data-testid="add-from-organisation"
+            >
+              <ui-select
+                v-model="addFromOrgId"
+                class="min-w-0 flex-1"
+                :aria-label="tr.addFromOrganisation || 'Add from organisation'"
+                data-testid="add-from-org-member"
+              >
+                <option value="">{{ tr.addFromOrganisation || 'Add from organisation' }}</option>
+                <option
+                  v-for="person in addableOrgMembers"
+                  :key="person.accountId"
+                  :value="person.accountId"
+                >
+                  {{ person.username || tr.member || 'Member' }}
+                </option>
+              </ui-select>
+              <ui-select v-model="addFromOrgRole" class="sm:w-32" :aria-label="tr.inviteRole || 'Invite role'">
+                <option value="editor">{{ tr.editor || 'Editor' }}</option>
+                <option value="viewer">{{ tr.viewer || 'Viewer' }}</option>
+                <option value="admin">{{ tr.admin || 'Admin' }}</option>
+              </ui-select>
+              <ui-button
+                variant="primary"
+                class="motion-press"
+                data-testid="add-from-org-button"
+                :disabled="addingMember || !addFromOrgId"
+                @click="handleAddFromOrganisation"
+              >
+                {{ addingMember ? (tr.inviting || 'Inviting…') : (tr.add || 'Add') }}
+              </ui-button>
+              <p
+                v-if="!addableOrgMembers.length"
+                class="w-full text-xs text-neutral-500 dark:text-neutral-400"
+              >
+                {{ tr.everyoneInOrganisation || 'Everyone in the organisation is already in this workspace.' }}
+              </p>
+            </div>
+            <div
+              v-else-if="showEmailInvite"
+              class="flex flex-col gap-2 sm:flex-row sm:items-center"
+            >
               <ui-input
                 v-model="inviteInput"
                 class="flex-1"
@@ -120,13 +255,19 @@
                 {{ addingMember ? (tr.inviting || 'Inviting…') : (tr.invite || 'Invite') }}
               </ui-button>
             </div>
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <div v-if="showEmailInvite" class="flex flex-wrap items-center gap-x-3 gap-y-1">
               <button
                 type="button"
-                class="motion-press inline-flex items-center gap-1 rounded text-xs font-medium text-primary dark:text-primary-light hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary disabled:opacity-50"
+                class="motion-press inline-flex items-center gap-1 rounded text-xs font-medium text-primary dark:text-primary-light hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-secondary disabled:opacity-50"
                 :class="inviteLinkCopied ? 'motion-copy-sweep' : ''"
-                :disabled="addingMember"
-                :title="!isEmailVerified ? verifyTooltip : (tr.copyInviteLink || 'Copy invite link')"
+                :disabled="addingMember || publicLinksDisabled"
+                :title="
+                  publicLinksDisabled
+                    ? publicLinksDisabledHint
+                    : !isEmailVerified
+                      ? verifyTooltip
+                      : (tr.copyInviteLink || 'Copy invite link')
+                "
                 :aria-label="tr.copyInviteLink || 'Copy invite link'"
                 @click="handleCopyInviteLink"
               >
@@ -140,6 +281,20 @@
               <p v-if="!isEmailVerified" class="text-xs text-amber-600 dark:text-amber-400">
                 {{ tr.verifyEmailToInvite || 'Please verify your email to invite members.' }}
               </p>
+              <p
+                v-if="publicLinksDisabledHint"
+                data-testid="workspace-public-links-policy-hint"
+                class="w-full text-xs text-amber-700 dark:text-amber-300"
+              >
+                {{ publicLinksDisabledHint }}
+              </p>
+              <p
+                v-if="inviteApprovalHint"
+                data-testid="workspace-invite-approval-policy-hint"
+                class="w-full text-xs text-amber-700 dark:text-amber-300"
+              >
+                {{ inviteApprovalHint }}
+              </p>
               <p v-if="inviteSuccess" class="w-full text-xs text-green-600 dark:text-green-400" role="status">
                 {{ inviteSuccess }}
               </p>
@@ -149,13 +304,13 @@
           <div
             v-for="m in members"
             :key="m.userId"
+            :data-testid="`workspace-member-row-${m.userId}`"
             class="motion-spring-enter flex items-center gap-3 px-4 py-3.5 transition-colors hover:bg-neutral-50 motion-reduce:transition-none dark:hover:bg-neutral-900"
           >
-            <ui-user-avatar :name="memberLabel(m)" :size="32" />
+            <ui-user-avatar :name="memberLabel(m)" :src="accountAvatarUrls[m.userId] || ''" :size="32" />
             <div class="min-w-0 flex-1">
               <p
                 class="text-sm font-medium text-neutral-800 dark:text-neutral-200 truncate"
-                :title="m.userId"
               >
                 {{ memberLabel(m) }}
               </p>
@@ -166,13 +321,13 @@
             <!-- Role selection is a plain inline select; the raw id stays a
                  tooltip / fallback detail. The owner's own row stays a pill. -->
             <ui-select
-              v-if="m.userId !== currentUserId"
+              v-if="m.userId !== currentUserId && canManageMember(m)"
               class="w-28 shrink-0"
               :model-value="m.role"
               :aria-label="fmt('roleFor', { user: memberLabel(m) })"
               @change="handleChangeRole(m.userId, $event)"
             >
-              <option value="owner">{{ tr.owner || 'Owner' }}</option>
+              <option v-if="isWorkspaceOwner" value="owner">{{ tr.owner || 'Owner' }}</option>
               <option value="admin">{{ tr.admin || 'Admin' }}</option>
               <option value="editor">{{ tr.editor || 'Editor' }}</option>
               <option value="viewer">{{ tr.viewer || 'Viewer' }}</option>
@@ -182,6 +337,7 @@
               class="shrink-0 rounded-full bg-neutral-100 px-2.5 py-1 text-xs font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300"
             >{{ displayRole(m.role) }}</span>
             <ui-button
+              v-if="canManageMember(m)"
               icon
               variant="danger"
               class="motion-press"
@@ -191,8 +347,44 @@
               <v-remixicon name="riDeleteBin6Line" />
             </ui-button>
           </div>
+          <div
+            v-for="invite in workspaceInvites"
+            :key="invite.id || invite.accountId || invite.username"
+            class="flex flex-wrap items-center gap-3 border-t border-neutral-100 px-4 py-3.5 dark:border-neutral-800"
+            data-testid="workspace-invite-row"
+          >
+            <ui-user-avatar :name="inviteLabel(invite)" :size="32" />
+            <div class="min-w-0 flex-1">
+              <p class="truncate text-sm font-medium text-neutral-800 dark:text-neutral-200">
+                {{ inviteLabel(invite) }}
+              </p>
+              <p class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+                {{ displayRole(invite.role || 'editor') }}, {{ inviteExpiryLabel(invite.expiresAt) }}, {{ inviteStatusLabel(invite.status) }}
+              </p>
+            </div>
+            <div v-if="inviteActionable(invite)" class="flex shrink-0 items-center gap-1.5">
+              <ui-button
+                variant="secondary"
+                class="motion-press max-md:min-h-11"
+                data-testid="workspace-invite-resend"
+                :disabled="inviteBusyId === invite.id"
+                @click="handleResendInvite(invite)"
+              >
+                {{ tr.resend || 'Resend' }}
+              </ui-button>
+              <ui-button
+                variant="secondary"
+                class="motion-press max-md:min-h-11"
+                data-testid="workspace-invite-revoke"
+                :disabled="inviteBusyId === invite.id"
+                @click="handleRevokeInvite(invite)"
+              >
+                {{ tr.revoke || 'Revoke' }}
+              </ui-button>
+            </div>
+          </div>
           <p
-            v-if="!members.length"
+            v-if="!members.length && !workspaceInvites.length"
             class="px-4 py-6 text-sm text-neutral-500 dark:text-neutral-400"
           >
             {{ tr.noMembers || 'No members yet.' }}
@@ -230,7 +422,7 @@
                 >{{ tr.thisDevice || 'This device' }}</span>
               </p>
               <p class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
-                {{ platformLabel(s) }} · {{ seenLabel(s.lastSeenAt) }}
+                {{ platformLabel(s) }}, {{ seenLabel(s.lastSeenAt) }}
               </p>
             </div>
             <ui-button
@@ -238,7 +430,6 @@
               variant="danger"
               class="motion-press"
               :aria-label="fmt('revokeSession', { id: sessionLabel(s) })"
-              :title="s.deviceId || undefined"
               @click="handleRevoke(s)"
             >
               <v-remixicon name="riShieldKeyholeLine" />
@@ -258,7 +449,7 @@
                 >{{ tr.thisDevice || 'This device' }}</span>
               </p>
               <p class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
-                {{ platformLabel(d) }} · {{ seenLabel(d.lastSeen) }}
+                {{ platformLabel(d) }}, {{ seenLabel(d.lastSeen) }}
               </p>
             </div>
           </div>
@@ -268,112 +459,36 @@
         </template>
       </settings-group>
 
-      <!-- Audit (Enterprise only — the section is hidden, not gated with a card) -->
-      <settings-group v-if="flags.audit" :title="tr.auditLogs || 'Audit logs'">
-        <div class="flex items-center justify-end px-4 py-3">
-          <ui-button variant="secondary" @click="handleLoadAudit">{{ tr.load || 'Load' }}</ui-button>
-        </div>
-        <ul v-if="auditLogs.length > 0" class="space-y-1 px-4 py-3">
-          <li
-            v-for="log in auditLogs"
-            :key="log.id"
-            class="break-words text-xs text-neutral-500 dark:text-neutral-400"
-          >
-            {{ log.createdAt }} · {{ log.action }}
-          </li>
-        </ul>
-      </settings-group>
-
-      <!-- SSO (Enterprise only — hidden otherwise) -->
-      <section v-if="flags.audit" class="space-y-2">
-        <div class="flex items-center justify-between gap-3 px-1">
-          <p class="text-sm font-semibold text-neutral-600 dark:text-neutral-300">{{ tr.sso || 'Single Sign-On (SSO)' }}</p>
-          <ui-button variant="secondary" @click="sso.showForm = !sso.showForm">
-            {{ sso.showForm ? (tr.cancel || 'Cancel') : (tr.addSso || 'Add SSO') }}
-          </ui-button>
-        </div>
-
-        <template>
-          <div v-if="sso.loading" class="px-1 text-xs text-neutral-500">{{ tr.ssoLoading || 'Loading…' }}</div>
-
-          <div v-else-if="sso.configs.length === 0 && !sso.showForm" class="space-y-1 rounded-2xl border bg-neutral-50 px-4 py-6 dark:bg-neutral-900">
-            <p class="text-sm text-neutral-500 dark:text-neutral-400">
-              {{ tr.noSso || 'No SSO configurations yet. Add one to enable single sign-on for your workspace members.' }}
-            </p>
-          </div>
-
-          <div v-for="cfg in sso.configs" :key="cfg.id" class="rounded-2xl border bg-neutral-50 px-4 py-3.5 dark:bg-neutral-900">
-            <div class="flex items-start justify-between gap-3">
-              <div class="min-w-0 space-y-1">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="break-all text-sm font-medium text-neutral-800 dark:text-neutral-200">{{ cfg.slug }}</span>
-                  <span class="rounded bg-neutral-200 px-1.5 py-0.5 text-xs font-semibold text-neutral-600 dark:bg-neutral-700 dark:text-neutral-300">{{ cfg.protocol }}</span>
-                </div>
-                <p class="break-all text-xs text-neutral-500 dark:text-neutral-400">
-                  {{ fmt('loginUrl', { url: sso.loginUrl(cfg) }) }}
-                </p>
-                <p v-if="cfg.allowedEmailDomains" class="break-words text-xs text-neutral-500 dark:text-neutral-400">
-                  {{ fmt('allowedDomains', { domains: cfg.allowedEmailDomains }) }}
-                </p>
-              </div>
-              <div class="flex shrink-0 items-center gap-1">
-                <ui-button icon :aria-label="tr.edit || 'Edit'" @click="sso.editConfig(cfg)">
-                  <v-remixicon name="riEditLine" />
-                </ui-button>
-                <ui-button icon variant="danger" :aria-label="tr.delete || 'Delete'" @click="sso.removeConfig(cfg)">
-                  <v-remixicon name="riDeleteBin6Line" />
-                </ui-button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Create / Edit form -->
-          <div v-if="sso.showForm" class="space-y-4 rounded-2xl border bg-neutral-50 px-4 py-4 dark:bg-neutral-900">
-            <p class="text-sm font-medium text-neutral-800 dark:text-neutral-200">
-              {{ sso.editingId ? (tr.editSso || 'Edit SSO Configuration') : (tr.newSso || 'New SSO Configuration') }}
-            </p>
-            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <ui-select v-model="sso.form.protocol" :label="tr.protocol || 'Protocol'">
-                <option value="saml">SAML 2.0</option>
-                <option value="oidc">OpenID Connect</option>
-              </ui-select>
-              <ui-input v-model="sso.form.slug" :label="tr.slug || 'Slug'" placeholder="my-company" />
-            </div>
-            <ui-input v-model="sso.form.allowedEmailDomains" :label="tr.allowedDomainsLabel || 'Allowed email domains (comma-separated)'" placeholder="example.com, company.org" />
-
-            <template v-if="sso.form.protocol === 'saml'">
-              <ui-input v-model="sso.form.idpEntityId" label="IdP Entity ID" placeholder="https://idp.example.com/metadata" />
-              <ui-input v-model="sso.form.idpSsoUrl" label="IdP SSO URL" placeholder="https://idp.example.com/sso/saml" />
-              <ui-input v-model="sso.form.idpCert" label="IdP Certificate (PEM)" type="textarea" :rows="4" placeholder="-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----" />
-              <ui-input v-model="sso.form.spCert" label="SP Certificate (PEM, optional)" type="textarea" :rows="4" placeholder="Leave empty to auto-generate" />
-              <ui-input v-model="sso.form.spPrivateKey" label="SP Private Key (PEM, optional)" type="textarea" :rows="4" placeholder="Leave empty to auto-generate" />
-            </template>
-
-            <template v-if="sso.form.protocol === 'oidc'">
-              <ui-input v-model="sso.form.oidcIssuer" label="OIDC Issuer URL" placeholder="https://accounts.example.com" />
-              <ui-input v-model="sso.form.oidcClientId" label="Client ID" />
-              <ui-input v-model="sso.form.oidcClientSecret" label="Client Secret" type="password" />
-            </template>
-
-            <div class="flex flex-wrap items-center gap-3">
-              <ui-button variant="primary" :disabled="sso.saving" @click="sso.saveConfig">
-                {{ sso.saving ? (tr.saving || 'Saving…') : (sso.editingId ? (tr.update || 'Update') : (tr.create || 'Create')) }}
-              </ui-button>
-              <ui-button variant="secondary" @click="sso.cancelForm">{{ tr.cancel || 'Cancel' }}</ui-button>
-              <p v-if="sso.formError" class="text-xs text-red-500">{{ sso.formError }}</p>
-            </div>
-          </div>
-        </template>
-      </section>
     </template>
 
+    <settings-group v-if="workspace && !workspace.local" :title="tr.rules || 'Rules'">
+      <rules-group
+        mode="workspace"
+        :workspace-id="workspace.id"
+        :org-id="workspaceOrg?.id || workspace.orgId || ''"
+        :org-name="workspaceOrgName"
+        :can-edit="canEditWorkspacePolicy"
+      />
+    </settings-group>
+
+    <activity-group
+      v-if="isWorkspaceAdmin"
+      :title="tr.workspaceActivity || 'Activity'"
+      scope="workspace"
+      :logs="admin.auditLogs.value || []"
+      :can-export="isWorkspaceAdmin"
+      :loading="auditLoading"
+      :loaded="auditLoaded"
+      :error="auditError"
+      hint="What happened in this workspace recently. Sync events and note content are never logged."
+      idle-text="Load workspace activity to browse recent changes."
+      empty-text="No activity has been recorded for this workspace yet."
+      loading-text="Loading workspace activity…"
+      load-failed-text="Could not load workspace activity."
+      @load="handleLoadAudit"
+    />
     <!-- Dev-only data switch (break-ui). `isDevData` is `import.meta.env.DEV`,
          so this control never renders in a production build. -->
-    <!-- A team's workspaces belong to an organisation. It is surfaced here,
-         under the workspace it governs, and only when it is something to
-         manage: a personal account's own organisation is plumbing. -->
-    <organisation-settings v-if="showsOrganisation" />
-
     <div
       v-if="isDevData"
       class="fixed bottom-4 left-1/2 z-[60] flex -translate-x-1/2 gap-1 rounded-full border border-neutral-300 bg-neutral-100 p-1 shadow-sm [font-family:system-ui] text-xs dark:border-neutral-700 dark:bg-neutral-800"
@@ -395,9 +510,9 @@
 </template>
 
 <script>
-import { ref, reactive, computed, onMounted, watch } from 'vue';
+import { ref, computed, onMounted, watch } from 'vue';
+import { useAccountAvatarUrls } from '@/composable/useAccountAvatarUrls';
 import { useRouter } from 'vue-router';
-import emitter from 'tiny-emitter/instance';
 import { useAccountStore } from '@/store/account';
 import { useWorkspaceStore, saveLocalWorkspaceDecoration } from '@/store/workspace';
 import { renameLocalWorkspace } from '@/lib/native/workspaces';
@@ -405,21 +520,45 @@ import { useCloudWorkspaces } from '@/composable/useCloudWorkspaces';
 import WorkspaceFormDialog from '@/components/app/WorkspaceFormDialog.vue';
 import { useTeamAdmin } from '@/composable/useTeamAdmin';
 import { getPlans } from '@/lib/api/plans';
-import { listSsoConfigs, createSsoConfig, updateSsoConfig, deleteSsoConfig } from '@/lib/api/sso';
+import {
+  getOrganizationMembers,
+  grantOrganizationWorkspaceAccess,
+} from '@/lib/api/organizations';
+import {
+  getWorkspaceImageObjectUrl,
+  uploadWorkspaceImage,
+  deleteWorkspaceImage,
+} from '@/lib/api/images';
+import { prepareImage } from '@/utils/images/prepareImage';
 import { useTranslations } from '@/composable/useTranslations';
 import { useDialog } from '@/lib/dialog';
 import { useClipboard } from '@/composable/clipboard';
 import { roleLabel } from '@/utils/roleLabel';
 import SettingsGroup from '@/components/settings/SettingsGroup.vue';
 import SettingsRow from '@/components/settings/SettingsRow.vue';
-import SyncSettings from '@/components/settings/SyncSettings.vue';
-import OrganisationSettings from '@/components/settings/OrganisationSettings.vue';
+import { useSyncControl } from '@/composable/useSyncControl';
+import RulesGroup from '@/components/settings/RulesGroup.vue';
+import ActivityGroup from '@/components/settings/ActivityGroup.vue';
+import { policyState } from '@/store/policy';
+import {
+  getEffectivePolicyValue,
+  managedPolicyHint,
+  policyRestrictionHint,
+} from '@/lib/policy-cache';
+import IdentityHeader from '@/components/settings/IdentityHeader.vue';
 import { deviceDisplayName, devicePlatform } from '@/utils/device/device-label';
 import { getSyncDeviceId } from '@/utils/sync/sync-repository';
 import { triggerInteractionHaptic } from '@/lib/native/haptics';
+import { PAID_FEATURES_ENABLED } from '@/utils/paid-features';
+import {
+  canCreateWorkspaceInOrg,
+  isOrgPeopleAdmin,
+  orgDisplayName,
+  workspaceOrganisation,
+} from '@/utils/organisation';
 
 export default {
-  components: { SettingsGroup, WorkspaceFormDialog, SyncSettings, OrganisationSettings },
+  components: { SettingsGroup, WorkspaceFormDialog, IdentityHeader, RulesGroup, ActivityGroup },
   setup() {
     const accountStore = useAccountStore();
     const workspaceStore = useWorkspaceStore();
@@ -442,10 +581,17 @@ export default {
     // server no longer sends it. Prefer the username, keep the raw id only as a
     // tooltip / fallback detail.
     function memberLabel(m) {
-      return m?.username || m?.userId;
+      if (m?.userId && m.userId === currentUserId.value) return tr.value.you || 'You';
+      return m?.username || tr.value.unknownMember || 'Member';
+    }
+    function requestUserLabel(req) {
+      return req?.username || tr.value.unknownMember || 'Member';
     }
     function displayRole(role) {
       return roleLabel(role, translations.value);
+    }
+    function isWorkspaceAdminRole(role) {
+      return role === 'owner' || role === 'admin';
     }
     function sessionLabel(s) {
       return s ? deviceDisplayName(s) || tr.value.unknownDevice || 'Unknown device' : 'Unknown device';
@@ -497,53 +643,20 @@ export default {
     const verifyTooltip = computed(() => tr.value.verifyTooltip || 'Please verify your email to invite members.');
 
     const plan = ref('free');
-    // An organisation is surfaced only when it is a real shared thing: a team
-    // or enterprise plan, or an organisation several people are in. A personal
-    // account's own organisation exists so the plan can be pooled, and showing
-    // it would ask the user to manage plumbing they never chose.
-    const showsOrganisation = computed(() => {
-      const orgs = accountStore.activeAccount?.organizations || [];
-      if (!orgs.length) return false;
-      return plan.value === 'team' || plan.value === 'enterprise' || orgs.length > 1;
-    });
     const flags = ref({ dashboard: false, audit: false });
     const plansLoaded = ref(false);
 
     const admin = useTeamAdmin(() => workspaceId.value);
-
-    // SSO state
-    const sso = reactive({
-      configs: [],
-      loading: false,
-      showForm: false,
-      editingId: null,
-      saving: false,
-      formError: '',
-      form: {
-        protocol: 'saml',
-        slug: '',
-        idpEntityId: '',
-        idpSsoUrl: '',
-        idpCert: '',
-        spCert: '',
-        spPrivateKey: '',
-        oidcIssuer: '',
-        oidcClientId: '',
-        oidcClientSecret: '',
-        allowedEmailDomains: '',
-      },
-    });
-
-    function resetSsoForm() {
-      sso.showForm = false;
-      sso.editingId = null;
-      sso.formError = '';
-      Object.assign(sso.form, {
-        protocol: 'saml', slug: '', idpEntityId: '', idpSsoUrl: '', idpCert: '',
-        spCert: '', spPrivateKey: '', oidcIssuer: '', oidcClientId: '', oidcClientSecret: '',
-        allowedEmailDomains: '',
-      });
-    }
+    const { urls: accountAvatarUrls } = useAccountAvatarUrls(
+      () => [
+        ...(admin.members.value || []).map((member) => member?.userId),
+        ...(admin.joinRequests.value || []).map((request) => request?.accountId),
+      ],
+      { baseUrl: () => accountStore.serverUrl },
+    );
+    const auditLoading = ref(false);
+    const auditLoaded = ref(false);
+    const auditError = ref('');
 
     // Dev-only data switch (break-ui). The segmented control, every fixture
     // value and its wiring live inside this `import.meta.env.DEV` block: Vite
@@ -762,7 +875,6 @@ export default {
         admin.sessions.value = fx.sessions;
         admin.auditLogs.value = fx.logs;
         admin.joinRequests.value = fx.requests;
-        sso.configs = fx.configs;
         plan.value = fx.plan;
         flags.value = fx.flags;
         plansLoaded.value = true;
@@ -778,87 +890,6 @@ export default {
       devDataMode.value = devReadLabel();
     }
 
-    async function loadSsoConfigs() {
-      if (devDataMode.value) { applyDevFixture(); return; }
-      if (!workspaceId.value) return;
-      sso.loading = true;
-      try {
-        sso.configs = await listSsoConfigs(workspaceId.value, { baseUrl: accountStore.serverUrl });
-      } catch (err) {
-        console.error('[sso] load failed:', err);
-      } finally {
-        sso.loading = false;
-      }
-    }
-
-    function ssoLoginUrl(cfg) {
-      const host = accountStore.serverUrl || window.location.origin;
-      return `${host}/auth/sso/${cfg.slug}/login`;
-    }
-
-    function ssoEditConfig(cfg) {
-      sso.editingId = cfg.id;
-      Object.assign(sso.form, {
-        protocol: cfg.protocol,
-        slug: cfg.slug,
-        idpEntityId: cfg.idpEntityId || '',
-        idpSsoUrl: cfg.idpSsoUrl || '',
-        idpCert: cfg.idpCert ? '(exists; leave blank to keep)' : '',
-        spCert: '',
-        spPrivateKey: '',
-        oidcIssuer: cfg.oidcIssuer || '',
-        oidcClientId: cfg.oidcClientId || '',
-        oidcClientSecret: '',
-        allowedEmailDomains: cfg.allowedEmailDomains || '',
-      });
-      sso.showForm = true;
-    }
-
-    async function ssoSaveConfig() {
-      sso.formError = '';
-      if (!sso.form.slug) {
-        sso.formError = 'Slug is required.';
-        return;
-      }
-      sso.saving = true;
-      try {
-        const payload = { ...sso.form };
-        Object.keys(payload).forEach((k) => {
-          if (payload[k] === '' || payload[k] === null) delete payload[k];
-        });
-        if (sso.editingId) {
-          await updateSsoConfig(workspaceId.value, sso.editingId, payload, { baseUrl: accountStore.serverUrl });
-        } else {
-          await createSsoConfig(workspaceId.value, payload, { baseUrl: accountStore.serverUrl });
-        }
-        resetSsoForm();
-        await loadSsoConfigs();
-      } catch (err) {
-        sso.formError = err?.message || 'Failed to save SSO config.';
-      } finally {
-        sso.saving = false;
-      }
-    }
-
-    async function ssoRemoveConfig(cfg) {
-      dialog.confirm({
-        title: copy('removeSsoTitle', 'Delete SSO config "{slug}"?', { slug: cfg.slug }),
-        body: copy('removeSsoBody', 'Members will lose SSO login access.'),
-        icon: 'riDeleteBin6Line',
-        okText: tr.value.delete || 'Delete',
-        cancelText: translations.value?.dialog?.cancel || 'Cancel',
-        okVariant: 'danger',
-        onConfirm: async () => {
-          try {
-            await deleteSsoConfig(workspaceId.value, cfg.id, { baseUrl: accountStore.serverUrl });
-            await loadSsoConfigs();
-          } catch (err) {
-            console.error('[sso] delete failed:', err);
-          }
-        },
-      });
-    }
-
     const inviteInput = ref('');
     const inviteRole = ref('editor');
     const addingMember = ref(false);
@@ -866,11 +897,156 @@ export default {
     const inviteLinkCopied = ref(false);
     const { copyToClipboard } = useClipboard();
 
+    const orgMembers = ref([]);
+    const addFromOrgId = ref('');
+    const addFromOrgRole = ref('editor');
+    const addableOrgMembers = computed(() => {
+      const memberIds = new Set(
+        (admin.members.value || []).map((member) => member.userId),
+      );
+      return (orgMembers.value || []).filter(
+        (person) => person?.accountId && !memberIds.has(person.accountId),
+      );
+    });
+    async function loadOrgMembers() {
+      const orgId = workspaceOrg.value?.id || workspace.value?.orgId || null;
+      if (!orgId || !isOrgWorkspace.value) {
+        orgMembers.value = [];
+        return;
+      }
+      try {
+        orgMembers.value =
+          (await getOrganizationMembers(orgId, {
+            baseUrl: accountStore.serverUrl,
+          })) || [];
+      } catch {
+        orgMembers.value = [];
+      }
+    }
+    async function refreshCloudAfterAccessChange() {
+      try {
+        const { useCloudWorkspaces } = await import('@/composable/useCloudWorkspaces');
+        const cloud = useCloudWorkspaces();
+        await cloud.fetchWorkspaces?.();
+        await cloud.autoProvisionPendingKeys?.();
+      } catch (err) {
+        console.warn('[team-admin] cloud refresh after access change failed:', err?.message || err);
+      }
+    }
+    async function handleAddFromOrganisation() {
+      inviteSuccess.value = '';
+      const person = addableOrgMembers.value.find(
+        (entry) => entry.accountId === addFromOrgId.value,
+      );
+      if (!person) {
+        admin.error.value = tr.value.selectOrganisationMember || 'Select an organisation member.';
+        return;
+      }
+      const orgId = workspaceOrg.value?.id || workspace.value?.orgId || null;
+      const directGrant = canManageOrgAccess.value && !!orgId && !!workspaceId.value;
+      if (!directGrant && !person.username) {
+        admin.error.value =
+          tr.value.memberMissingUsername ||
+          'This member has no username yet. Invite them from their account.';
+        return;
+      }
+      addingMember.value = true;
+      try {
+        if (directGrant) {
+          await grantOrganizationWorkspaceAccess(
+            orgId,
+            workspaceId.value,
+            person.accountId,
+            addFromOrgRole.value,
+            { baseUrl: accountStore.serverUrl },
+          );
+          inviteSuccess.value = copy(
+            'accessGranted',
+            'Access granted to {name}.',
+            { name: person.username || tr.value.member || 'Member' },
+          );
+          await refreshCloudAfterAccessChange();
+          await admin.loadMembers();
+          await loadOrgMembers();
+        } else {
+          await admin.addMemberByEmail(person.username, addFromOrgRole.value, {
+            requireApproval: inviteApprovalRequired.value,
+          });
+          inviteSuccess.value = copy(
+            'invitationSent',
+            'Invitation sent to {email}.',
+            { email: person.username },
+          );
+          await admin.loadMembers();
+          if (admin.loadInvites) await admin.loadInvites();
+        }
+        addFromOrgId.value = '';
+      } catch (err) {
+        admin.error.value = err?.message || 'Failed to add member.';
+      } finally {
+        addingMember.value = false;
+      }
+    }
+
     // Workspace identity is local data: shown on every plan, from the store
-    // the switcher already keeps in sync.
-    const workspace = computed(() => workspaceStore.activeWorkspace || null);
+    // the switcher already keeps in sync. A restored session may not have its
+    // list yet; resolve the active id against the rows we do have.
+    const workspace = computed(() => {
+      const active = workspaceStore.activeWorkspace;
+      if (active) return active;
+      const rows = workspaceStore.workspaces || [];
+      return rows.find((ws) => ws.id === workspaceStore.activeId) || rows[0] || null;
+    });
     const workspaceName = computed(
-      () => workspace.value?.name || tr.value.unknownWorkspace || '—',
+      () => workspace.value?.name || tr.value.untitledWorkspace || 'Untitled workspace',
+    );
+
+    const workspaceOrg = computed(() =>
+      workspaceOrganisation(
+        accountStore.activeAccount?.organizations || [],
+        workspace.value,
+        accountStore.activeAccount?.workspaces || [],
+      ),
+    );
+    const isOrgWorkspace = computed(
+      () => !workspace.value?.local && (!!workspace.value?.orgId || !!workspaceOrg.value),
+    );
+    const workspaceOrgName = computed(() =>
+      orgDisplayName(workspaceOrg.value || { id: workspace.value?.orgId }, 'organisation'),
+    );
+    const canManageOrgAccess = computed(
+      () => isOrgWorkspace.value && isOrgPeopleAdmin(workspaceOrg.value),
+    );
+    const workspaceRole = computed(() =>
+      workspace.value?.local
+        ? 'owner'
+        : String(workspace.value?.role || '').toLowerCase(),
+    );
+    const isWorkspaceAdmin = computed(
+      () => isWorkspaceAdminRole(workspaceRole.value),
+    );
+    const isWorkspaceOwner = computed(() => workspaceRole.value === 'owner');
+    function canManageMember(member) {
+      if (!isWorkspaceAdmin.value) return false;
+      return isWorkspaceOwner.value || member?.role !== 'owner';
+    }
+    const membersCanInvite = computed(
+      () =>
+        getEffectivePolicyValue(
+          policyState.effective,
+          'collaboration.membersCanInvite',
+        ) === true,
+    );
+    const canInviteMembers = computed(
+      () =>
+        isWorkspaceAdmin.value ||
+        (workspaceRole.value === 'editor' && membersCanInvite.value),
+    );
+    const showAddFromOrganisation = computed(
+      () => isOrgWorkspace.value && isWorkspaceAdmin.value,
+    );
+    const showEmailInvite = computed(
+      () => !showAddFromOrganisation.value && canInviteMembers.value,
     );
     const workspaceRoleLabel = computed(() => {
       const ws = workspace.value;
@@ -884,30 +1060,222 @@ export default {
       if (!ws) return false;
       return ws.local || ws.role === 'owner' || ws.role === 'admin';
     });
+    const workspaceNameManagedHint = computed(() =>
+      managedPolicyHint(policyState.effective, 'branding.workspaceName'),
+    );
+    const workspaceNameEditable = computed(
+      () => canCustomizeWorkspace.value && !workspaceNameManagedHint.value,
+    );
+    const inviteApprovalRequired = computed(
+      () =>
+        getEffectivePolicyValue(
+          policyState.effective,
+          'collaboration.requireInviteApproval',
+        ) === true,
+    );
+    const inviteApprovalHint = computed(() =>
+      inviteApprovalRequired.value
+        ? policyRestrictionHint(
+            policyState.effective,
+            'collaboration.requireInviteApproval',
+            'Invites require approval.',
+          )
+        : '',
+    );
+    const publicLinksDisabled = computed(
+      () =>
+        getEffectivePolicyValue(
+          policyState.effective,
+          'collaboration.allowPublicLinks',
+        ) === false,
+    );
+    const publicLinksDisabledHint = computed(() =>
+      publicLinksDisabled.value
+        ? policyRestrictionHint(
+            policyState.effective,
+            'collaboration.allowPublicLinks',
+            'Public links are disabled.',
+          )
+        : '',
+    );
+    const canEditWorkspacePolicy = computed(() => {
+      const ws = workspace.value;
+      if (!ws || ws.local) return false;
+      if (ws.role !== 'owner' && ws.role !== 'admin') return false;
+      const currentPlan = String(plan.value || '').toLowerCase();
+      return currentPlan === 'team' || currentPlan === 'enterprise';
+    });
     // Renaming, decorating and deleting a workspace live here rather than in the
     // switcher: a switcher row is a destination, and mixing "open this" with
     // "destroy this" made one mis-click cost a workspace.
     const customizeShow = ref(false);
+    const nameError = ref('');
+    const workspaceImageUrl = ref('');
+    const workspaceImageBusy = ref(false);
+    const workspaceImageError = ref('');
+    const canEditWorkspaceImage = computed(
+      () => canCustomizeWorkspace.value && !workspace.value?.local && !!workspace.value?.id,
+    );
+    async function loadWorkspaceImage({ force = false } = {}) {
+      const ws = workspace.value;
+      if (!ws?.id || ws.local) {
+        workspaceImageUrl.value = '';
+        return;
+      }
+      try {
+        const url = await getWorkspaceImageObjectUrl(ws.id, {
+          baseUrl: accountStore.serverUrl,
+          accountId: currentUserId.value,
+          force,
+        });
+        workspaceImageUrl.value = url || '';
+      } catch {
+        workspaceImageUrl.value = '';
+      }
+    }
+    async function applyWorkspaceImageFile(file) {
+      const ws = workspace.value;
+      if (!ws?.id || ws.local || !file) return;
+      workspaceImageBusy.value = true;
+      workspaceImageError.value = '';
+      try {
+        const { blob } = await prepareImage(file);
+        await uploadWorkspaceImage(ws.id, blob, { baseUrl: accountStore.serverUrl });
+        await loadWorkspaceImage({ force: true });
+      } catch (err) {
+        workspaceImageError.value = err?.message || 'Could not update the workspace image.';
+      } finally {
+        workspaceImageBusy.value = false;
+      }
+    }
+    function handleWorkspaceImageChange(file) {
+      void applyWorkspaceImageFile(file);
+    }
+    function handleWorkspaceImageError() {
+      workspaceImageUrl.value = '';
+    }
+    async function removeWorkspaceImage() {
+      const ws = workspace.value;
+      if (!ws?.id || ws.local || workspaceImageBusy.value) return;
+      workspaceImageBusy.value = true;
+      workspaceImageError.value = '';
+      try {
+        await deleteWorkspaceImage(ws.id, { baseUrl: accountStore.serverUrl });
+        await loadWorkspaceImage({ force: true });
+      } catch (err) {
+        workspaceImageError.value = err?.message || 'Could not remove the workspace image.';
+      } finally {
+        workspaceImageBusy.value = false;
+      }
+    }
     function openCustomizeDialog() {
       customizeShow.value = true;
+    }
+    // One line under the open row of the switcher: what that workspace is and
+    // where its notes live.
+    function wsLabel(ws) {
+      if (!ws) return '';
+      if (ws.local) return tr.value.onThisDevice || 'On this device';
+      if (ws.orgId) return tr.value.teamWorkspace || 'Team workspace';
+      return tr.value.personalWorkspace || 'Personal workspace';
+    }
+    // One sentence for the header: which workspace, whether it is synced, and
+    // who else is in it. Unknown facts are omitted, never shown as dashes.
+    const { lastSyncLabel } = useSyncControl();
+    const scopeLine = computed(() => {
+      const ws = workspace.value;
+      if (!ws) return '';
+      const parts = [wsLabel(ws), lastSyncLabel.value];
+      const count = admin.members.value?.length ?? 0;
+      if (count === 1) parts.push(tr.value.justYou || 'Just you');
+      else if (count > 1) {
+        parts.push(
+          (tr.value.workspaceMemberCount || '{n} workspace members').replace('{n}', String(count)),
+        );
+      }
+      return parts.filter(Boolean).join(', ');
+    });
+    // The inline heading edit calls this: a rename keeps the icon and colour.
+    async function renameWorkspace(name) {
+      const ws = workspace.value;
+      if (!ws || workspaceNameManagedHint.value) return;
+      nameError.value = '';
+      try {
+        await saveWorkspaceCustomize({ name, emoji: ws.emoji, color: ws.color });
+      } catch (err) {
+        nameError.value = err?.message || tr.value.nameRequired || 'Workspace name is required.';
+      }
+    }
+    // Same rule the switcher used for its create button: a team plan can create
+    // team workspaces; a paid plan with no cloud workspace can create its one
+    // personal workspace.
+    const workspaceList = computed(() => workspaceStore.workspaces || []);
+    const activeCreationOrg = computed(() => {
+      const orgs = accountStore.activeAccount?.organizations || [];
+      const orgId =
+        workspaceOrg.value?.id ||
+        workspace.value?.orgId ||
+        accountStore.activeOrgId ||
+        accountStore.activeOrg?.id ||
+        null;
+      if (!orgId) return null;
+      const direct = orgs.find((org) => org?.id === orgId);
+      if (direct) return direct;
+      if (workspaceOrg.value?.id === orgId) return workspaceOrg.value;
+      if (accountStore.activeOrg?.id === orgId) return accountStore.activeOrg;
+      return null;
+    });
+    const workspaceCreationBlockedByOrg = computed(() => {
+      const org = activeCreationOrg.value;
+      return !!org && !canCreateWorkspaceInOrg(org, policyState.effective);
+    });
+    const canCreateWorkspace = computed(() => {
+      if (!accountStore.isAuthenticated) return false;
+      if (!PAID_FEATURES_ENABLED) return false;
+      if (workspaceCreationBlockedByOrg.value) return false;
+      if (accountStore.planLimits?.flags?.teamWorkspaces === true) return true;
+      if (!accountStore.isPaidPlan) return false;
+      if (workspaceStore.loading) return false;
+      return workspaceList.value.filter((ws) => !ws.local).length === 0;
+    });
+    const createShow = ref(false);
+    async function createWorkspace({ name, emoji, color }) {
+      if (workspaceCreationBlockedByOrg.value) {
+        throw new Error(
+          'Creating workspaces is restricted to organisation owners and admins.',
+        );
+      }
+      if (!name.trim()) throw new Error('Workspace name is required.');
+      const created = await workspaceStore.create(name.trim(), {
+        copySettings: false,
+        emoji,
+        color,
+      });
+      if (created) {
+        await switchWorkspace(created.id);
+      }
+      createShow.value = false;
     }
     // Local workspaces live in the Rust registry, which has no emoji/color
     // columns, so their decoration stays in the local decoration store.
     async function saveWorkspaceCustomize({ name, emoji, color }) {
       const ws = workspace.value;
       if (!ws) throw new Error('No active workspace.');
-      if (!name.trim()) throw new Error(tr.value.nameRequired || 'Workspace name is required.');
+      const nextName = workspaceNameManagedHint.value
+        ? (ws.name || '')
+        : String(name || '').trim();
+      if (!nextName) throw new Error(tr.value.nameRequired || 'Workspace name is required.');
       if (ws.local) {
-        await renameLocalWorkspace(ws.id, name.trim());
+        await renameLocalWorkspace(ws.id, nextName);
         saveLocalWorkspaceDecoration(ws.id, { emoji, color });
-        ws.name = name.trim();
+        ws.name = nextName;
         ws.emoji = emoji;
         ws.color = color;
         return;
       }
       const cloud = useCloudWorkspaces();
       await cloud.updateWorkspaceDecoration(ws.id, { emoji, color });
-      if (name.trim() !== ws.name) await workspaceStore.rename(ws.id, name.trim());
+      if (nextName !== ws.name) await workspaceStore.rename(ws.id, nextName);
       ws.emoji = emoji;
       ws.color = color;
     }
@@ -956,7 +1324,7 @@ export default {
       const d = admin.devices.value?.length || 0;
       const s = admin.sessions.value?.length || 0;
       if (!d && !s) return tr.value.noDevices || 'No devices or active sessions.';
-      return copy('devicesSessionsCounts', 'Devices: {devices} · Sessions: {sessions}', {
+      return copy('devicesSessionsCounts', 'Devices: {devices}, Sessions: {sessions}', {
         devices: d,
         sessions: s,
       });
@@ -970,7 +1338,11 @@ export default {
     async function loadPlans() {
       if (devDataMode.value) { applyDevFixture(); return; }
       try {
-        const plans = await getPlans({ baseUrl: accountStore.serverUrl });
+        const plans = await getPlans({
+          baseUrl: accountStore.serverUrl,
+          orgId: accountStore.activeOrg?.id ?? accountStore.activeOrgId ?? null,
+          workspaceId: workspaceId.value ?? null,
+        });
         plan.value = plans?.plan || 'free';
         flags.value = plans?.flags || flags.value;
       } catch { /* plans optional */ } finally {
@@ -983,10 +1355,13 @@ export default {
       addingMember.value = true;
       try {
         const email = inviteInput.value.trim();
-        await admin.addMemberByEmail(inviteInput.value, inviteRole.value);
+        await admin.addMemberByEmail(inviteInput.value, inviteRole.value, {
+          requireApproval: inviteApprovalRequired.value,
+        });
         inviteSuccess.value = fmt('invitationSent', { email });
         inviteInput.value = '';
         await admin.loadMembers();
+        if (admin.loadInvites) await admin.loadInvites();
       } catch (err) {
         admin.error.value = err?.message || 'Failed to invite member.';
       } finally {
@@ -999,6 +1374,10 @@ export default {
     // `beaver-notes://join-ws/<token>` deep link to join.
     async function handleCopyInviteLink() {
       inviteSuccess.value = '';
+      if (publicLinksDisabled.value) {
+        admin.error.value = publicLinksDisabledHint.value;
+        return;
+      }
       const identifier = inviteInput.value.trim();
       if (!identifier) {
         admin.error.value = tr.value.enterIdentifier || 'Enter an email or username.';
@@ -1006,13 +1385,16 @@ export default {
       }
       addingMember.value = true;
       try {
-        const res = await admin.generateInviteLink(inviteInput.value, inviteRole.value);
+        const res = await admin.generateInviteLink(inviteInput.value, inviteRole.value, {
+          requireApproval: inviteApprovalRequired.value,
+        });
         if (!res?.inviteUrl) throw new Error('No invite link returned.');
         await copyToClipboard(res.inviteUrl);
         inviteLinkCopied.value = true;
         inviteSuccess.value = copy('inviteLinkCopied', 'Invite link copied.');
         inviteInput.value = '';
         await admin.loadMembers();
+        if (admin.loadInvites) await admin.loadInvites();
         setTimeout(() => { inviteLinkCopied.value = false; }, 2000);
       } catch (err) {
         admin.error.value = err?.message || 'Failed to create invite link.';
@@ -1025,7 +1407,7 @@ export default {
       const kind = req.type === 'note'
         ? (tr.value.noteLink || 'Note link')
         : (tr.value.workspace || 'Workspace');
-      return `${kind} · ${displayRole(req.role || 'editor')}`;
+      return `${kind}, ${displayRole(req.role || 'editor')}`;
     }
 
     async function handleApproveRequest(req) {
@@ -1044,7 +1426,65 @@ export default {
       }
     }
 
+    const inviteBusyId = ref(null);
+    const workspaceInvites = computed(
+      () => admin.workspaceInvites?.value || admin.invites?.value || [],
+    );
+    function inviteLabel(invite) {
+      return invite?.username || tr.value.member || 'Member';
+    }
+    function inviteStatusLabel(status) {
+      const value = String(status || 'pending').toLowerCase();
+      return value.charAt(0).toUpperCase() + value.slice(1);
+    }
+    function inviteExpiryLabel(expiresAt) {
+      if (!expiresAt) return tr.value.noExpiry || 'No expiry';
+      const time = Date.parse(expiresAt);
+      if (!Number.isFinite(time)) return tr.value.noExpiry || 'No expiry';
+      return `${tr.value.expires || 'Expires'} ${new Date(time).toLocaleDateString()}`;
+    }
+    function inviteActionable(invite) {
+      const status = String(invite?.status || 'pending').toLowerCase();
+      return status === 'pending' || status === 'expired' || status === 'active';
+    }
+    async function handleResendInvite(invite) {
+      if (!invite?.id || inviteBusyId.value) return;
+      inviteBusyId.value = invite.id;
+      admin.error.value = '';
+      try {
+        if (admin.resendInvite) {
+          await admin.resendInvite(invite.id);
+        } else admin.error.value = 'Resend is not available.';
+      } catch (err) {
+        admin.error.value = err?.message || 'Failed to resend invite.';
+      } finally {
+        inviteBusyId.value = null;
+      }
+    }
+    async function handleRevokeInvite(invite) {
+      if (!invite?.id || inviteBusyId.value) return;
+      inviteBusyId.value = invite.id;
+      admin.error.value = '';
+      try {
+        if (admin.revokeInvite) {
+          await admin.revokeInvite(invite.id);
+        } else admin.error.value = 'Revoke is not available.';
+      } catch (err) {
+        admin.error.value = err?.message || 'Failed to revoke invite.';
+      } finally {
+        inviteBusyId.value = null;
+      }
+    }
+
     async function handleChangeRole(userId, role) {
+      const target = (admin.members.value || []).find(
+        (member) => member.userId === userId,
+      );
+      if (!isWorkspaceOwner.value && (target?.role === 'owner' || role === 'owner')) {
+        admin.error.value =
+          tr.value.ownerOnly || 'Only a workspace owner can manage owner roles.';
+        return;
+      }
       try {
         await admin.changeRole(userId, role);
       } catch (err) {
@@ -1053,6 +1493,11 @@ export default {
     }
 
     function handleRemoveMember(member) {
+      if (!isWorkspaceOwner.value && member?.role === 'owner') {
+        admin.error.value =
+          tr.value.ownerOnly || 'Only a workspace owner can remove an owner.';
+        return;
+      }
       const label = memberLabel(member);
       dialog.confirm({
         title: copy('removeMemberTitle', 'Remove {user}?', { user: label }),
@@ -1109,21 +1554,36 @@ export default {
     }
 
     async function handleLoadAudit() {
+      if (auditLoading.value) return;
+      auditError.value = '';
+      auditLoading.value = true;
       try {
-        await admin.loadAudit();
+        if (devDataMode.value) {
+          applyDevFixture();
+        } else {
+          await admin.loadAudit();
+        }
+        auditLoaded.value = true;
       } catch (err) {
-        admin.error.value = err?.message || 'Failed to load audit logs.';
+        auditError.value = err?.message || tr.value.auditLoadFailed || 'Failed to load audit logs.';
+        // `useTeamAdmin.error` is shared with members/devices; keep audit
+        // failures inside the audit section instead of leaking there.
+        admin.error.value = '';
+      } finally {
+        auditLoading.value = false;
       }
     }
 
     async function refreshAdmin() {
       if (devDataMode.value) { applyDevFixture(); return; }
       if (!workspaceId.value) return;
-      await Promise.allSettled([
+      const tasks = [
         admin.loadMembers(),
         admin.loadDevices(),
         admin.loadJoinRequests(),
-      ]);
+      ];
+      if (isWorkspaceAdmin.value && admin.loadInvites) tasks.push(admin.loadInvites());
+      await Promise.allSettled(tasks);
     }
 
     onMounted(async () => {
@@ -1131,9 +1591,8 @@ export default {
       if (flags.value.dashboard) {
         await refreshAdmin();
       }
-      if (flags.value.audit) {
-        await loadSsoConfigs();
-      }
+      await loadOrgMembers();
+      await loadWorkspaceImage();
       try {
         thisDeviceId.value = await getSyncDeviceId();
       } catch { /* badge only — absence hides it */ }
@@ -1146,18 +1605,63 @@ export default {
       if (flags.value.dashboard) {
         refreshAdmin();
       }
-      if (flags.value.audit) {
-        loadSsoConfigs();
-      }
+      auditLoaded.value = false;
+      auditError.value = '';
+      if (admin.auditLogs) admin.auditLogs.value = [];
+      workspaceImageError.value = '';
+      loadOrgMembers();
+      loadWorkspaceImage();
     });
 
     return {
+      workspaceStore,
+      workspace,
+      workspaceName,
+      workspaceRoleLabel,
+      canCustomizeWorkspace,
+      workspaceNameEditable,
+      workspaceNameManagedHint,
+      inviteApprovalRequired,
+      inviteApprovalHint,
+      publicLinksDisabled,
+      publicLinksDisabledHint,
+      canEditWorkspacePolicy,
+      canManageOrgAccess,
+      canEditWorkspaceImage,
+      workspaceImageUrl,
+      workspaceImageBusy,
+      workspaceImageError,
+      handleWorkspaceImageChange,
+      handleWorkspaceImageError,
+      removeWorkspaceImage,
+      workspaceOrg,
+      workspaceOrgName,
+      isOrgWorkspace,
+      isWorkspaceAdmin,
+      isWorkspaceOwner,
+      canManageMember,
+      accountAvatarUrls,
+      membersCanInvite,
+      canInviteMembers,
+      showAddFromOrganisation,
+      showEmailInvite,
+      addFromOrgId,
+      addFromOrgRole,
+      addableOrgMembers,
+      handleAddFromOrganisation,
+      scopeLine,
       plan,
-      showsOrganisation,
       flags,
       customizeShow,
       openCustomizeDialog,
       saveWorkspaceCustomize,
+      nameError,
+      workspaceList,
+      wsLabel,
+      renameWorkspace,
+      canCreateWorkspace,
+      createShow,
+      createWorkspace,
       canDeleteWorkspace,
       confirmDeleteWorkspace,
       devicesSummary,
@@ -1174,6 +1678,7 @@ export default {
       tr,
       fmt,
       memberLabel,
+      requestUserLabel,
       sessionLabel,
       displayRole,
       admin,
@@ -1187,6 +1692,14 @@ export default {
       sessions: admin.sessions,
       auditLogs: admin.auditLogs,
       joinRequests: admin.joinRequests,
+      workspaceInvites,
+      inviteBusyId,
+      inviteLabel,
+      inviteExpiryLabel,
+      inviteStatusLabel,
+      inviteActionable,
+      handleResendInvite,
+      handleRevokeInvite,
       error: admin.error,
       requestLabel,
       handleApproveRequest,
@@ -1198,20 +1711,13 @@ export default {
       handleRevoke,
       handleLoadDevices,
       handleLoadAudit,
+      auditLoading,
+      auditLoaded,
+      auditError,
       isDevData,
       devModes,
       devDataMode,
       setDevData,
-      // Return the reactive directly: a plain object of nested computed refs
-      // would not unwrap in the template (render gets the ref object itself,
-      // so `sso.configs.length` is undefined and the v-for crashes the page).
-      sso: Object.assign(sso, {
-        loginUrl: ssoLoginUrl,
-        editConfig: ssoEditConfig,
-        saveConfig: ssoSaveConfig,
-        removeConfig: ssoRemoveConfig,
-        cancelForm: resetSsoForm,
-      }),
     };
   },
 };

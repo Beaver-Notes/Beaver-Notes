@@ -2,7 +2,10 @@ const FALLBACK = {
   editor: 'Editor',
   viewer: 'Viewer',
   admin: 'Admin',
+  member: 'Member',
   owner: 'Owner',
+  membership_admin: 'Membership admin',
+  temporary_member: 'Temporary member',
 };
 
 // Prefer the localised role labels already shipped under `teamAdmin`; fall back
