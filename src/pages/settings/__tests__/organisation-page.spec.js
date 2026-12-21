@@ -575,12 +575,13 @@ describe('Organisation settings page', () => {
 
     const create = wrapper.find('[data-testid="org-create-invite"]');
     expect(create.text()).toContain('Create invite link');
+    await wrapper.find('[data-testid="org-invite-email"]').setValue('person@example.com');
     await create.trigger('click');
     await flushPromises();
 
     expect(orgApi.inviteToOrganization).toHaveBeenCalledWith(
       'o1',
-      { role: 'member', requireApproval: false },
+      { role: 'member', requireApproval: false, email: 'person@example.com' },
       { baseUrl: 'https://api.test' },
     );
     expect(wrapper.find('[data-testid="org-created-invite"]').text()).toContain(

@@ -1153,6 +1153,26 @@ export function useAppShell(onboardingCompleted = true) {
         }
         return;
       }
+      if (path.startsWith('join-org/')) {
+        const token = path.slice('join-org/'.length);
+        if (!token) return;
+        const accountStore = useAccountStore();
+        if (!accountStore.isAuthenticated) {
+          console.warn('[deep-link] Cannot join organisation: not authenticated');
+          return;
+        }
+        try {
+          const { joinOrganization } = await import('@/lib/api/organizations');
+          await joinOrganization(token, { baseUrl: accountStore.serverUrl });
+          router.push('/');
+        } catch (err) {
+          console.warn(
+            '[deep-link] organisation join failed:',
+            err?.message || err
+          );
+        }
+        return;
+      }
       if (path.startsWith('join/')) {
         const token = path.slice('join/'.length);
         if (!token) return;

@@ -25,6 +25,7 @@ import {
   changeOrganizationMemberRole,
   removeOrganizationMember,
   leaveOrganization,
+  joinOrganization,
   deleteOrganization,
   getOrganizationWorkspaceAccess,
   grantOrganizationWorkspaceAccess,
@@ -109,6 +110,16 @@ describe('organisation API', () => {
 
     expect(post).toHaveBeenCalledWith('/organizations/o1/leave', {}, { signal: undefined });
     expect(del).not.toHaveBeenCalled();
+  });
+
+  it('joins an organisation through the invite token route', async () => {
+    await joinOrganization('raw/token');
+
+    expect(post).toHaveBeenCalledWith(
+      '/organizations/join/raw%2Ftoken',
+      {},
+      { signal: undefined },
+    );
   });
 
   it('deletes an organisation through its admin route', async () => {

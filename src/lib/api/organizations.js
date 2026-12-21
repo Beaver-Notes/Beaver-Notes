@@ -163,6 +163,11 @@ export async function leaveOrganization(id, { baseUrl, signal } = {}) {
   return client.post(`/organizations/${id}/leave`, {}, { signal });
 }
 
+export async function joinOrganization(token, { baseUrl, signal } = {}) {
+  const client = getApiClient(baseUrl);
+  return client.post(`/organizations/join/${encodeURIComponent(token)}`, {}, { signal });
+}
+
 // Option A: an organisation's name is sealed to an org key, wrapped per member.
 // These are the two calls that carry it: the public keys to wrap for a member
 // who has none yet, and the add-only key publish.

@@ -315,6 +315,14 @@
               {{ inviting ? (tr.creating || 'Creating…') : (tr.createInvite || 'Create invite link') }}
             </ui-button>
           </div>
+          <ui-input
+            v-model="inviteEmail"
+            type="email"
+            class="w-full"
+            :placeholder="tr.inviteEmailPlaceholder || 'Email (optional)'"
+            :aria-label="tr.inviteEmail || 'Invite email'"
+            data-testid="org-invite-email"
+          />
           <div
             v-if="canAssignTemporary"
             class="flex flex-wrap items-end gap-2"
@@ -1221,6 +1229,7 @@ const scim = reactive({
 const accessAdminRoleDraft = ref([]);
 const accessAdminRoleBaseline = ref([]);
 const inviteRoleDraft = ref('member');
+const inviteEmail = ref('');
 const inviteDurationDays = ref(30);
 
 const selected = computed(
@@ -1911,6 +1920,8 @@ async function sendInvite() {
     role,
     requireApproval: inviteApprovalRequired.value,
   };
+  const email = inviteEmail.value.trim();
+  if (email) payload.email = email;
   if (role === 'temporary_member') payload.durationDays = durationDays;
   inviting.value = true;
   inviteError.value = '';
