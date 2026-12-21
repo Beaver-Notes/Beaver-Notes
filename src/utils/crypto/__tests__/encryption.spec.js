@@ -18,6 +18,7 @@ vi.mock('@/lib/native/security.js', () => ({
 }));
 
 vi.mock('@/utils/crypto/safeStorageBlob.js', () => ({
+  clearSecureBlob: vi.fn(() => Promise.resolve()),
   loadSecureBlob: vi.fn(() => Promise.resolve(null)),
   persistSecureBlobInBackground: vi.fn(),
 }));
@@ -75,7 +76,10 @@ import {
   recordFailure,
   resetFailures,
 } from '@/lib/native/security.js';
-import { persistSecureBlobInBackground } from '@/utils/crypto/safeStorageBlob.js';
+import {
+  clearSecureBlob,
+  persistSecureBlobInBackground,
+} from '@/utils/crypto/safeStorageBlob.js';
 import { getSyncPath } from '@/utils/sync/path.js';
 import {
   fetchCloudKeyParams,
@@ -129,6 +133,35 @@ describe('changePassphrase', () => {
     expect(res.error).toBe('Wrong password.');
     expect(persistSecureBlobInBackground).not.toHaveBeenCalled();
     expect(publishCloudKeyParams).not.toHaveBeenCalled();
+  });
+
+  it('clears the stale keyring blob and marks the failure when the new passphrase cannot be stored', async () => {
+    changeEncryptionPassphrase.mockResolvedValue({
+      ok: true,
+      state: { enabled: true, unlocked: true },
+    });
+    persistSecureBlobInBackground.mockResolvedValueOnce(false);
+
+    const res = await changePassphrase('old-pass', 'new-pass');
+
+    // The passphrase change itself succeeded; only remembering it failed.
+    expect(res.ok).toBe(true);
+    expect(clearSecureBlob).toHaveBeenCalledWith('encryptionPassphraseBlob');
+    expect(nativeMocks.invoke).toHaveBeenCalledWith('vault_key_persist_mark_failed');
+  });
+
+  it('keeps the stored blob and marks nothing when the new passphrase is stored', async () => {
+    changeEncryptionPassphrase.mockResolvedValue({
+      ok: true,
+      state: { enabled: true, unlocked: true },
+    });
+    persistSecureBlobInBackground.mockResolvedValueOnce(true);
+
+    const res = await changePassphrase('old-pass', 'new-pass');
+
+    expect(res.ok).toBe(true);
+    expect(clearSecureBlob).not.toHaveBeenCalled();
+    expect(nativeMocks.invoke).not.toHaveBeenCalledWith('vault_key_persist_mark_failed');
   });
 });
 

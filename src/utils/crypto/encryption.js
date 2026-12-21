@@ -16,6 +16,7 @@ import {
   resetFailures,
 } from '@/lib/native/security.js';
 import {
+  clearSecureBlob,
   loadSecureBlob,
   persistSecureBlobInBackground,
 } from './safeStorageBlob.js';
@@ -285,8 +286,10 @@ export async function changePassphrase(currentPass, newPass) {
       'encryption'
     );
     if (stored === false) {
-      // Keep the native persist-failed state accurate: a stale keyring blob
-      // would make the next launch try the old key and burn lockout attempts.
+      // The keyring may still hold the OLD passphrase: the next launch would
+      // try it and burn a wrong-unlock attempt. Drop it (best effort) so the
+      // launch asks instead, then keep the native persist-failed state accurate.
+      await clearSecureBlob(BLOB_KEY).catch(() => {});
       try {
         await backend.invoke('vault_key_persist_mark_failed');
       } catch {}
