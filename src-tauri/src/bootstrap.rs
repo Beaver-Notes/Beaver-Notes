@@ -608,6 +608,8 @@ pub(crate) fn get_legacy_migration_status(
     })
 }
 
+// LEGACY-MIGRATION: copies the Electron store and assets while the frontend
+// owns the import marker. Remove when the legacy import window closes.
 #[cfg(desktop)]
 fn run_migration_core(
     app: &AppHandle,
@@ -948,6 +950,8 @@ fn parse_byte_range(header: &str, total: u64) -> Result<Option<(u64, u64)>, ()> 
 }
 
 /// Move flat data.db/settings.db into `workspaces/default/` and seed workspaces.json.
+// LEGACY-MIGRATION: flat data.db/settings.db into `workspaces/default/`. Remove
+// when no install predates the workspace layout.
 fn migrate_to_workspace_layout(app: &AppHandle, state: &AppState) -> Result<(), AppError> {
     let _t = crate::shared::speed_log::scope("bootstrap.migrate_to_workspace_layout");
     let app_dir = crate::shared::app_storage_dir(app, state)?;
@@ -1606,6 +1610,32 @@ mod tests {
         assert_eq!(parse_byte_range("bytes=100-200", 100), Err(()));
         assert_eq!(parse_byte_range("bytes=20-10", 100), Err(()));
         assert_eq!(parse_byte_range("bytes=0-", 0), Err(()));
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn boot_applies_stored_ui_settings_after_installing_the_menu() {
+        // setup_app installs the menu (which re-shows it) and must then apply
+        // the stored menu visibility/zoom. Pins the wiring without starting a
+        // Tauri app.
+        let source = include_str!("bootstrap.rs");
+        let production = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source before the test module");
+        let setup = &production[production
+            .find("pub(crate) fn setup_app")
+            .expect("setup_app in bootstrap")..];
+        let set_menu = setup
+            .find("app.set_menu(menu)")
+            .expect("boot installs the menu");
+        let apply = setup
+            .find("apply_stored_ui_settings(")
+            .expect("boot applies the stored menu/zoom settings");
+        assert!(
+            set_menu < apply,
+            "stored menu visibility must be applied after set_menu re-shows the menu"
+        );
     }
 
     #[test]
