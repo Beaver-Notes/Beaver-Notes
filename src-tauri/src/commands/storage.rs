@@ -700,7 +700,12 @@ pub(crate) async fn storage_replace(
     let store_name = allowed_store_name(&name)?;
     if store_name == SETTINGS_STORE {
         let flat = flatten_store_value(data.0.clone());
-        for k in ["syncPath", "syncParentFolderPath", "defaultPath", "default-path"] {
+        for k in [
+            "syncPath",
+            "syncParentFolderPath",
+            "defaultPath",
+            "default-path",
+        ] {
             if let Some(v) = flat.get(k).and_then(|x| x.as_str()) {
                 let state = app.state::<AppState>();
                 ensure_settings_path_approved(&app, state.inner(), k, v)?;
@@ -915,7 +920,10 @@ pub(crate) async fn storage_set(
 ) -> Result<(), AppError> {
     let store_name = allowed_store_name(&name)?;
     if store_name == SETTINGS_STORE
-        && matches!(key.as_str(), "syncPath" | "syncParentFolderPath" | "defaultPath" | "default-path")
+        && matches!(
+            key.as_str(),
+            "syncPath" | "syncParentFolderPath" | "defaultPath" | "default-path"
+        )
     {
         if let Some(s) = value.0.as_str() {
             ensure_settings_path_approved(&app, state.inner(), &key, s)?;

@@ -928,7 +928,10 @@ fn is_sync_routing_setting(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{archive_expired, diff_note_refs, is_sync_routing_setting, workspace_notes_from_snapshot, WorkspaceNoteRef};
+    use super::{
+        archive_expired, diff_note_refs, is_sync_routing_setting, workspace_notes_from_snapshot,
+        WorkspaceNoteRef,
+    };
 
     fn note(id: &str, title: &str) -> WorkspaceNoteRef {
         WorkspaceNoteRef {
@@ -942,8 +945,12 @@ mod tests {
         let doc = y_octo::Doc::new();
         let mut notes_map = doc.get_or_create_map("notes").unwrap();
         let mut entry = doc.create_map().unwrap();
-        entry.insert("id".to_string(), "_MKahVzXOFALtPs9WMGcN").unwrap();
-        entry.insert("title".to_string(), "E local preexisting note").unwrap();
+        entry
+            .insert("id".to_string(), "_MKahVzXOFALtPs9WMGcN")
+            .unwrap();
+        entry
+            .insert("title".to_string(), "E local preexisting note")
+            .unwrap();
         notes_map.insert("fallback-key".to_string(), entry).unwrap();
         let snapshot = doc.encode_update_v1().unwrap();
 
