@@ -61,7 +61,7 @@ Available for **macOS, Windows, Linux, Android, and iOS**.
 
 Beaver Notes is shaped by its users and contributors. Bug reports, ideas, translations, documentation, and code contributions are all welcome.
 
-[Contribute](https://docs.beavernotes.com/beaver%20notes%20(dev)/2025/01/03/How-to-contribute.html) · [Issues](https://github.com/Beaver-Notes/Beaver-Notes/issues) · [Discussions](https://github.com/Beaver-Notes/Beaver-Notes/discussions)
+[Contribute](https://docs.beavernotes.com/beaver%20notes%20(dev)/2025/01/03/How-to-contribute.html), [Issues](https://github.com/Beaver-Notes/Beaver-Notes/issues), [Discussions](https://github.com/Beaver-Notes/Beaver-Notes/discussions)
 
 Join the community on [Reddit](https://www.reddit.com/r/BeaverNotes/), [Mastodon](https://mastodon.social/@Beavernotes), or [Bluesky](https://bsky.app/profile/beavernotes.com).
 

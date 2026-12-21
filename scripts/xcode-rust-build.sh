@@ -3,7 +3,9 @@
 set -eu
 
 # Xcode GUI builds often omit user-installed toolchains from PATH.
-export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+# Note: /usr/local/bin/node is x86_64 here and fails with "Bad CPU type" in
+# build phases; do not prepend it ahead of the arm64 node on PATH.
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 
 # Xcode overrides TMPDIR for build phases, but `cargo tauri ios dev` writes
 # the server-addr file to the terminal's TMPDIR. Restore it so xcode-script
@@ -26,7 +28,7 @@ cd "$(dirname "$0")/../src-tauri/gen/apple"
 # (deep search, depth 3) and fail on a wrong-identifier `-server-addr` file.
 export TAURI_APP_PATH="$(pwd)/../.."
 
-set -- tauri ios xcode-script -v \
+set -- ios xcode-script -v \
   --platform "${PLATFORM_DISPLAY_NAME:?}" \
   --sdk-root "${SDKROOT:?}" \
   --framework-search-paths "${FRAMEWORK_SEARCH_PATHS:?}" \
@@ -40,4 +42,11 @@ fi
 
 set -- "$@" "${ARCHS:?}"
 
-exec cargo "$@"
+# Use the project's pinned CLI: a cargo-installed tauri-cli of another version
+# speaks a different options-server protocol than the parent `yarn tauri`.
+_TAURI_BIN="${PROJECT_DIR:?}/../../../node_modules/.bin/tauri"
+if [ -x "$_TAURI_BIN" ]; then
+  exec "$_TAURI_BIN" "$@"
+fi
+
+exec cargo tauri "$@"

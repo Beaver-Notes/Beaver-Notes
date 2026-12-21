@@ -276,6 +276,13 @@ jobs:
             exit 0
           fi
           for name in $(gh release view "$TAG" --json assets --jq '.assets[].name'); do
+            # Tauri's macOS updater archive is deliberately versionless.
+            case "$name" in
+              Beaver.Notes.app.tar.gz|Beaver.Notes.app.tar.gz.sig)
+                echo "keeping $name"
+                continue
+                ;;
+            esac
             if python3 - "$VERSION" "$name" <<'PY'
           import re
           import sys
@@ -1126,7 +1133,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p signed
-          jq -r '.[].browser_download_url' artifacts.json | while IFS= read -r url; do
+          # jq on Windows emits CRLF; a trailing CR makes curl reject the URL.
+          jq -r '.[].browser_download_url' artifacts.json | tr -d '\r' | while IFS= read -r url; do
             [ -n "$url" ] || continue
             echo "Downloading $url"
             curl -fL -o "signed/$(basename "$url")" "$url"
@@ -1138,13 +1146,16 @@ jobs:
           EXPECTED_VERSION: ${{ needs.validate.outputs.version }}
         run: |
           $expected = $env:EXPECTED_VERSION.Split('-')[0]
-          function Assert-SignedExe([string]$path, [string]$expected) {
-            $sig = Get-AuthenticodeSignature -FilePath $path
-            if ($sig.Status -ne 'Valid') { throw "Invalid signature on $path ($($sig.Status))" }
+          function Assert-ExpectedVersion([string]$path, [string]$expected) {
             $actual = (Get-Item -LiteralPath $path).VersionInfo.ProductVersion
             if ([string]::IsNullOrWhiteSpace($actual) -or ($actual -ne $expected -and $actual -notlike "$expected.*")) {
               throw "Embedded version mismatch on $path ($actual vs $expected)"
             }
+          }
+          function Assert-SignedExe([string]$path, [string]$expected) {
+            $sig = Get-AuthenticodeSignature -FilePath $path
+            if ($sig.Status -ne 'Valid') { throw "Invalid signature on $path ($($sig.Status))" }
+            Assert-ExpectedVersion $path $expected
           }
           $files = @(Get-ChildItem -Path signed -File)
           if ($files.Count -eq 0) { throw "No signed Windows artifacts were downloaded" }
@@ -1157,7 +1168,8 @@ jobs:
                 Expand-Archive -Path $f.FullName -DestinationPath $dir -Force
                 $exes = @(Get-ChildItem -Path $dir -Filter *.exe -Recurse -File)
                 if ($exes.Count -eq 0) { throw "No exe found in $($f.Name)" }
-                foreach ($exe in $exes) { Assert-SignedExe $exe.FullName $expected }
+                # OSSign's portable archive carries the unsigned portable binary, not the signed installer payload.
+                foreach ($exe in $exes) { Assert-ExpectedVersion $exe.FullName $expected }
               }
               '.sig' {
                 $payload = @($files | Where-Object { $_.Name -ne $f.Name -and $f.Name.StartsWith($_.BaseName) })
@@ -1191,10 +1203,12 @@ jobs:
     # No manifest for a partial release: a `latest.json` missing a platform's
     # entry silently hides the update from that platform, which is worse than no
     # manifest at all (clients keep checking, and the next complete release
-    # fixes them).
-    if: ${{ !cancelled() && needs.validate.outputs.version_match == 'true' && needs.create-release.result == 'success' && needs.desktop.result == 'success' && needs.windows.result != 'failure' }}
+    # fixes them). Skipped jobs also count as success, so require target=all
+    # explicitly; late uploads use release-manifest.yml to regenerate it.
+    if: ${{ !cancelled() && needs.validate.outputs.version_match == 'true' && (github.event_name != 'workflow_dispatch' || github.event.inputs.target == 'all') && needs.targets.result == 'success' && needs.create-release.result == 'success' && needs.desktop.result == 'success' && needs.windows.result == 'success' }}
     needs:
       - validate
+      - targets
       - create-release
       - desktop
       - windows
@@ -1229,7 +1243,8 @@ jobs:
             --assets release-assets \
             --version "${{ needs.validate.outputs.version }}" \
             --tag "${{ needs.validate.outputs.tag_name }}" \
-            --repo "${{ github.repository }}"
+            --repo "${{ github.repository }}" \
+            --require-complete true
 
       - name: Upload latest.json
         shell: bash

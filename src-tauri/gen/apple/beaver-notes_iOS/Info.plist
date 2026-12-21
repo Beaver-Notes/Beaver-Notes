@@ -97,7 +97,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>5.0.1</string>
+	<string>5.0.2</string>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>
@@ -121,7 +121,7 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>5.0.0.2</string>
+	<string>5.0.2</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
@@ -164,6 +164,10 @@
 	</dict>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Beaver Notes uses speech recognition to transcribe audio notes into text.</string>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>CSSearchableItemActionType</string>
+	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -174,10 +178,6 @@
 				<string>beaver-notes</string>
 			</array>
 		</dict>
-	</array>
-	<key>NSUserActivityTypes</key>
-	<array>
-		<string>CSSearchableItemActionType</string>
 	</array>
 </dict>
 </plist>

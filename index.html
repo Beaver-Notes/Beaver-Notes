@@ -9,7 +9,6 @@
     <meta name="theme-color" content="#ffffff" />
 
     <meta name="referrer" content="no-referrer" />
-    <script src="/theme-init.js"></script>
     <!-- #471: a stalled boot must not leave a silent blank window -->
     <script src="/boot-guard.js" defer></script>
     <style>html,body,#app{background:#ffffff;min-height:100dvh}html.dark,html.dark body,html.dark #app{background:#171717}html,body{margin:0}body{overscroll-behavior:none;-webkit-tap-highlight-color:transparent}</style>
@@ -18,8 +17,6 @@
   <body>
     <div id="app" class="dark:border-gray-700"></div>
 
-    <!-- Include external JavaScript file -->
-    <script src="./src/utils/direction.js" type="module" defer></script>
     <script src="./src/index.js" type="module"></script>
   </body>
 </html>

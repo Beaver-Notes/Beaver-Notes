@@ -45,6 +45,13 @@ class InsetPlugin: Plugin, UIScribbleInteractionDelegate {
   private var scribbleTargets: [CGRect] = []
   private var resolvedBackgroundColor: UIColor?
   private let scribbleLock = NSLock()
+  private var hingeInteraction: AnyObject?
+  private var observedHingeStatus = "unknown"
+  private var observedHingeAngle: Double?
+  // Last keyboard frame (screen coords) + visibility, so a hinge/display
+  // change can re-apply the layout instead of leaving a stale frame.
+  private var lastKeyboardFrame: CGRect?
+  private var lastKeyboardHidden = true
 
   // MARK: - Plugin loading
   override func load(webview: WKWebView) {
@@ -52,6 +59,9 @@ class InsetPlugin: Plugin, UIScribbleInteractionDelegate {
     captureBaselineInsetsIfNeeded(for: webview)
     applyBackgroundColors(for: webview)
     configureScribbleInteraction(for: webview)
+    if #available(iOS 27.1, *) {
+      configureHingeInteraction(for: webview)
+    }
 
     NotificationCenter.default.addObserver(
       self,
@@ -168,12 +178,21 @@ class InsetPlugin: Plugin, UIScribbleInteractionDelegate {
   }
 
   // MARK: - Command: fold geometry (iPhone Duo and other foldables)
-  // The crease is a `division` reserved region. A flat device still reports its
-  // region, only inactive — hence `.includeInactive`: the rail is keyed off
-  // hardware, and must survive closing.
+  // The inner display exposes the crease as a `division` reserved region. A flat
+  // inner display still reports it inactive, hence `.includeInactive`. The outer
+  // folded display has no division region at all, but UIHingeInteraction still
+  // reports its hinge — that observation is the hardware fallback that keeps the
+  // rail present when the app starts while folded.
   @objc public func getFoldState(_ invoke: Invoke) throws {
     DispatchQueue.main.async { [weak self] in
-      let state = self?.trackedWebView.map(Self.foldState(of:)) ?? Self.unknownFoldState()
+      var state = self?.trackedWebView.map(Self.foldState(of:)) ?? Self.unknownFoldState()
+      if let self, let angle = self.observedHingeAngle {
+        state["foldable"] = true
+        state["hingeAngle"] = angle
+        if state["crease"] is NSNull {
+          state["posture"] = self.observedHingeStatus == "closed" ? "flat" : "open"
+        }
+      }
       logger.info("[safe-area] fold state \(state, privacy: .public)")
       invoke.resolve(state)
     }
@@ -191,12 +210,79 @@ class InsetPlugin: Plugin, UIScribbleInteractionDelegate {
   }
 
   private static func foldState(of view: UIView) -> [String: Any] {
-    // Foldable geometry APIs may be unavailable on the CI SDK; return unknown
-    // rather than blocking builds. Hinge angle needs UIHingeInteraction anyway.
-    if #available(iOS 27.1, *) {
-      _ = view
+    guard #available(iOS 27.1, *) else { return unknownFoldState() }
+
+    var state = unknownFoldState()
+    state["verticalBarEdge"] = verticalBarEdgeName(of: view)
+
+    let regions = view.reservedRegions(kind: .division, options: [.includeInactive])
+    guard let region = regions.first else { return state }
+
+    let frame = region.frame
+    state["foldable"] = true
+    state["posture"] = region.isActive ? "open" : "flat"
+    state["crease"] = [
+      "left": Double(frame.minX),
+      "top": Double(frame.minY),
+      "width": Double(frame.width),
+      "height": Double(frame.height),
+    ]
+    state["orientation"] = frame.width <= frame.height ? "vertical" : "horizontal"
+    return state
+  }
+
+  @available(iOS 27.1, *)
+  private func configureHingeInteraction(for webview: WKWebView) {
+    guard hingeInteraction == nil else { return }
+    let interaction = UIHingeInteraction { [weak self] _, update in
+      guard let self else { return }
+      guard let hinge = update.hinge else {
+        self.observedHingeStatus = "unavailable"
+        self.observedHingeAngle = nil
+        logger.info("[safe-area] hinge update unavailable")
+        return
+      }
+      self.observedHingeAngle = Double(hinge.angle)
+      switch hinge.status {
+      case .closed:
+        self.observedHingeStatus = "closed"
+      case .partiallyOpen:
+        self.observedHingeStatus = "partiallyOpen"
+      case .fullyOpen:
+        self.observedHingeStatus = "fullyOpen"
+      default:
+        self.observedHingeStatus = "unknown"
+      }
+      let line = "status \(self.observedHingeStatus) angle \(Double(hinge.angle))"
+      logger.info("[safe-area] hinge update \(line, privacy: .public)")
+      // Every hinge update can mean a display switch: nudge the web layer
+      // (it debounces and re-queries native fold state) and re-derive the
+      // webview frame, which may have been sized against the other
+      // display's keyboard frame. The first callback also covers a cold
+      // start in the folded pose still waiting for its first query.
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.reapplyKeyboardLayout()
+        self.trackedWebView?.evaluateJavaScript(
+          "window.dispatchEvent(new Event('resize'))"
+        )
+      }
     }
-    return unknownFoldState()
+    webview.addInteraction(interaction)
+    hingeInteraction = interaction
+  }
+
+  @available(iOS 27.1, *)
+  private static func verticalBarEdgeName(of view: UIView) -> String {
+    let isRTL = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+    switch view.traitCollection.verticalBarEdge {
+    case .leading:
+      return isRTL ? "right" : "left"
+    case .trailing:
+      return isRTL ? "left" : "right"
+    default:
+      return "none"
+    }
   }
 
   // MARK: - PX to DIP conversion
@@ -324,17 +410,46 @@ class InsetPlugin: Plugin, UIScribbleInteractionDelegate {
   ) -> CGFloat {
     guard
       !forceHidden,
-      let parent = webview.superview,
-      let window = webview.window,
       let userInfo = notification.userInfo,
       let keyboardValue = userInfo[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue
     else {
       return 0
     }
 
-    let keyboardFrameInWindow = window.convert(keyboardValue.cgRectValue, from: nil)
+    return keyboardOverlap(
+      frame: keyboardValue.cgRectValue,
+      in: webview
+    )
+  }
+
+  // Overlap of the keyboard with the webview's parent, in window coords.
+  // The notification frame is in screen coords of the display the keyboard
+  // is on; on a dual-display device a fold re-posts it against the other
+  // display, which can otherwise yield an overlap >= the parent height and
+  // shrink the webview to zero height (blank screen). Require a real
+  // intersection and never return the full parent height.
+  private func keyboardOverlap(
+    frame: CGRect,
+    in webview: WKWebView
+  ) -> CGFloat {
+    guard
+      let parent = webview.superview,
+      let window = webview.window
+    else {
+      return 0
+    }
+
+    let keyboardFrameInWindow = window.convert(frame, from: nil)
     let parentFrameInWindow = parent.convert(parent.bounds, to: window)
-    return max(0, parentFrameInWindow.maxY - keyboardFrameInWindow.minY)
+    guard keyboardFrameInWindow.intersects(parentFrameInWindow) else {
+      return 0
+    }
+    let vertical = max(
+      0,
+      parentFrameInWindow.maxY
+        - max(keyboardFrameInWindow.minY, parentFrameInWindow.minY)
+    )
+    return vertical >= parentFrameInWindow.height ? 0 : vertical
   }
 
   private func animationOptions(for notification: Notification) -> UIView.AnimationOptions {
@@ -389,6 +504,11 @@ class InsetPlugin: Plugin, UIScribbleInteractionDelegate {
   private func applyKeyboardLayout(notification: Notification, forceHidden: Bool) {
     guard let webview = trackedWebView, let parent = webview.superview else { return }
 
+    if let keyboardValue = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue {
+      lastKeyboardFrame = keyboardValue.cgRectValue
+    }
+    lastKeyboardHidden = forceHidden
+
     captureBaselineInsetsIfNeeded(for: webview)
     applyBackgroundColors(for: webview)
 
@@ -419,6 +539,22 @@ class InsetPlugin: Plugin, UIScribbleInteractionDelegate {
       webview.scrollView.scrollIndicatorInsets = self.baselineIndicatorInset
       webview.scrollView.verticalScrollIndicatorInsets = self.baselineIndicatorInset
     }
+  }
+
+  // Re-derive the webview frame from the last keyboard frame after a
+  // hinge/display change. A frame stored against the other display fails
+  // the intersection guard in keyboardOverlap(frame:in:) and restores the
+  // full height instead of leaving a zero-height webview. No animation:
+  // hinge updates stream continuously while folding.
+  private func reapplyKeyboardLayout() {
+    guard let webview = trackedWebView, let parent = webview.superview else { return }
+    var overlap: CGFloat = 0
+    if !lastKeyboardHidden, let frame = lastKeyboardFrame {
+      overlap = keyboardOverlap(frame: frame, in: webview)
+    }
+    var resizedFrame = parent.bounds
+    resizedFrame.size.height = max(0, parent.bounds.height - overlap)
+    webview.frame = resizedFrame
   }
 
   @available(iOS 14.0, *)

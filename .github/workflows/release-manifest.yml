@@ -1,0 +1,72 @@
+name: Regenerate updater manifest
+
+# Stable releases publish latest.json only after every updater platform is built.
+# If a signed Windows installer is uploaded later by hand, dispatch this against
+# that stable release to rebuild the manifest from all assets now on the release.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing stable release tag (e.g. v5.0.2)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-manifest-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  manifest:
+    name: Regenerate stable latest.json
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Download release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.CUSTOM_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a stable tag like v5.0.2, got '$TAG'"
+            exit 1
+          fi
+          mkdir -p release-assets
+          gh release download "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir release-assets \
+            --clobber
+
+      - name: Generate complete latest.json
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          node scripts/generate-latest-json.mjs \
+            --assets release-assets \
+            --version "${TAG#v}" \
+            --tag "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --require-complete true
+
+      - name: Upload latest.json to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.CUSTOM_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" release-assets/latest.json \
+            --clobber --repo "$GITHUB_REPOSITORY"

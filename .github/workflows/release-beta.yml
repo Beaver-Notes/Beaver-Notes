@@ -985,13 +985,16 @@ jobs:
           EXPECTED_VERSION: ${{ needs.validate.outputs.version }}
         run: |
           $expected = $env:EXPECTED_VERSION.Split('-')[0]
-          function Assert-SignedExe([string]$path, [string]$expected) {
-            $sig = Get-AuthenticodeSignature -FilePath $path
-            if ($sig.Status -ne 'Valid') { throw "Invalid signature on $path ($($sig.Status))" }
+          function Assert-ExpectedVersion([string]$path, [string]$expected) {
             $actual = (Get-Item -LiteralPath $path).VersionInfo.ProductVersion
             if ([string]::IsNullOrWhiteSpace($actual) -or ($actual -ne $expected -and $actual -notlike "$expected.*")) {
               throw "Embedded version mismatch on $path ($actual vs $expected)"
             }
+          }
+          function Assert-SignedExe([string]$path, [string]$expected) {
+            $sig = Get-AuthenticodeSignature -FilePath $path
+            if ($sig.Status -ne 'Valid') { throw "Invalid signature on $path ($($sig.Status))" }
+            Assert-ExpectedVersion $path $expected
           }
           $files = @(Get-ChildItem -Path signed -File)
           if ($files.Count -eq 0) { throw "No signed Windows artifacts were downloaded" }
@@ -1004,7 +1007,8 @@ jobs:
                 Expand-Archive -Path $f.FullName -DestinationPath $dir -Force
                 $exes = @(Get-ChildItem -Path $dir -Filter *.exe -Recurse -File)
                 if ($exes.Count -eq 0) { throw "No exe found in $($f.Name)" }
-                foreach ($exe in $exes) { Assert-SignedExe $exe.FullName $expected }
+                # OSSign's portable archive carries the unsigned portable binary, not the signed installer payload.
+                foreach ($exe in $exes) { Assert-ExpectedVersion $exe.FullName $expected }
               }
               '.sig' {
                 $payload = @($files | Where-Object { $_.Name -ne $f.Name -and $f.Name.StartsWith($_.BaseName) })

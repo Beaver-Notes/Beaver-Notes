@@ -608,7 +608,7 @@ final class ShareViewController: UIViewController {
       let lines = save.filePaths.map { path -> String in
         let name = (path as NSString).lastPathComponent
         if save.kind == "file", let size = Self.fileSize(at: path) {
-          return "\(name) · \(size)"
+          return "\(name), \(size)"
         }
         return name
       }

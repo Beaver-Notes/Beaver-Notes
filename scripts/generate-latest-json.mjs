@@ -10,6 +10,9 @@
 //   node scripts/generate-latest-json.mjs \
 //     --assets release-assets --version 5.0.2 --tag v5.0.2 \
 //     --repo Beaver-Notes/Beaver-Notes --out release-assets/latest.json
+//
+// Pass `--require-complete true` when publishing an updater manifest: any missing
+// platform archive or signature aborts instead of writing a partial manifest.
 
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -77,6 +80,10 @@ function main() {
   }
 
   for (const reason of skipped) console.warn(`[latest.json] skipped ${reason}`);
+
+  if (args['require-complete'] === 'true' && skipped.length > 0) {
+    throw new Error(`Refusing to write incomplete updater manifest: ${skipped.join('; ')}`);
+  }
 
   if (Object.keys(platforms).length === 0) {
     throw new Error(
