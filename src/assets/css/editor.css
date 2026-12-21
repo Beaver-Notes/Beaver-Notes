@@ -1,3 +1,4 @@
+@reference './tailwind.css';
 .collapse-indicator {
   position: absolute;
   left: -30px;
@@ -159,6 +160,9 @@
   font-size: 1.065rem;
   line-height: 1.5;
   scroll-margin-top: calc(var(--app-safe-area-top) + 1.5rem);
+  min-height: 800px;
+  padding-inline-start: var(--drag-handle-gutter);
+  padding-inline-end: var(--drag-handle-gutter);
 }
 .ProseMirror a {
   @apply text-primary dark:text-primary;
@@ -192,7 +196,7 @@
   @apply dark:text-[color:var(--text-dark)];
 }
 .ProseMirror .mention {
-  @apply py-0.5 px-1 rounded-md bg-primary text-primary bg-opacity-10 dark:text-primary hover:underline;
+  @apply py-0.5 px-1 rounded-md bg-primary/10 text-primary dark:text-primary hover:underline;
   cursor: pointer;
 }
 
@@ -219,9 +223,6 @@ img.ProseMirror-selectednode {
 }
 
 .ProseMirror {
-  min-height: 800px;
-  padding-inline-start: var(--drag-handle-gutter);
-  padding-inline-end: var(--drag-handle-gutter);
   & > :first-child {
     /* !important beats the !important top-margins above (p/h1) and the
        typography pre margin, so the first block sits flush under the title. */
@@ -240,13 +241,13 @@ img.ProseMirror-selectednode {
     @apply text-neutral-500 line-through dark:text-[color:var(--text-dark)];
   }
   ul li {
-    @apply pr-[1.25em] rtl:pr-[1.25em] !important;
+    @apply pr-[1.25em]! rtl:pr-[1.25em]!;
     &::before {
       top: 0.45em !important;
     }
   }
   ol li {
-    @apply pr-[1.25em] rtl:pr-[1.25em] !important;
+    @apply pr-[1.25em]! rtl:pr-[1.25em]!;
   }
   li ul {
     margin-top: 0 !important;
@@ -317,35 +318,35 @@ img.ProseMirror-selectednode {
     }
   }
   .search-result {
-    @apply bg-primary bg-opacity-20 underline decoration-primary/40 underline-offset-2;
+    @apply bg-primary/20 underline decoration-primary/40 underline-offset-2;
     text-decoration-thickness: 1.5px;
     border-radius: 2px;
     transition: background-color 150ms var(--ease-standard);
 
     &-current {
-      @apply bg-secondary bg-opacity-60 decoration-secondary/60;
+      @apply bg-secondary/60 decoration-secondary/60;
       animation: search-pop 340ms
         var(--ease-spring, cubic-bezier(0.175, 0.885, 0.32, 1.275));
-      box-shadow: 0 0 0 2px hsl(var(--twc-secondary) / 0.18);
+      box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-secondary) 18%, transparent);
     }
   }
   @keyframes search-pop {
     0% {
       transform: scale(1);
-      box-shadow: 0 0 0 0 hsl(var(--twc-secondary) / 0);
+      box-shadow: 0 0 0 0 color-mix(in oklab, var(--color-secondary) 0%, transparent);
     }
     35% {
       transform: scale(1.14);
       box-shadow:
-        0 2px 10px hsl(var(--twc-secondary) / 0.22),
-        0 0 0 3px hsl(var(--twc-secondary) / 0.2);
+        0 2px 10px color-mix(in oklab, var(--color-secondary) 22%, transparent),
+        0 0 0 3px color-mix(in oklab, var(--color-secondary) 20%, transparent);
     }
     60% {
       transform: scale(0.98);
     }
     100% {
       transform: scale(1);
-      box-shadow: 0 0 0 2px hsl(var(--twc-secondary) / 0.18);
+      box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-secondary) 18%, transparent);
     }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -360,7 +361,7 @@ img.ProseMirror-selectednode {
   @keyframes footnote-target-flash {
     0%,
     60% {
-      background-color: hsl(var(--twc-secondary) / 0.25);
+      background-color: color-mix(in oklab, var(--color-secondary) 25%, transparent);
     }
     100% {
       background-color: transparent;
@@ -496,7 +497,7 @@ img.ProseMirror-selectednode {
     width: 100%;
   }
   .bn-image-node.is-selected .bn-image-frame img {
-    @apply ring-1 ring-primary ring-opacity-20;
+    @apply ring-1 ring-primary/20;
   }
   .bn-image-resize-handle {
     position: absolute;
@@ -505,7 +506,7 @@ img.ProseMirror-selectednode {
     height: 4.2rem;
     border: 0;
     border-radius: 999px;
-    @apply bg-primary bg-opacity-45 dark:bg-primary dark:bg-opacity-40;
+    @apply bg-primary/45 dark:bg-primary/40;
     box-shadow:
       0 6px 18px rgba(148, 163, 184, 0.26),
       inset 0 0 0 1px rgba(255, 255, 255, 0.35);
@@ -521,7 +522,7 @@ img.ProseMirror-selectednode {
     touch-action: none;
   }
   .bn-image-resize-handle:hover {
-    @apply bg-primary bg-opacity-70 dark:bg-opacity-70;
+    @apply bg-primary/70;
   }
   .bn-image-resize-handle--left {
     left: 0.5rem;
@@ -661,7 +662,7 @@ div[data-type='column-container'] {
 
 div[data-type='column']:hover,
 div[data-type='column-container'].has-focus {
-  @apply bg-neutral-800 bg-opacity-[2%] hover:bg-opacity-[4%] dark:bg-neutral-200 dark:bg-opacity-5 dark:hover:bg-opacity-10 focus:ring-1;
+  @apply bg-neutral-800/[2%] hover:bg-neutral-800/[4%] dark:bg-neutral-200/5 dark:hover:bg-neutral-200/10 focus:ring-1;
   border-radius: 4px;
 }
 
@@ -793,7 +794,7 @@ div[data-type='column'] .grid-resize-handle .add-button .plus-icon::after {
   z-index: 9999 !important;
   width: 4px !important;
   opacity: 1 !important;
-  @apply bg-primary/50 !important;
+  @apply bg-primary/50!;
 }
 
 body:has(.hide-native-dropcursor) .prosemirror-dropcursor-block {
@@ -821,13 +822,13 @@ body:has(.hide-native-dropcursor) .prosemirror-dropcursor-block {
   gap: 1px;
   padding: 1px;
   border-radius: 6px;
-  background: theme('colors.neutral.50');
-  border: 1px solid theme('colors.neutral.200');
+  background: var(--color-neutral-50);
+  border: 1px solid var(--color-neutral-200);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
 }
 :root.dark .drag-handle-inner {
-  background: theme('colors.neutral.800');
-  border-color: theme('colors.neutral.600');
+  background: var(--color-neutral-800);
+  border-color: var(--color-neutral-600);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
 }
 
@@ -848,7 +849,7 @@ body:has(.hide-native-dropcursor) .prosemirror-dropcursor-block {
   cursor: pointer;
   border: none;
   background: transparent;
-  color: theme('colors.neutral.500');
+  color: var(--color-neutral-500);
   transition:
     color 0.15s var(--ease-standard),
     background 0.15s var(--ease-standard),
@@ -857,13 +858,13 @@ body:has(.hide-native-dropcursor) .prosemirror-dropcursor-block {
 }
 :root.dark .dh-button,
 :root.dark .dh-grip {
-  color: theme('colors.neutral.400');
+  color: var(--color-neutral-400);
 }
 
 .dh-button:hover,
 .dh-grip:hover {
-  color: hsl(var(--twc-primary));
-  background: hsl(var(--twc-primary) / 0.08);
+  color: var(--color-primary);
+  background: color-mix(in oklab, var(--color-primary) 8%, transparent);
 }
 .dh-button:active,
 .dh-grip:active {
@@ -915,7 +916,7 @@ body:has(.hide-native-dropcursor) .prosemirror-dropcursor-block {
 .tableWrapper th {
   min-width: 1em;
   height: 2.2em;
-  border: 1px solid theme('colors.neutral.200');
+  border: 1px solid var(--color-neutral-200);
   padding: 10px 12px;
   box-sizing: border-box;
   word-wrap: break-word;
@@ -927,12 +928,12 @@ body:has(.hide-native-dropcursor) .prosemirror-dropcursor-block {
 
 :root.dark .tableWrapper td,
 :root.dark .tableWrapper th {
-  border-color: theme('colors.neutral.700');
+  border-color: var(--color-neutral-700);
 }
 
 /*  Header cells  */
 .tableWrapper th {
-  background-color: theme('colors.neutral.100');
+  background-color: var(--color-neutral-100);
   font-weight: 600;
 }
 
@@ -972,7 +973,7 @@ body:has(.hide-native-dropcursor) .prosemirror-dropcursor-block {
   height: calc(100% + 2px);
   margin-inline-start: -1px;
   margin-top: -1px;
-  background: hsl(var(--twc-primary) / 1);
+  background: var(--color-primary);
   cursor: col-resize;
   transition: background 150ms 50ms;
   z-index: 20;
@@ -989,7 +990,7 @@ body:has(.hide-native-dropcursor) .prosemirror-dropcursor-block {
   bottom: 0;
   pointer-events: none;
   z-index: 2;
-  background: hsl(var(--twc-primary) / 0.08);
+  background: color-mix(in oklab, var(--color-primary) 8%, transparent);
 }
 
 /*  Active cell  */
@@ -1029,7 +1030,7 @@ th.is-active {
 /*  Drop cursor decoration  */
 .tiptap-table-dropcursor {
   position: absolute;
-  background: hsl(var(--twc-primary) / 0.5);
+  background: color-mix(in oklab, var(--color-primary) 50%, transparent);
   border-radius: 2px;
   pointer-events: none;
   z-index: 30;
@@ -1054,9 +1055,9 @@ th.is-active {
   width: 20px;
   height: 20px;
   border-radius: 4px;
-  border: 1px solid theme('colors.neutral.200');
-  background: theme('colors.white');
-  color: theme('colors.neutral.400');
+  border: 1px solid var(--color-neutral-200);
+  background: var(--color-white);
+  color: var(--color-neutral-400);
   cursor: pointer;
   transition: color 0.1s var(--ease-standard);
   pointer-events: auto;
@@ -1064,15 +1065,15 @@ th.is-active {
 }
 
 :root.dark .table-extend-button {
-  border-color: theme('colors.neutral.700');
-  background: theme('colors.neutral.800');
-  color: theme('colors.neutral.500');
+  border-color: var(--color-neutral-700);
+  background: var(--color-neutral-800);
+  color: var(--color-neutral-500);
 }
 
 .table-extend-button:hover {
-  color: hsl(var(--twc-primary));
-  border-color: hsl(var(--twc-primary) / 0.3);
-  background: hsl(var(--twc-primary) / 0.08);
+  color: var(--color-primary);
+  border-color: color-mix(in oklab, var(--color-primary) 30%, transparent);
+  background: color-mix(in oklab, var(--color-primary) 8%, transparent);
 }
 
 .table-extend-button .tiptap-button-icon {
@@ -1198,7 +1199,7 @@ th.is-active {
   border-color: rgba(0, 0, 0, 0.08) !important;
 }
 .editor[data-reader-theme='light'] .ProseMirror a {
-  color: hsl(var(--twc-primary)) !important;
+  color: var(--color-primary) !important;
 }
 .editor[data-reader-theme='sepia'] .ProseMirror,
 .editor[data-reader-theme='sepia'] .ProseMirror p,

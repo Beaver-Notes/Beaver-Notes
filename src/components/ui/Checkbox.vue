@@ -47,6 +47,7 @@ export default {
 };
 </script>
 <style scoped>
+@reference '../../assets/css/tailwind.css';
 .checkbox-ui {
   &__mark {
     width: 100%;
@@ -64,7 +65,7 @@ export default {
     }
   }
   &__input:checked ~ &__mark {
-    @apply bg-primary border-primary bg-opacity-100;
+    @apply bg-primary border-primary;
   }
   &__input:checked ~ &__mark .v-remixicon {
     transform: scale(1) !important;

@@ -27,8 +27,8 @@
           :role="sheet ? 'dialog' : undefined"
           :aria-modal="sheet ? 'true' : undefined"
           :style="[sheet ? undefined : floatingStyles, sheetDragStyle]"
+          :data-placement="sheet ? 'sheet' : floatingPlacement"
           :class="[
-            originClass,
             sheet
               ? 'ui-popover__content--sheet fixed inset-x-0 bottom-0 w-full rounded-t-2xl border-x-0 border-b-0 max-h-[80dvh] overflow-y-auto p-2 pb-[max(env(safe-area-inset-bottom),0.75rem)]'
               : 'rounded-xl p-1',
@@ -104,6 +104,39 @@ export default {
       offset(15),
       flip(),
       shift({ padding: 15 }),
+      // Scale from the point on the panel nearest the trigger, whatever side
+      // flip() settled on (near the window's south border it opens upward, so
+      // a fixed origin-top would make it grow from the wrong edge).
+      {
+        name: 'transformOrigin',
+        fn({ x, y, placement, rects, elements }) {
+          const side = String(placement).split('-')[0];
+          const triggerCenterX =
+            rects.reference.x + rects.reference.width / 2 - x;
+          const triggerCenterY =
+            rects.reference.y + rects.reference.height / 2 - y;
+          const originX =
+            side === 'left'
+              ? rects.floating.width
+              : side === 'right'
+                ? 0
+                : Math.min(
+                    Math.max(triggerCenterX, 0),
+                    rects.floating.width,
+                  );
+          const originY =
+            side === 'top'
+              ? rects.floating.height
+              : side === 'bottom'
+                ? 0
+                : Math.min(
+                    Math.max(triggerCenterY, 0),
+                    rects.floating.height,
+                  );
+          elements.floating.style.transformOrigin = `${originX}px ${originY}px`;
+          return {};
+        },
+      },
     ]);
 
     const placementRef = computed(() => props.placement);
@@ -112,13 +145,6 @@ export default {
       middleware,
       whileElementsMounted: autoUpdate,
       transform: false,
-    });
-    const originClass = computed(() => {
-      const p = String(floatingPlacement.value || '');
-      if (p.startsWith('top')) return 'origin-bottom';
-      if (p.startsWith('left')) return 'origin-right';
-      if (p.startsWith('right')) return 'origin-left';
-      return 'origin-top';
     });
 
     const { lock: lockScroll, unlock: unlockScroll } = useScrollLock();
@@ -323,7 +349,7 @@ export default {
       content,
       targetEl,
       floatingStyles,
-      originClass,
+      floatingPlacement,
       onTriggerClick,
       hide,
       // Sheet drag-to-close: without these the template reads undefined props
@@ -349,12 +375,35 @@ export default {
 .ui-popover-enter-from,
 .ui-popover-leave-to {
   opacity: 0;
-  transform: translateY(-8px) scale(0.98);
+  transform: translate3d(var(--popover-enter-x, 0px), var(--popover-enter-y, -8px), 0) scale(0.98);
+}
+/* Direction follows the side flip() settled on: a dropdown below its trigger
+   rises from the top edge, one flipped above it drops from the bottom edge. */
+.ui-popover__content[data-placement^='top'].ui-popover-enter-from,
+.ui-popover__content[data-placement^='top'].ui-popover-leave-to {
+  --popover-enter-y: 8px;
+}
+.ui-popover__content[data-placement^='bottom'].ui-popover-enter-from,
+.ui-popover__content[data-placement^='bottom'].ui-popover-leave-to {
+  --popover-enter-y: -8px;
+}
+.ui-popover__content[data-placement^='left'].ui-popover-enter-from,
+.ui-popover__content[data-placement^='left'].ui-popover-leave-to {
+  --popover-enter-x: 8px;
+  --popover-enter-y: 0px;
+}
+.ui-popover__content[data-placement^='right'].ui-popover-enter-from,
+.ui-popover__content[data-placement^='right'].ui-popover-leave-to {
+  --popover-enter-x: -8px;
+  --popover-enter-y: 0px;
 }
 /* A sheet slides up from the bottom edge rather than dropping in from above. */
 .ui-popover__content--sheet.ui-popover-enter-from,
 .ui-popover__content--sheet.ui-popover-leave-to {
   transform: translateY(100%);
+}
+.ui-popover__content--sheet.ui-popover-enter-active {
+  transition-duration: var(--motion-base);
 }
 @media (prefers-reduced-motion: reduce) {
   .ui-popover-enter-active,

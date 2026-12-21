@@ -31,7 +31,7 @@
       <button
         ref="previewRef"
         type="button"
-        class="motion-press relative block rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        class="motion-press relative block rounded-2xl focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary"
         :aria-label="chooseIconLabel"
         @click="openPicker"
       >
@@ -479,7 +479,9 @@ export default {
           draftColor.value = props.initialColor || CUSTOMIZE_DEFAULT_COLOR;
           draftIcon.value = props.initialIcon || '';
           pickerOpen.value = false;
-          if (props.autofocusName) {
+          const coarsePointer =
+            window.matchMedia?.('(pointer: coarse)')?.matches === true;
+          if (props.autofocusName && !coarsePointer) {
             nextTick(() => nameInputRef.value?.focus?.());
           }
         } else {

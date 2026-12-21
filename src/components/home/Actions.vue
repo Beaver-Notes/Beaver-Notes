@@ -3,7 +3,7 @@
     <div
       v-if="selectedItems.size > 0"
       data-selection-keep
-      class="mobile:hidden fixed inset-x-0 z-40 pointer-events-none transition-[opacity,transform] duration-[var(--motion-slow)] ease-[var(--ease-standard)] bottom-4"
+      class="mobile:hidden fixed inset-x-0 z-40 pointer-events-none transition-[opacity,transform,translate,scale] duration-[var(--motion-slow)] ease-[var(--ease-standard)] bottom-4"
       :style="boundsStyle"
     >
       <div

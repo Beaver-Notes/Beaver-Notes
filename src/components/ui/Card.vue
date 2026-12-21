@@ -13,7 +13,7 @@ export default {
   props: {
     bg: {
       type: String,
-      default: 'bg-neutral-50 dark:bg-neutral-900',
+      default: 'bg-white dark:bg-neutral-900',
     },
     radius: {
       type: String,
@@ -36,6 +36,7 @@ export default {
 </script>
 
 <style scoped>
+@reference '../../assets/css/tailwind.css';
 .ui-card-hoverable {
   transition:
     transform var(--motion-fast) var(--ease-standard),

@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
-import { getSettingSync, setSetting } from '@/lib/settings';
+import { useSettingsStore } from '@/store/settings';
+import { getInternalSetting, setInternalSetting } from '@/lib/settings-internal';
 import { PAID_PLANS, PLAN_NAMES } from '@/lib/api/types';
 import {
   getActiveAccountId,
@@ -17,10 +18,15 @@ import {
   LOCAL_SYNC_API_URL,
 } from '@/lib/server-url';
 
-const PLAN_LIMITS_KEY = 'accountPlanLimits';
-
-function getCachedPlanLimits() {
-  const cached = getSettingSync(PLAN_LIMITS_KEY);
+// Last known good GET /plans payload. Internal row, never Pinia user settings
+// or syncable preferences.
+async function getCachedPlanLimits() {
+  let cached;
+  try {
+    cached = await getInternalSetting('accountPlanLimits');
+  } catch {
+    return null;
+  }
   if (!cached) return null;
   // Only trust it if it describes a plan we still know about.
   return typeof cached.plan === 'string' &&
@@ -30,16 +36,80 @@ function getCachedPlanLimits() {
     : null;
 }
 
+function workspaceMetaFor(state, account) {
+  if (!state.activeWorkspaceId) return null;
+  return (
+    (account?.workspaces || []).find(
+      (workspace) => workspace?.id === state.activeWorkspaceId,
+    ) ?? null
+  );
+}
+
+function resolveActiveOrg(state) {
+  const account = state.accounts.find((a) => a.id === state.activeAccountId);
+  const orgs = account?.organizations ?? [];
+  const workspaceMeta = workspaceMetaFor(state, account);
+  // An org-owned workspace carries its owning org's entitlement even if the
+  // stored org selection is stale or absent.
+  const owningOrg = state.activeWorkspaceId
+    ? orgs.find(
+        (o) =>
+          (workspaceMeta?.orgId && o.id === workspaceMeta.orgId) ||
+          (o.workspaces || []).some((w) => w.id === state.activeWorkspaceId),
+      )
+    : null;
+  if (owningOrg) return owningOrg;
+  // A cached workspace that belongs to an org missing from `organizations` is
+  // a workspace-only membership: never borrow an unrelated stored org record.
+  if (state.activeWorkspaceId && workspaceMeta) return null;
+  return orgs.find((o) => o.id === state.activeOrgId) ?? null;
+}
+
+function resolvePlan(state, activeOrg) {
+  // Org subscription first, workspace-only fallback, legacy fallback,
+  // fail-closed to free.
+  const orgPlan = activeOrg?.subscription?.plan;
+  if (orgPlan) return orgPlan;
+  if (!activeOrg && state.activeWorkspaceId) {
+    const account = state.accounts.find((a) => a.id === state.activeAccountId);
+    const workspaceMeta = workspaceMetaFor(state, account);
+    const orgs = account?.organizations ?? [];
+    const knownPersonalWorkspace = !!workspaceMeta && !workspaceMeta.orgId;
+    const workspaceOnlyOrg =
+      !!workspaceMeta?.orgId || (!!state.activeWorkspaceId && orgs.length === 0);
+    if (
+      workspaceOnlyOrg &&
+      !knownPersonalWorkspace &&
+      typeof state.planLimits?.plan === 'string'
+    ) {
+      // GET /plans was scoped to this workspace; the server already verified
+      // the caller's participation, so its effective plan is authoritative.
+      return state.planLimits.plan;
+    }
+  }
+  return state.subscription?.plan ?? PLAN_NAMES.FREE;
+}
+
 export const useAccountStore = defineStore('account', {
-  state: () => ({
-    status: 'anonymous',
-    // A dev or duo build starts on the local test API: built by hand (no
-    // `.env.development`) this default was production, and the client's own
-    // guard then refused every request.
-    serverUrl:
-      getSettingSync('beaverAccountServerUrl') ||
-      (IS_TEST_BUILD ? LOCAL_SYNC_API_URL : OFFICIAL_SERVER_ORIGIN),
-    token: null,
+  state: () => {
+    const settings = useSettingsStore();
+    return {
+      status: 'anonymous',
+      // A dev or duo build starts on the local test API: built by hand (no
+      // `.env.development`) this default was production, and the client's own
+      // guard then refused every request.
+      _serverUrl: null,
+      get serverUrl() {
+        return (
+          this._serverUrl ||
+          settings.values.beaverAccountServerUrl ||
+          (IS_TEST_BUILD ? LOCAL_SYNC_API_URL : OFFICIAL_SERVER_ORIGIN)
+        );
+      },
+      set serverUrl(value) {
+        this._serverUrl = value;
+      },
+      token: null,
     accounts: [],
     activeAccountId: null,
     activeOrgId: null,
@@ -50,15 +120,21 @@ export const useAccountStore = defineStore('account', {
     // Limits for the effective plan, from GET /plans. Falls back to the last
     // known good value so a down server does not blank the plan UI. Null until
     // either source has produced something.
-    planLimits: getCachedPlanLimits(),
+    planLimits: null,
+    // Install-level cache hydrated once from the internal row at boot, tagged
+    // with the account it was read for. Kept separate from the live
+    // `planLimits` above: a previous account's cached or live limits must
+    // never leak into the next account on switch.
+    _hydratedPlanLimits: null,
     devices: [],
     activeSessions: [],
     error: '',
     busy: false,
     seedStatus: 'idle',
     seedProgress: { total: 0, uploaded: 0, phase: '' },
-    seedError: '',
-  }),
+      seedError: '',
+    };
+  },
 
   getters: {
     isAuthenticated: (state) => state.status === 'authenticated' && !!state.token,
@@ -73,25 +149,12 @@ export const useAccountStore = defineStore('account', {
     activeAccount: (state) =>
       state.accounts.find((a) => a.id === state.activeAccountId) ?? null,
 
-    activeOrg: (state) => {
-      const account = state.accounts.find(
-        (a) => a.id === state.activeAccountId,
-      );
-      return (
-        account?.organizations?.find((o) => o.id === state.activeOrgId) ??
-        null
-      );
-    },
+    activeOrg: (state) => resolveActiveOrg(state),
 
-    plan(state) {
-      // Org subscription first, legacy fallback, fail-closed to free.
-      return this.activeOrg?.subscription?.plan ?? state.subscription?.plan ?? PLAN_NAMES.FREE;
-    },
+    plan: (state) => resolvePlan(state, resolveActiveOrg(state)),
 
-    isPaidPlan(state) {
-      const p = this.activeOrg?.subscription?.plan ?? state.subscription?.plan;
-      return PAID_PLANS.includes(p);
-    },
+    isPaidPlan: (state) =>
+      PAID_PLANS.includes(resolvePlan(state, resolveActiveOrg(state))),
 
     canUseCloudSync(state) {
       if (state.status !== 'authenticated') return false;
@@ -150,10 +213,16 @@ export const useAccountStore = defineStore('account', {
       this.subscription = subscription || null;
     },
 
-    setPlanLimits(limits) {
-      this.planLimits = limits || null;
+    setPlanLimits(limits, accountId = this.activeAccountId) {
+      if (accountId !== this.activeAccountId) return;
+      const next = limits || null;
+      this.planLimits = next;
+      // Only the currently active account may use these as its fallback cache.
+      this._hydratedPlanLimits =
+        next && accountId ? { accountId, limits: next } : null;
       // Fire and forget: the cache is an optimisation, never authoritative.
-      setSetting(PLAN_LIMITS_KEY, limits || null).catch(() => {});
+      // Internal row: never Pinia user state and never synced.
+      setInternalSetting('accountPlanLimits', next).catch(() => {});
     },
 
     setDevices(devices) {
@@ -169,9 +238,15 @@ export const useAccountStore = defineStore('account', {
     // Restart path: the accounts and their cached lists come back from the index,
     // and whichever one was active is re-selected.
     async hydrateAccounts() {
+      const cachedLimits = await getCachedPlanLimits();
       await loadIndex();
-      this.accounts = listAccounts();
       const activeId = getActiveAccountId();
+      // The internal row belongs to the boot workspace, so it is only a
+      // fallback for the account that was active when it was read.
+      this._hydratedPlanLimits =
+        cachedLimits && activeId ? { accountId: activeId, limits: cachedLimits } : null;
+      this.planLimits = this._hydratedPlanLimits?.limits ?? null;
+      this.accounts = listAccounts();
       if (activeId) await this.activateAccount(activeId);
     },
 
@@ -183,13 +258,36 @@ export const useAccountStore = defineStore('account', {
       this.accounts = listAccounts();
       setActiveAccountId(accountId);
       this.activeAccountId = accountId;
-      this.token = await loadSessionToken(accountId);
+      const token = await loadSessionToken(accountId);
+      if (this.activeAccountId !== accountId) return;
+      this.token = token;
       this.profile = account.profile ?? null;
       this.subscription = account.subscription ?? null;
-      this.activeOrgId = account.activeOrgId ?? null;
       this.activeWorkspaceId = account.activeWorkspaceId ?? null;
+      const orgs = account.organizations ?? [];
+      const workspaceMeta = workspaceMetaFor(this, account);
+      const owningOrg = this.activeWorkspaceId
+        ? orgs.find(
+            (o) =>
+              (workspaceMeta?.orgId && o.id === workspaceMeta.orgId) ||
+              (o.workspaces || []).some((w) => w.id === this.activeWorkspaceId),
+          )
+        : null;
+      this.activeOrgId = owningOrg?.id ??
+        (this.activeWorkspaceId
+          ? workspaceMeta
+            ? null
+            : account.activeOrgId ?? null
+          : account.activeOrgId ?? null);
       // Direct assignment: setPlanLimits would rewrite the install-level cache.
-      this.planLimits = account.planLimits ?? null;
+      // The hydrated fallback applies only to the account it was read for and
+      // only when the arriving record carries none; the leaving account's live
+      // limits never leak here.
+      const hydrated =
+        this._hydratedPlanLimits?.accountId === accountId
+          ? this._hydratedPlanLimits.limits
+          : null;
+      this.planLimits = account.planLimits ?? hydrated ?? null;
       // Only some API callers pass a base URL, so it has to follow the account.
       if (account.serverUrl) this.serverUrl = account.serverUrl;
       this.status = this.token ? 'authenticated' : 'anonymous';
@@ -197,8 +295,9 @@ export const useAccountStore = defineStore('account', {
 
     // Signing in is what makes an account active, so saving the record of the
     // account just signed in also selects it.
-    async persistActiveAccount(patch) {
+    async persistActiveAccount(patch, { onlyIfActive = false } = {}) {
       await upsertAccount(patch);
+      if (onlyIfActive && this.activeAccountId !== patch.id) return;
       await this.activateAccount(patch.id);
     },
 
@@ -222,6 +321,7 @@ export const useAccountStore = defineStore('account', {
       this.profile = null;
       this.subscription = null;
       this.planLimits = null;
+      this._hydratedPlanLimits = null;
       this.status = 'anonymous';
     },
 

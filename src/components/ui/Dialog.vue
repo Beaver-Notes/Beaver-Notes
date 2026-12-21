@@ -5,7 +5,7 @@
         <div
           class="flex flex-row items-start gap-7 mb-2 mobile:flex-col mobile:gap-4 mobile:mt-6"
         >
-          <div v-if="state.options.icon" class="flex-shrink-0">
+          <div v-if="state.options.icon" class="shrink-0">
             <div
               class="w-12 h-12 rounded-xl flex items-center justify-center"
               :class="
@@ -48,7 +48,7 @@
       <div
         class="flex w-full flex-col items-start text-left mobile:flex-col gap-3 mb-4 mobile:mt-6"
       >
-        <div v-if="state.options.icon" class="flex-shrink-0">
+        <div v-if="state.options.icon" class="shrink-0">
           <div
             class="w-12 h-12 rounded-xl flex items-center justify-center"
             :class="

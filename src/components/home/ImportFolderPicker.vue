@@ -18,7 +18,7 @@
         role="option"
         :aria-selected="selectedId === null"
         tabindex="0"
-        class="group flex min-h-[44px] cursor-pointer select-none items-center gap-2 rounded-xl px-2 py-2 transition-[background-color,color] duration-200 focus-visible:outline-none focus-visible:ring-2 ring-secondary"
+        class="group flex min-h-[44px] cursor-pointer select-none items-center gap-2 rounded-xl px-2 py-2 transition-[background-color,color] duration-200 focus-visible:outline-hidden focus-visible:ring-2 ring-secondary"
         :class="{
           'bg-primary/10 text-primary font-medium ring-1 ring-primary/30':
             selectedId === null,

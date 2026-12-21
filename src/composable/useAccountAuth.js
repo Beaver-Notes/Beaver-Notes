@@ -1,5 +1,7 @@
 import { onMounted } from 'vue';
 import { useAccountStore } from '@/store/account';
+import { useSettingsStore } from '@/store/settings';
+import { runWorkspaceActivation } from '@/lib/workspace-activation';
 import {
   loadSessionToken,
   saveSessionToken,
@@ -12,7 +14,7 @@ import {
   clearAllAccountStorage,
 } from '@/lib/account-storage';
 import { resetApiClient } from '@/lib/api/client';
-import { getActiveAccountId, listAccounts } from '@/lib/accounts-index';
+import { getActiveAccountId, listAccounts, upsertAccount } from '@/lib/accounts-index';
 import * as authApi from '@/lib/api/auth';
 import * as accountApi from '@/lib/api/account';
 import { loadOrCreateIdentity, publishIdentity } from '@/utils/crypto/identity';
@@ -20,6 +22,9 @@ import { logger } from '@/utils/logger';
 
 // The local workspace every install has (src-tauri/src/shared/mod.rs).
 const DEFAULT_WORKSPACE_ID = 'default';
+// Logging out is bookkeeping: an unreachable server must not hold the local
+// sign-out for the client's full request timeout.
+const LOGOUT_TIMEOUT_MS = 2500;
 
 function deriveDeviceLabel() {
   if (typeof navigator === 'undefined') return 'Unknown device';
@@ -159,6 +164,23 @@ async function teardownLocalAccountState() {
   // Drop the previous account's search index so search can't surface it.
   // The Rust in-memory index is cleared on lock/sign-out; nothing JS-side to
   // teardown now that MiniSearch is removed.
+
+  // Managed policy is account-scoped: never let the next account inherit the
+  // previous account's effective policy or cached raw policies.
+  try {
+    const { resetPolicyStore } = await import('@/store/policy');
+    resetPolicyStore();
+  } catch (err) {
+    console.warn('[auth] policy teardown failed:', err?.message || err);
+  }
+
+  // Profile-image blob URLs are authenticated reads of the leaving account.
+  try {
+    const { clearImageObjectUrlCache } = await import('@/lib/api/images');
+    clearImageObjectUrlCache();
+  } catch (err) {
+    console.warn('[auth] image cache teardown failed:', err?.message || err);
+  }
 }
 
 // The index record names a workspace only for accounts that belong to an org;
@@ -185,23 +207,50 @@ async function resolveAccountWorkspace(accountId, record, workspaceId) {
   }
 }
 
+// The workspace's owning org, when the account record carries one. Used to keep
+// the org selection/entitlement coherent when the active workspace changes.
+function orgIdForWorkspace(organizations, workspaceId) {
+  if (!workspaceId) return null;
+  return (
+    (organizations || []).find((org) =>
+      (org.workspaces || []).some((ws) => ws.id === workspaceId),
+    )?.id ?? null
+  );
+}
+
+function workspaceOrgIdFor(organizations, workspaces, workspaceId) {
+  if (!workspaceId) return null;
+  return (
+    orgIdForWorkspace(organizations, workspaceId) ??
+    (workspaces || []).find((ws) => ws?.id === workspaceId)?.orgId ??
+    null
+  );
+}
+
+function compactCloudWorkspaces(rows) {
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter((ws) => ws?.id)
+    .map((ws) => ({
+      id: ws.id,
+      name: ws.name ?? null,
+      role: ws.role ?? null,
+      ownerId: ws.ownerId ?? null,
+      orgId: ws.orgId ?? null,
+    }));
+}
+
 // In place, no reload: the leaving account is flushed and torn down while it
 // is still the active one, so nothing pending can be posted under the
 // arriving account's token.
 async function performSwitch({ accountId, workspaceId, force = false } = {}) {
   const accountStore = useAccountStore();
-  // A settings write started before this switch resolves its store when the
-  // native command runs, which would be the arriving workspace's store. Let
-  // every pending write settle here first (C-84).
-  try {
-    const { flushSettingsWrites } = await import('@/lib/settings');
-    await flushSettingsWrites();
-  } catch (err) {
-    console.warn('[auth] settings flush before switch failed:', err?.message || err);
-  }
-  const { useCloudWorkspaces, resetWorkspaceModuleState } = await import(
-    '@/composable/useCloudWorkspaces.js'
-  );
+  const settingsStore = useSettingsStore();
+  const {
+    useCloudWorkspaces,
+    resetWorkspaceModuleState,
+    restoreWorkspaceModuleState,
+  } = await import('@/composable/useCloudWorkspaces.js');
   const cloud = useCloudWorkspaces();
   const [{ useWorkspaceStore }, { runWorkspaceInit }] = await Promise.all([
     import('@/store/workspace'),
@@ -209,97 +258,159 @@ async function performSwitch({ accountId, workspaceId, force = false } = {}) {
   ]);
   const record = listAccounts().find((account) => account.id === accountId);
   if (!record) return { switched: false, reason: 'unknown-account' };
+  const restoringSameAccount = getActiveAccountId() === accountId;
 
-  // The pair, not the workspace alone: one workspace can legitimately appear
-  // under two accounts. Read before the target is resolved, because resolving
-  // may activate the arriving account and reset the workspace module state.
-  const currentWorkspaceId =
-    useWorkspaceStore().activeId || cloud.activeId.value || accountStore.activeWorkspaceId;
-  const targetWorkspaceId = await resolveAccountWorkspace(accountId, record, workspaceId);
+  // One activation gate for the whole switch: flush the leaving workspace's
+  // settings writes before any network/teardown work, keep new writes blocked
+  // through native switch + account updates + workspace init, and always reload
+  // from whichever workspace native now considers active (even on failure).
+  let carryOnboarding = false;
+  const result = await runWorkspaceActivation(async () => {
+    carryOnboarding = settingsStore.values.onboardingCompleted;
 
-  // This store is not the only place that decides: Rust keeps the active
-  // workspace in its registry and every sync cycle reads the data pool that
-  // registry points at, so a store already showing the target still has to
-  // move the registry, or the cycle would keep reading the leaving account's
-  // pool (and publish its rows under the arriving token).
-  const { getActiveLocalWorkspace } = await import('@/lib/native/workspaces');
-  const nativeWorkspace = await getActiveLocalWorkspace().catch(() => null);
-  if (
-    !force &&
-    getActiveAccountId() === accountId &&
-    currentWorkspaceId === targetWorkspaceId &&
-    nativeWorkspace?.id === targetWorkspaceId
-  ) {
-    return { switched: false, reason: 'already-active' };
-  }
+    // The pair, not the workspace alone: one workspace can legitimately appear
+    // under two accounts. Read before the target is resolved, because resolving
+    // may activate the arriving account and reset the workspace module state.
+    const currentWorkspaceId =
+      useWorkspaceStore().activeId || cloud.activeId.value || accountStore.activeWorkspaceId;
+    const targetWorkspaceId = await resolveAccountWorkspace(accountId, record, workspaceId);
 
-  // The target can be a freshly created cloud workspace that is not yet in
-  // the native registry: resolveAccountWorkspace takes the explicit-id path
-  // when the record already has activeWorkspaceId, so it never fetches. A
-  // switch before registration fails with "Workspace not found" and silently
-  // strands the local notes. fetchWorkspaces() registers cloud workspaces
-  // (and coalesces with any in-flight fetch from the auth watcher).
-  try {
-    await cloud.fetchWorkspaces();
-  } catch (err) {
-    console.warn('[auth] cloud workspace registration before switch failed:', err?.message || err);
-  }
-
-  await cloud.teardownLiveWorkspaceState();
-  try {
-    const [{ clearWorkspaceKeyCache }, { clearSharedSyncKeys }] = await Promise.all([
-      import('@/lib/api/workspaces'),
-      import('@/utils/sync/shared-keys'),
-    ]);
-    clearWorkspaceKeyCache();
-    await clearSharedSyncKeys();
-  } catch (err) {
-    console.warn('[auth] leaving key material cleanup failed:', err?.message || err);
-  }
-
-  // Leave the note/folder route before the pools swap. A page still bound to a
-  // note from the leaving workspace saves it into the arriving pool, so the note
-  // shows up in both workspaces and can never sync back (F38). Notes and folders
-  // also belong to one workspace, so the id in the address bar is almost never in
-  // the arriving one.
-  if (/^#\/(note|folder)\//.test(window.location.hash)) {
-    window.location.hash = '#/';
-    // Let the router unmount the note page before the pool moves.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
-
-  // The durable half first: if the pool swap fails the index still points at
-  // the leaving account, so a relaunch is coherent.
-  try {
-    const { switchLocalWorkspace } = await import('@/lib/native/workspaces');
-    await switchLocalWorkspace(targetWorkspaceId);
-  } catch (err) {
-    console.warn('[auth] workspace switch failed:', err?.message || err);
-    await runWorkspaceInit().catch(() => {});
-    return { switched: false, reason: 'workspace-switch-failed' };
-  }
-
-  await accountStore.activateAccount(accountId);
-  accountStore.activeWorkspaceId = targetWorkspaceId;
-  resetWorkspaceModuleState();
-  cloud.activeId.value = targetWorkspaceId;
-  // The swap pointed settings at the arriving workspace's own settings.db,
-  // which starts empty. `onboardingCompleted` is install-wide (the vault this
-  // device set up is still the vault it opens), so carry it across instead of
-  // letting the router send the user back through onboarding on the next
-  // restart. Only when missing: a workspace that holds its own answer keeps it.
-  try {
-    const { getSettingSync, getSetting, setSetting } = await import('@/lib/settings');
-    if (getSettingSync('onboardingCompleted') && !(await getSetting('onboardingCompleted'))) {
-      await setSetting('onboardingCompleted', true);
+    // This store is not the only place that decides: Rust keeps the active
+    // workspace in its registry and every sync cycle reads the data pool that
+    // registry points at, so a store already showing the target still has to
+    // move the registry, or the cycle would keep reading the leaving account's
+    // pool (and publish its rows under the arriving token).
+    const { getActiveLocalWorkspace } = await import('@/lib/native/workspaces');
+    const nativeWorkspace = await getActiveLocalWorkspace().catch(() => null);
+    if (
+      !force &&
+      getActiveAccountId() === accountId &&
+      currentWorkspaceId === targetWorkspaceId &&
+      nativeWorkspace?.id === targetWorkspaceId
+    ) {
+      return { switched: false, reason: 'already-active' };
     }
-  } catch (err) {
-    console.warn('[auth] onboarding marker could not be carried:', err?.message || err);
+
+    // The target can be a freshly created cloud workspace that is not yet in
+    // the native registry: resolveAccountWorkspace takes the explicit-id path
+    // when the record already has activeWorkspaceId, so it never fetches. A
+    // switch before registration fails with "Workspace not found" and silently
+    // strands the local notes. fetchWorkspaces() registers cloud workspaces
+    // (and coalesces with any in-flight fetch from the auth watcher).
+    try {
+      await cloud.fetchWorkspaces();
+    } catch (err) {
+      console.warn('[auth] cloud workspace registration before switch failed:', err?.message || err);
+    }
+
+    await cloud.teardownLiveWorkspaceState();
+    try {
+      const [{ clearWorkspaceKeyCache }, { clearSharedSyncKeys }] = await Promise.all([
+        import('@/lib/api/workspaces'),
+        import('@/utils/sync/shared-keys'),
+      ]);
+      clearWorkspaceKeyCache();
+      await clearSharedSyncKeys();
+      const { resetPolicyStore } = await import('@/store/policy');
+      resetPolicyStore();
+    } catch (err) {
+      console.warn('[auth] leaving key material cleanup failed:', err?.message || err);
+    }
+
+    // Leave the note/folder route before the pools swap. A page still bound to a
+    // note from the leaving workspace saves it into the arriving pool, so the note
+    // shows up in both workspaces and can never sync back (F38). Notes and folders
+    // also belong to one workspace, so the id in the address bar is almost never in
+    // the arriving one.
+    if (/^#\/(note|folder)\//.test(window.location.hash)) {
+      window.location.hash = '#/';
+      // Let the router unmount the note page before the pool moves.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+
+    // The durable half first: if the pool swap fails the index still points at
+    // the leaving account, so a relaunch is coherent.
+    try {
+      const { switchLocalWorkspace } = await import('@/lib/native/workspaces');
+      await switchLocalWorkspace(targetWorkspaceId);
+    } catch (err) {
+      console.warn('[auth] workspace switch failed:', err?.message || err);
+      await runWorkspaceInit().catch(() => {});
+      return { switched: false, reason: 'workspace-switch-failed' };
+    }
+
+    if (getActiveAccountId() !== accountId) {
+      try {
+        const { clearImageObjectUrlCache } = await import('@/lib/api/images');
+        clearImageObjectUrlCache();
+      } catch (err) {
+        console.warn('[auth] image cache switch cleanup failed:', err?.message || err);
+      }
+    }
+    await accountStore.activateAccount(accountId);
+    accountStore.activeWorkspaceId = targetWorkspaceId;
+    const switchedRecord = listAccounts().find((account) => account.id === accountId);
+    const cloudWorkspaces = compactCloudWorkspaces(cloud.workspaces?.value);
+    const knownWorkspaces = cloudWorkspaces.length
+      ? cloudWorkspaces
+      : switchedRecord?.workspaces || [];
+    const owningOrgId =
+      workspaceOrgIdFor(
+        switchedRecord?.organizations,
+        knownWorkspaces,
+        targetWorkspaceId,
+      );
+    // Only a real org membership may select an org scope. A workspace-only
+    // member of an org-owned workspace still gets the workspace entitlement
+    // from /plans, but never an org record or org admin controls.
+    const orgMemberId =
+      owningOrgId &&
+      (switchedRecord?.organizations || []).some((org) => org.id === owningOrgId)
+        ? owningOrgId
+        : null;
+    accountStore.activeOrgId = orgMemberId;
+    // Persist the selection and workspace metadata so the next activation or
+    // profile refresh resolves the workspace's own org instead of falling back
+    // to the first org, including workspace-only memberships.
+    const patch = {
+      id: accountId,
+      activeOrgId: orgMemberId,
+      activeWorkspaceId: targetWorkspaceId,
+    };
+    if (cloudWorkspaces.length) patch.workspaces = cloudWorkspaces;
+    await upsertAccount(patch);
+    accountStore.accounts = listAccounts();
+    const preservedWorkspaces =
+      restoringSameAccount && Array.isArray(cloud.workspaces?.value)
+        ? cloud.workspaces.value.map((ws) => ({ ...ws }))
+        : [];
+    resetWorkspaceModuleState();
+    if (preservedWorkspaces.length && typeof restoreWorkspaceModuleState === 'function') {
+      restoreWorkspaceModuleState(preservedWorkspaces, {
+        baseUrl: accountStore.serverUrl,
+        accountId,
+      });
+    }
+    cloud.activeId.value = targetWorkspaceId;
+    // Re-runs the live init for the arriving account: profile, plans, identity
+    // republish and the meta-room join all ride on it.
+    await runWorkspaceInit();
+    return { switched: true };
+  });
+
+  // The swap pointed settings at the arriving workspace's own settings.db, which
+  // starts empty. `onboardingCompleted` is install-wide (the vault this device
+  // set up is still the vault it opens), so carry the leaving workspace's
+  // hydrated value explicitly through the store after the reload. Only when
+  // missing: a workspace that holds its own answer keeps it.
+  if (result.switched && carryOnboarding && !settingsStore.values.onboardingCompleted) {
+    try {
+      await settingsStore.set('onboardingCompleted', true);
+    } catch (err) {
+      console.warn('[auth] onboarding marker could not be carried:', err?.message || err);
+    }
   }
-  // Re-runs the live init for the arriving account: profile, plans, identity
-  // republish and the meta-room join all ride on it.
-  await runWorkspaceInit();
-  return { switched: true };
+  return result;
 }
 
 let switchInFlight = null;
@@ -329,30 +440,33 @@ async function leaveWorkspaceAfterSignOut() {
   try {
     const { listLocalWorkspaces, getActiveLocalWorkspace, switchLocalWorkspace, detachLocalWorkspace } =
       await import('@/lib/native/workspaces');
-    const local = (await listLocalWorkspaces().catch(() => [])) || [];
-    const active = await getActiveLocalWorkspace().catch(() => null);
+    const { runWorkspaceInit } = await import('@/composable/useAppShell');
+    // The fallback switch/detach and re-init are native workspace mutations:
+    // gate settings writes through them and reload whichever workspace is active.
+    await runWorkspaceActivation(async () => {
+      const local = (await listLocalWorkspaces().catch(() => [])) || [];
+      const active = await getActiveLocalWorkspace().catch(() => null);
 
-    // A workspace that was never synced and holds notes is the vault the user
-    // had before the account: prefer it over anything the account left behind.
-    const localOnly = local.find(
-      (ws) =>
-        ws.id !== active?.id &&
-        ws.workspaceType === 'personal' &&
-        !ws.cloudSync &&
-        !ws.archivedAt
-    );
-    if (localOnly) {
-      await switchLocalWorkspace(localOnly.id);
-      return;
-    }
-    if (active && active.cloudSync) {
-      await detachLocalWorkspace(active.id);
-      const { useWorkspaceStore } = await import('@/store/workspace');
-      await useWorkspaceStore().retrieve();
-      return;
-    }
-    if (active) return;
-    await switchLocalWorkspace(DEFAULT_WORKSPACE_ID);
+      // A workspace that was never synced and holds notes is the vault the user
+      // had before the account: prefer it over anything the account left behind.
+      const localOnly = local.find(
+        (ws) =>
+          ws.id !== active?.id &&
+          ws.workspaceType === 'personal' &&
+          !ws.cloudSync &&
+          !ws.archivedAt
+      );
+      if (localOnly) {
+        await switchLocalWorkspace(localOnly.id);
+      } else if (active && active.cloudSync) {
+        await detachLocalWorkspace(active.id);
+      } else if (!active) {
+        await switchLocalWorkspace(DEFAULT_WORKSPACE_ID);
+      }
+      // Sign-out reset the JS stores. Project them again from the local workspace
+      // the native side just selected; a plain retrieve() skips local rows signed out.
+      await runWorkspaceInit();
+    });
   } catch (err) {
     console.warn('[auth] workspace on sign-out failed:', err?.message || err);
   }
@@ -366,7 +480,10 @@ export async function signOutAccount(accountId) {
   const wasActive = getActiveAccountId() === accountId;
   if (wasActive) {
     try {
-      await authApi.logout({ baseUrl: accountStore.serverUrl });
+      await authApi.logout({
+        baseUrl: accountStore.serverUrl,
+        timeoutMs: LOGOUT_TIMEOUT_MS,
+      });
     } catch (err) {
       console.warn('[auth] logout server call failed:', err);
     }
@@ -453,26 +570,30 @@ async function completeWorkspaceAdoption(adoption, result) {
       return null;
     }
     const { adoptLocalWorkspace } = await import('@/lib/native/workspaces');
-    const adopted = await adoptLocalWorkspace({
-      id: adoption.from,
-      targetId: adoption.targetId,
-      orgId: result?.organization?.id ?? null,
-      ownerId: result?.user?.id ?? result?.profile?.id ?? null,
-      name: adoption.name,
-    });
-    // The server stored a placeholder name for the workspace ("Personal", or
-    // nothing at all on a paid plan, where the name is encrypted with a key the
-    // server mints). Give it the name the user has been using, once the key is
-    // readable — best effort, the workspace is already the right one.
     const { useCloudWorkspaces } = await import('@/composable/useCloudWorkspaces');
     const cloud = useCloudWorkspaces();
-    await cloud.fetchWorkspaces().catch(() => {});
-    if (adoption.name) {
-      await cloud.renameWorkspace(adopted.id, adoption.name).catch((err) => {
-        console.warn('[auth] could not carry the workspace name over:', err?.message || err);
+    // Adoption renames and re-activates this device's active workspace: gate
+    // settings writes through the native rename and the cloud refresh/rename.
+    return await runWorkspaceActivation(async () => {
+      const adopted = await adoptLocalWorkspace({
+        id: adoption.from,
+        targetId: adoption.targetId,
+        orgId: result?.organization?.id ?? null,
+        ownerId: result?.user?.id ?? result?.profile?.id ?? null,
+        name: adoption.name,
       });
-    }
-    return adopted;
+      // The server stored a placeholder name for the workspace ("Personal", or
+      // nothing at all on a paid plan, where the name is encrypted with a key the
+      // server mints). Give it the name the user has been using, once the key is
+      // readable — best effort, the workspace is already the right one.
+      await cloud.fetchWorkspaces().catch(() => {});
+      if (adoption.name) {
+        await cloud.renameWorkspace(adopted.id, adoption.name).catch((err) => {
+          console.warn('[auth] could not carry the workspace name over:', err?.message || err);
+        });
+      }
+      return adopted;
+    });
   } catch (err) {
     console.warn('[auth] workspace adoption failed:', err?.message || err);
     return null;
@@ -521,20 +642,76 @@ export function useAccountAuth() {
   }
 
   async function fetchProfile() {
+    const requestAccountId = accountStore.activeAccountId;
+    const stillActive = () => accountStore.activeAccountId === requestAccountId;
     try {
       const data = await accountApi.getAccount({ baseUrl: activeBaseUrl() });
-      if (data) {
+      if (data && stillActive()) {
         accountStore.setProfile(data.profile);
         accountStore.setSubscription(data.subscription);
         accountStore.setDevices(data.devices || []);
         if (data.profile) {
-          await saveCachedProfile(data.profile);
+          await saveCachedProfile(data.profile, requestAccountId);
+          if (!stillActive()) return data;
         }
-        if (data.organizations?.length > 0) {
-          const org = data.organizations[0];
-          accountStore.activeOrgId = org.id;
-          if (org.workspaces?.length > 0) {
-            accountStore.activeWorkspaceId = org.workspaces[0].id;
+        if (requestAccountId && Array.isArray(data.organizations)) {
+          await upsertAccount({ id: requestAccountId, organizations: data.organizations });
+          if (!stillActive()) return data;
+          accountStore.accounts = listAccounts();
+        }
+        if (!stillActive()) return data;
+        const orgs = Array.isArray(data.organizations) ? data.organizations : [];
+        if (orgs.length > 0) {
+          // Keep a still-valid selection; the workspace's own org wins over a
+          // stale org id, and only an unselected account falls back to org[0].
+          const record = listAccounts().find((a) => a.id === requestAccountId);
+          const workspaceOrgId = workspaceOrgIdFor(
+            orgs,
+            record?.workspaces,
+            accountStore.activeWorkspaceId,
+          );
+          const workspaceRow = (record?.workspaces || []).find(
+            (ws) => ws?.id === accountStore.activeWorkspaceId,
+          );
+          // A workspace owned by an org missing from `/account` is a
+          // workspace-only membership: never attach an unrelated org to it.
+          const workspaceOnlyOrg =
+            !!workspaceRow?.orgId &&
+            !orgs.some((o) => o.id === workspaceRow.orgId);
+          const org =
+            (workspaceOrgId && orgs.find((o) => o.id === workspaceOrgId)) ||
+            (!workspaceOnlyOrg &&
+              (orgs.find((o) => o.id === accountStore.activeOrgId) || orgs[0]));
+          const nextOrgId = org?.id ?? null;
+          const nextWorkspaceId =
+            accountStore.activeWorkspaceId ||
+            org?.workspaces?.[0]?.id ||
+            null;
+          if (
+            requestAccountId &&
+            (record?.activeOrgId !== nextOrgId ||
+              record?.activeWorkspaceId !== nextWorkspaceId)
+          ) {
+            await upsertAccount({
+              id: requestAccountId,
+              activeOrgId: nextOrgId,
+              activeWorkspaceId: nextWorkspaceId,
+            });
+            if (!stillActive()) return data;
+            accountStore.accounts = listAccounts();
+          }
+          if (!stillActive()) return data;
+          accountStore.activeOrgId = nextOrgId;
+          accountStore.activeWorkspaceId = nextWorkspaceId;
+        } else {
+          const record = listAccounts().find((a) => a.id === requestAccountId);
+          if (accountStore.activeOrgId !== null || record?.activeOrgId) {
+            accountStore.activeOrgId = null;
+            if (requestAccountId) {
+              await upsertAccount({ id: requestAccountId, activeOrgId: null });
+              if (!stillActive()) return data;
+              accountStore.accounts = listAccounts();
+            }
           }
         }
       }
@@ -544,12 +721,14 @@ export function useAccountAuth() {
         // client.js already cleared the persisted token on this 401, so the session
         // is dead. Leaving the in-memory token would strand the app: REST reads
         // storage (anonymous) while ws-sync reads this store (still authenticating).
-        accountStore.setToken(null);
-        accountStore.setStatus('anonymous');
-        // Mirror the plain signOut() teardown: leftover subscription/planLimits
-        // would keep a signed-out account rendering paid-plan UI.
-        accountStore.setSubscription(null);
-        accountStore.setPlanLimits(null);
+        if (accountStore.activeAccountId === requestAccountId) {
+          accountStore.setToken(null, requestAccountId);
+          accountStore.setStatus('anonymous');
+          // Mirror the plain signOut() teardown: leftover subscription/planLimits
+          // would keep a signed-out account rendering paid-plan UI.
+          accountStore.setSubscription(null);
+          accountStore.setPlanLimits(null, requestAccountId);
+        }
         console.warn('[auth] fetchProfile 401: session rejected, signing out');
       } else {
         console.error('[auth] fetchProfile failed:', err);
@@ -586,6 +765,192 @@ export function useAccountAuth() {
     return id;
   }
 
+  // A local-only workspace whose notes an account has not received yet. The
+  // count comes from the store without reading a single body; bodies are only
+  // read once the user says to move them.
+  const MOVE_DECLINED_KEY = 'beaver.localWorkspaceMoveDeclined';
+  function moveDeclinedIds() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(MOVE_DECLINED_KEY) || '[]');
+      return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+  function markMoveDeclined(workspaceId) {
+    try {
+      const ids = moveDeclinedIds();
+      if (!ids.includes(workspaceId)) {
+        ids.push(workspaceId);
+        localStorage.setItem(MOVE_DECLINED_KEY, JSON.stringify(ids));
+      }
+    } catch {
+      // Worst case the question is asked again.
+    }
+  }
+  async function pendingLocalWorkspace() {
+    try {
+      const { getActiveLocalWorkspace, localNotesCopied } = await import('@/lib/native/workspaces');
+      const active = await getActiveLocalWorkspace().catch(() => null);
+      if (!active || active.cloudSync !== false) return null;
+      // One copy per local workspace, ever: a second account must not receive
+      // the same notes too.
+      if (await localNotesCopied(active.id).catch(() => false)) return null;
+      if (moveDeclinedIds().includes(active.id)) return null;
+      const { useNoteStore } = await import('@/store/note');
+      const noteCount = Object.keys(useNoteStore().data || {}).length;
+      return { id: active.id, name: active.name, noteCount };
+    } catch (err) {
+      console.warn('[auth] local workspace probe failed:', err?.message || err);
+      return null;
+    }
+  }
+  // The dialog is callback-based; this makes one question awaitable between two
+  // steps of a sign-in.
+  function askMove(options) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const once = (answer) => {
+        if (settled) return;
+        settled = true;
+        resolve(answer);
+      };
+      import('@/lib/dialog').then(({ useDialog }) => {
+        useDialog().confirm({
+          ...options,
+          onConfirm: () => once(true),
+          onCancel: () => once(false),
+        });
+      });
+    });
+  }
+  // The local notes, read while their workspace is still the active one: the
+  // switch clears the note store and swaps the pool.
+  async function captureLocalWorkspaceNotes() {
+    try {
+      const { getActiveLocalWorkspace, localNotesCopied } = await import('@/lib/native/workspaces');
+      const active = await getActiveLocalWorkspace().catch(() => null);
+      if (!active || active.cloudSync !== false) return null;
+      if (await localNotesCopied(active.id).catch(() => false)) return null;
+      const [{ useNoteStore }, { useFolderStore }, { useLabelStore }, { getSnapshots }] =
+        await Promise.all([
+          import('@/store/note'),
+          import('@/store/folder'),
+          import('@/store/label'),
+          import('@/lib/native/yjs'),
+        ]);
+      const notes = useNoteStore().data || {};
+      const ids = Object.keys(notes);
+      if (!ids.length) return null;
+      // Bodies are copied as stored Yjs bytes: no decryption needed, and locked
+      // notes stay locked.
+      const snapshots = (await getSnapshots(ids).catch(() => null)) || {};
+      return {
+        workspaceId: active.id,
+        workspaceName: active.name,
+        notes,
+        folders: { ...useFolderStore().data },
+        labels: [...(useLabelStore().data || [])],
+        labelColors: { ...useLabelStore().colors },
+        snapshots,
+      };
+    } catch (err) {
+      console.warn('[auth] local workspace capture failed:', err?.message || err);
+      return null;
+    }
+  }
+  // Resolves false only when the copy failed, so a failure is offered again on
+  // the next sign-in instead of being marked as done.
+  async function seedArrivingWorkspace(captured) {
+    if (!captured) return true;
+    try {
+      const [{ appendBatch }, { seedWorkspaceDocFromData, writeStoresFromWorkspace }, { getDeviceId }] =
+        await Promise.all([
+          import('@/lib/native/yjs'),
+          import('@/lib/yjs/meta-store'),
+          import('@/lib/yjs/helpers'),
+        ]);
+      const ids = Object.keys(captured.notes || {});
+      const device = getDeviceId();
+      const withBody = ids.filter((id) => {
+        const snap = captured.snapshots?.[id];
+        return typeof snap === 'string' ? snap.length > 0 : !!snap && snap.length > 0;
+      });
+      if (withBody.length) {
+        await appendBatch(withBody, withBody.map((id) => captured.snapshots[id]), withBody.map(() => device));
+      }
+      seedWorkspaceDocFromData(
+        captured.notes,
+        captured.folders,
+        captured.labels,
+        captured.labelColors,
+        new Set(),
+        new Set(),
+        new Set(),
+      );
+      await writeStoresFromWorkspace();
+      try {
+        const { kickRustSync } = await import('@/utils/sync/rust-shim');
+        kickRustSync?.();
+      } catch {
+        // The next sync tick picks the new rows up.
+      }
+      return true;
+    } catch (err) {
+      console.warn('[auth] local workspace copy failed:', err?.message || err);
+      return false;
+    }
+  }
+  // After a confirmed move the local workspace is a second copy of notes the
+  // account holds: it leaves the switcher for the kept-copies list (restorable
+  // ten days). Marked copied so it is never offered again.
+  async function archiveMovedLocalWorkspace(captured) {
+    if (!captured?.workspaceId) return;
+    try {
+      const { getActiveLocalWorkspace, markLocalNotesCopied, archiveLocalWorkspace } =
+        await import('@/lib/native/workspaces');
+      const active = await getActiveLocalWorkspace().catch(() => null);
+      if (active?.id === captured.workspaceId) return;
+      await markLocalNotesCopied(captured.workspaceId);
+      await archiveLocalWorkspace(captured.workspaceId);
+      const { useWorkspaceStore } = await import('@/store/workspace');
+      await useWorkspaceStore().retrieve();
+    } catch (err) {
+      console.warn('[auth] local workspace retire failed:', err?.message || err);
+    }
+  }
+  // Both paths that arrive at an account (a sign-in and a restored session on
+  // boot) run this after the switch: the offer comes BEFORE anything is copied,
+  // "leave them here" is remembered per workspace, and a moved copy leaves the
+  // switcher with one question, never two.
+  async function handoffLocalWorkspaceNotes(accountId, failureLabel) {
+    if (!accountId) return;
+    const local = await pendingLocalWorkspace();
+    let move = false;
+    if (local && local.noteCount > 0) {
+      const account = listAccounts().find((entry) => entry.id === accountId);
+      const label = account?.label || account?.email || 'this account';
+      const count = local.noteCount;
+      move = await askMove({
+        title: `Move these notes into ${label}?`,
+        body: `“${local.name || 'This workspace'}” holds ${count} note${count === 1 ? '' : 's'} on this device. Moving copies them into ${label}'s workspace, which then syncs them; the local copy is kept for 10 days. Leaving them here keeps the workspace local and unsynced.`,
+        okText: 'Move them',
+        cancelText: 'Leave them here',
+        icon: 'riArrowRightLine',
+      });
+      if (!move) markMoveDeclined(local.id);
+    }
+    const localNotes = move ? await captureLocalWorkspaceNotes() : null;
+    try {
+      const { switched } = await performSwitch({ accountId, force: true });
+      if (move && switched && (await seedArrivingWorkspace(localNotes))) {
+        await archiveMovedLocalWorkspace(localNotes);
+      }
+    } catch (err) {
+      console.warn(failureLabel, err?.message || err);
+    }
+  }
+
   async function performSignIn({ token, sessionToken, user, subscription, refreshToken = null, persist = true }) {
     // The passkey replies historically used `sessionToken` only; the server now
     // sends both names, and accepting either keeps sign-in working across a
@@ -601,6 +966,10 @@ export function useAccountAuth() {
     // resolves the real id from the profile, so keep this mutable.
     let accountId = user?.id || null;
     if (persist) {
+      try {
+        const { clearImageObjectUrlCache } = await import('@/lib/api/images');
+        clearImageObjectUrlCache();
+      } catch {}
       await persistToken(sessionId, user, accountId);
       // Keep the rotating refresh token beside the session so a later 401 can
       // be recovered silently instead of signing the user out.
@@ -669,7 +1038,8 @@ export function useAccountAuth() {
           serverUrl: accountStore.serverUrl,
           profile,
           subscription: accountStore.subscription,
-          planLimits: accountStore.planLimits,
+          // Never copy the leaving account's live planLimits into this record:
+          // the arriving account's own cache/fetch is the only source.
           organizations: accountData?.organizations || [],
           activeOrgId: accountStore.activeOrgId,
           activeWorkspaceId: accountStore.activeWorkspaceId,
@@ -690,6 +1060,7 @@ export function useAccountAuth() {
       } catch (err) {
         console.warn('[auth] workspace switch after sign-in failed:', err?.message || err);
       }
+      await handoffLocalWorkspaceNotes(accountId, '[auth] workspace handover after sign-in failed:');
     }
     // The banner describes the credential this sign-in just replaced; the next
     // sync tick reports its own state, so a stale "Session expired" must not
@@ -826,8 +1197,12 @@ export function useAccountAuth() {
 
   async function signOut() {
     const accountId = accountStore.activeAccountId;
+    if (accountId) return signOutAccount(accountId);
     try {
-      await authApi.logout({ baseUrl: activeBaseUrl() });
+      await authApi.logout({
+        baseUrl: activeBaseUrl(),
+        timeoutMs: LOGOUT_TIMEOUT_MS,
+      });
     } catch (err) {
       console.warn('[auth] logout server call failed:', err);
     }
@@ -837,18 +1212,7 @@ export function useAccountAuth() {
     } catch {}
     await teardownLocalAccountState();
     resetApiClient();
-    // Drop this account's record and its own credentials instead of only
-    // clearing the in-memory patches: otherwise the account stayed listed and
-    // active after "Sign out", the app opened onboarding while still
-    // authenticated, and the next boot restored the signed-out account. For a
-    // multi-account device this also moves to a remaining account, as
-    // `signOutAccount` already did.
-    if (accountId) {
-      await accountStore.forgetAccount(accountId);
-    }
-    if (!accountStore.activeAccountId) {
-      setStatus('anonymous');
-    }
+    setStatus('anonymous');
   }
 
   async function signOutEverywhere() {
@@ -904,11 +1268,11 @@ export function useAccountAuth() {
     }
   }
 
-  async function deleteAccount(password) {
+  async function deleteAccount(password, workspaceActions) {
     clearAuthError();
     accountStore.setBusy(true);
     try {
-      await accountApi.deleteAccount(password, { baseUrl: activeBaseUrl() });
+      await accountApi.deleteAccount(password, workspaceActions, { baseUrl: activeBaseUrl() });
       try {
         const { stopRustSync } = await import('@/utils/sync/rust-shim.js');
         await stopRustSync();
@@ -960,6 +1324,7 @@ export function useAccountAuth() {
       } catch (err) {
         console.warn('[auth] workspace switch after restore failed:', err?.message || err);
       }
+      await handoffLocalWorkspaceNotes(accountId, '[auth] workspace handover after restore failed:');
     }
     return true;
   }
@@ -987,22 +1352,15 @@ export function useAccountAuth() {
       return { started: false, reason: 'plan-not-paid' };
     }
 
-    const settings = await import('@/lib/settings');
-    const transportSetting = settings.getSettingSync('syncTransport');
-    const { normalizeSyncTransport } = await import('@/lib/api/types.js');
-    if (normalizeSyncTransport(transportSetting) !== 'remote') {
-      // Folder mode requires a chosen folder: an empty sync path means the
-      // `folder` value is just the unset default (Settings sign-in never
-      // writes syncTransport), so adopt remote for this paid account and seed.
-      const syncPath = settings.getSettingSync('syncPath');
-      if (accountStore.isPaidPlan && !String(syncPath ?? '').trim()) {
-        await settings.setSetting('syncTransport', 'remote');
-      } else {
-        return skipSeed(
-          'transport-not-remote',
-          'Sync is set to a local folder, so there is no cloud copy to seed.'
-        );
-      }
+    // The resolver decides the transport; the stored row is a legacy
+    // preference and is never rewritten here. A paid workspace seeds the cloud
+    // even if a folder path from before the upgrade is still on disk.
+    const { activeSyncMode } = await import('@/lib/sync-mode.js');
+    if (activeSyncMode(accountStore) !== 'cloud') {
+      return skipSeed(
+        'transport-not-cloud',
+        'Sync is set to a local folder, so there is no cloud copy to seed.'
+      );
     }
 
     accountStore.setSeedStatus('seeding');

@@ -4,7 +4,7 @@
     :class="open ? `${maxOpen} duration-500` : 'max-h-0 duration-200'"
   >
     <div
-      class="transition-[opacity,transform] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
+      class="transition-[opacity,translate] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
       :class="
         open
           ? 'opacity-100 translate-y-0 duration-300 delay-75'

@@ -2,7 +2,7 @@
   <div>
     <button
       type="button"
-      class="flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg text-left text-xs font-semibold tracking-wide text-neutral-500 transition-colors hover:text-neutral-700 focus-visible:outline-none focus-visible:ring-2 ring-secondary dark:text-neutral-400 dark:hover:text-neutral-200"
+      class="flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg text-left text-xs font-semibold tracking-wide text-neutral-500 transition-colors hover:text-neutral-700 focus-visible:outline-hidden focus-visible:ring-2 ring-secondary dark:text-neutral-400 dark:hover:text-neutral-200"
       :aria-expanded="modelValue"
       @click="$emit('update:modelValue', !modelValue)"
     >

@@ -11,7 +11,7 @@
     :quick-icons="WORKSPACE_QUICK_ICONS"
     :saving="submitting"
     :error="error"
-    :autofocus-name="mode !== 'edit'"
+    autofocus-name
     :overlay-class="'z-[70]'"
     :persist="true"
     @update:model-value="onUpdateShow"

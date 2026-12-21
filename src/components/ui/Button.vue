@@ -2,7 +2,7 @@
   <component
     :is="tag"
     role="button"
-    class="ui-button h-10 relative transition-[transform,background-color,opacity] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ring-secondary"
+    class="ui-button h-10 relative transition-[transform,scale,background-color,opacity] active:scale-[0.97] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-offset-2 ring-secondary"
     :class="[
       color ? color : variants[variant],
       icon ? 'py-2 px-2' : 'py-2 px-4',
@@ -65,6 +65,11 @@ export default {
 .ui-button {
   transition-duration: var(--motion-fast);
   transition-timing-function: var(--ease-standard);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-button {
+    transition: none;
+  }
 }
 .button-loading {
   position: absolute;

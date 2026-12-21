@@ -4,12 +4,12 @@
       <div class="flex items-center gap-1.5 py-1 pl-1.5 pr-1.5">
         <v-remixicon name="riArrowGoBackLine" class="text-lg text-primary" />
 
-        <p class="flex-grow text-sm text-gray-800 dark:text-gray-100">
+        <p class="grow text-sm text-gray-800 dark:text-gray-100">
           {{ message }}
         </p>
 
         <button
-          class="text-sm font-semibold text-primary hover:text-opacity-80 transition-colors whitespace-nowrap"
+          class="text-sm font-semibold text-primary hover:text-primary/80 transition-colors whitespace-nowrap"
           @click="handleUndo"
         >
           {{ t?.card?.undo || 'Undo' }}

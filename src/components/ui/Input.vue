@@ -34,7 +34,7 @@
                 placeholder,
                 type: inputType,
               }"
-              class="w-full bg-transparent outline-none border-0 p-0"
+              class="w-full bg-transparent outline-hidden border-0 p-0"
               :value="modelValue"
               @keydown="$emit('keydown', $event)"
               @input="emitValue"

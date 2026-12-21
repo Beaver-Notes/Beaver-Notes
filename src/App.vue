@@ -4,16 +4,16 @@
     class="safe-area-overlay safe-area-overlay--top"
   />
   <app-command-prompt />
-  <div
-    id="pill-dock"
-    class="fixed bottom-6 left-1/2 -translate-x-1/2 z-[70] flex items-center gap-2"
-    :class="
-      uiState.inReaderMode
-        ? 'mobile:bottom-[calc(var(--app-keyboard-inset-bottom)+1rem)]'
-        : 'mobile:bottom-[calc(var(--app-keyboard-inset-bottom)+4.25rem)]'
-    "
-  ></div>
-  <recording-pill />
+  <teleport
+    v-if="route.name !== 'Note' && isFoldableRail"
+    defer
+    to="#app-rail-status"
+  >
+    <recording-status />
+  </teleport>
+  <note-dock v-else-if="route.name !== 'Note'" mode="floating">
+    <recording-status />
+  </note-dock>
   <app-encryption-gate
     v-if="appEncryptionGate.show"
     @unlocked="handleEncryptionUnlocked"
@@ -21,7 +21,7 @@
 
   <a
     href="#app-main"
-    class="sr-only focus:not-sr-only focus:fixed focus:top-2 ltr:focus:left-2 rtl:focus:right-2 focus:z-[200] focus:bg-primary focus:text-white focus:px-4 focus:py-2 focus:rounded-lg focus:shadow-lg focus:outline-none"
+    class="sr-only focus:not-sr-only focus:fixed focus:top-2 ltr:focus:left-2 rtl:focus:right-2 focus:z-[200] focus:bg-primary focus:text-white focus:px-4 focus:py-2 focus:rounded-lg focus:shadow-lg focus:outline-hidden"
     @click.prevent="skipToMain"
   >
     {{ translations.app?.skipToContent || 'Skip to content' }}
@@ -32,14 +32,15 @@
     class="fixed inset-x-0 z-40 flex justify-center px-4 no-print mobile:block hidden foldable:hidden"
     :style="mobileNavbarStyle"
   >
-    <app-navbar v-if="!foldState.isFoldable" />
+    <app-navbar v-if="!isFoldableRail" />
   </div>
 
   <div class="flex h-screen w-screen overflow-hidden">
     <app-sidebar
       v-if="onboardingCompleted"
       v-show="showSidebar"
-      class="mobile:hidden foldable:hidden shrink-0"
+      class="shrink-0"
+      :class="!isFoldableSplit && 'mobile:hidden foldable:hidden'"
       :aria-label="translations.sidebar?.sidebar || 'Sidebar'"
     />
     <main
@@ -150,7 +151,7 @@
 </template>
 
 <script>
-import { ref, watch, onMounted, onBeforeUnmount } from 'vue';
+import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useRoute } from 'vue-router';
 import ImportFolderPicker from './components/home/ImportFolderPicker.vue';
 import SharePreviewModal from '@/components/share/SharePreviewModal.vue';
@@ -162,7 +163,8 @@ import AppSidebar from './components/app/AppSidebar.vue';
 import AppCommandPrompt from './components/app/AppCommandPrompt.vue';
 import UndoBanner from './components/app/UndoBanner.vue';
 import AppEncryptionGate from './components/app/AppEncryptionGate.vue';
-import RecordingPill from './components/note/RecordingPill.vue';
+import NoteDock from './components/note/dock/NoteDock.vue';
+import RecordingStatus from './components/note/dock/RecordingStatus.vue';
 import { useAppShell } from './composable/useAppShell';
 import { getWsSync, isIOSNetworkUnlocked } from '@/lib/sync/ws-sync';
 import { useAccountStore } from './store/account';
@@ -170,8 +172,9 @@ import { useCloudWorkspaces } from './composable/useCloudWorkspaces';
 import { useDevicePasswordSetup } from './lib/device-password-setup';
 import AppNavbar from './components/app/AppNavbar.vue';
 import AppRail from './components/app/AppRail.vue';
-import { foldState } from '@/lib/foldable';
-import { getSettingSync, hasCompletedOnboarding } from '@/lib/settings';
+import { foldState, isFoldableRailDevice } from '@/lib/foldable';
+import { useSettingsStore } from '@/store/settings';
+import { hasOnboardingProof, waitForSettingsBoot } from '@/lib/settings-boot';
 import { useTranslations } from '@/composable/useTranslations';
 import { backend } from '@/lib/tauri-bridge';
 import { PAID_FEATURES_ENABLED } from '@/utils/paid-features';
@@ -185,7 +188,8 @@ export default {
     AppRail,
     ImportFolderPicker,
     AppEncryptionGate,
-    RecordingPill,
+    NoteDock,
+    RecordingStatus,
     SharePreviewModal,
     PaywallDialog,
   },
@@ -194,19 +198,31 @@ export default {
     useShareExtensionSync();
     const { translations } = useTranslations();
     const paidFeaturesEnabled = PAID_FEATURES_ENABLED;
-    const onboardingCompleted = ref(getSettingSync('onboardingCompleted'));
+    const settings = useSettingsStore();
+    const onboardingCompleted = ref(
+      settings.ready && settings.values.onboardingCompleted,
+    );
     const shell = useAppShell(onboardingCompleted.value);
     const mainRef = ref(null);
 
-    // The synchronous mirror is empty on a fresh install (and its namespace
-    // rotates per iOS install), so the sidebar gate must re-read the native
-    // source of truth once the shell is ready.
+    // The settings store is reactive and single-source; the sidebar/init gate
+    // flips only when the loaded values prove onboarding completed.
+    watch(
+      () => settings.ready && settings.values.onboardingCompleted,
+      (done) => {
+        if (done) onboardingCompleted.value = true;
+      },
+      { immediate: true },
+    );
+
+    // The sidebar gate must also accept a configured vault or existing
+    // workspace data as proof once the shell is ready.
     watch(
       shell.retrieved,
       async (retrieved) => {
         if (!retrieved || onboardingCompleted.value) return;
         try {
-          onboardingCompleted.value = await hasCompletedOnboarding();
+          onboardingCompleted.value = await hasOnboardingProof();
         } catch (err) {
           console.warn('[app] onboarding recheck failed:', err);
         }
@@ -217,6 +233,11 @@ export default {
     const cloudWorkspaces = useCloudWorkspaces();
     const { maybePrompt: maybePromptDevicePassword } = useDevicePasswordSetup();
     const route = useRoute();
+    const isFoldableRail = computed(() => isFoldableRailDevice());
+    // Unfolded (flat-open) Duo: navigation lives in the left pane like a split view.
+    const isFoldableSplit = computed(
+      () => isFoldableRail.value && !foldState.folded,
+    );
 
     watch(
       () => accountStore.isAuthenticated,
@@ -224,7 +245,7 @@ export default {
         if (authenticated) {
           // iOS: defer network until explicit user action to avoid launch prompt.
           if (backend.isIOSRuntime() && !isIOSNetworkUnlocked()) return;
-          await cloudWorkspaces.fetchWorkspaces();
+          await cloudWorkspaces.fetchWorkspaces({ reuseRecentMs: 10000 });
           // Auth is restored asynchronously by `shell.initializeWorkspace()`
           // (loadSessionToken), so `onMounted` runs `start()` before the token
           // exists and it bails. Start here too, or a restored session never
@@ -242,8 +263,20 @@ export default {
       async (name) => {
         if (name !== 'Onboarding' && !onboardingCompleted.value) {
           try {
-            const done = await hasCompletedOnboarding();
-            if (done) onboardingCompleted.value = true;
+            await waitForSettingsBoot(settings);
+            if (settings.values.onboardingCompleted) {
+              onboardingCompleted.value = true;
+              return;
+            }
+            // Onboarding may have persisted the flag outside this store
+            // instance; reload reads the active workspace's rows again.
+            await settings.reload();
+            if (
+              settings.values.onboardingCompleted ||
+              (await hasOnboardingProof())
+            ) {
+              onboardingCompleted.value = true;
+            }
           } catch (err) {
             console.warn('[app] onboarding route recheck failed:', err);
           }
@@ -308,12 +341,14 @@ export default {
 
     return {
       ...shell,
+      route,
+      isFoldableRail,
+      isFoldableSplit,
       paidFeaturesEnabled,
       mainRef,
       skipToMain,
       onboardingCompleted,
       translations,
-      foldState,
     };
   },
 };

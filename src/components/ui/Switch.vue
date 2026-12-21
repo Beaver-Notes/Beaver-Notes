@@ -3,6 +3,7 @@
     <input
       :id="id"
       :checked="modelValue"
+      :disabled="disabled"
       type="checkbox"
       class="peer sr-only"
       @change="handleChange"
@@ -23,11 +24,16 @@ defineProps({
     type: String,
     default: 'switch',
   },
+  disabled: {
+    type: Boolean,
+    default: false,
+  },
 });
 
 const emits = defineEmits(['update:modelValue', 'change']);
 
 function handleChange(event) {
+  if (event.target.disabled) return;
   emits('update:modelValue', event.target.checked);
   emits('change', event.target.checked);
 }

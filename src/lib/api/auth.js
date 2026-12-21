@@ -285,9 +285,9 @@ export async function passwordRegister(
   );
 }
 
-export async function logout({ baseUrl, signal } = {}) {
+export async function logout({ baseUrl, signal, timeoutMs = 2500 } = {}) {
   const client = getClient(baseUrl);
-  return client.post('/auth/logout', {}, { signal });
+  return client.post('/auth/logout', {}, { signal, timeoutMs });
 }
 
 export async function listSessions({ baseUrl, signal } = {}) {

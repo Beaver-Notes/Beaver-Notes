@@ -61,7 +61,7 @@
       </ui-button>
       <button
         type="button"
-        class="self-center rounded text-sm text-neutral-500 hover:text-neutral-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary dark:text-neutral-400 dark:hover:text-neutral-200"
+        class="self-center rounded text-sm text-neutral-500 hover:text-neutral-700 hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary dark:text-neutral-400 dark:hover:text-neutral-200"
         @click="show = false"
       >
         {{ tr.maybeLater || 'Maybe later' }}
@@ -141,7 +141,7 @@
               :key="i"
               type="button"
               :aria-pressed="interval === i"
-              class="rounded-full px-4 py-1.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              class="rounded-full px-4 py-1.5 font-medium transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary"
               :class="
                 interval === i
                   ? 'bg-white shadow dark:bg-neutral-700'
@@ -175,7 +175,7 @@
             role="radio"
             :aria-checked="selected === plan"
             tabindex="0"
-            class="relative flex h-full cursor-pointer flex-col gap-1 rounded-2xl border p-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            class="relative flex h-full cursor-pointer flex-col gap-1 rounded-2xl border p-3 transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary"
             :class="
               selected === plan
                 ? 'border-primary bg-primary/5 ring-1 ring-primary dark:bg-primary/10'
@@ -240,7 +240,7 @@
               type="button"
               role="radio"
               :aria-checked="selected === plan"
-              class="flex w-full items-center justify-between gap-3 px-4 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+              class="flex w-full items-center justify-between gap-3 px-4 py-3 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
               @click="selected = plan"
             >
               <span>
@@ -367,7 +367,6 @@
           >
             {{ tr.terms || 'Terms' }}
           </a>
-          <span aria-hidden="true">·</span>
           <a
             :href="PRIVACY_URL"
             target="_blank"
@@ -378,7 +377,6 @@
           </a>
           <!-- Enterprise link: desktop only; mobile has no external purchase links -->
           <template v-if="!isMobile">
-            <span aria-hidden="true">·</span>
             <a
               :href="WEBSITE_URL"
               target="_blank"
@@ -598,7 +596,7 @@ export default {
       if (isMobile) {
         const price = mobilePriceText(selected.value);
         return price
-          ? tr.value.subscribeWithPrice || `Subscribe · ${price}`
+          ? tr.value.subscribeWithPrice || `Subscribe for ${price}`
           : tr.value.subscribeButton || 'Subscribe';
       }
       return (
@@ -633,7 +631,11 @@ export default {
           await iap.loadProducts();
           loadError.value = iap.error.value;
         } else {
-          const plans = await getPlans({ baseUrl: accountStore.serverUrl });
+          const plans = await getPlans({
+            baseUrl: accountStore.serverUrl,
+            orgId: accountStore.activeOrg?.id ?? accountStore.activeOrgId ?? null,
+            workspaceId: accountStore.activeWorkspaceId ?? null,
+          });
           // Server reachable but Stripe unconfigured: plans show with no
           // amounts rather than invented numbers.
           prices.value = plans?.prices || null;

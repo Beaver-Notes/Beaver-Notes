@@ -10,7 +10,7 @@
     :initial-icon="initialIcon"
     :saving="saving"
     :error="error"
-    :autofocus-name="!isEdit"
+    autofocus-name
     :disable-primary-when-empty="kind === 'folder'"
     :show-use-default="kind === 'folder'"
     :overlay-class="overlayClass"

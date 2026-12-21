@@ -1,7 +1,7 @@
 <template>
   <ui-card
     data-testid="note-card"
-    class="hover:ring-1 hover:ring-primary/20 hover:shadow-[var(--shadow-md)] group note-card flex flex-col cursor-pointer"
+    class="group note-card flex flex-col cursor-pointer"
     padding="p-0"
     @click="openNote($event, note.id)"
   >
@@ -10,7 +10,7 @@
       v-if="note.isConflict"
       class="flex items-center gap-2 px-4 py-2 bg-amber-50 dark:bg-amber-900/20 border-b border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-400 text-xs"
     >
-      <v-remixicon name="riErrorWarningLine" size="14" class="flex-shrink-0" />
+      <v-remixicon name="riErrorWarningLine" size="14" class="shrink-0" />
       <span class="flex-1">{{
         translations.card.conflictCopy ||
         'Conflict copy: review and delete one version'
@@ -36,7 +36,7 @@
             v-tooltip="translations.card.sharedNote || 'Shared with me'"
             name="riGroupLine"
             size="18"
-            class="flex-shrink-0 mt-1 text-primary"
+            class="shrink-0 mt-1 text-primary"
           />
         </div>
         <div
@@ -69,7 +69,7 @@
         :disabled="retrying"
         @click.stop="retryExtraction"
       >
-        <v-remixicon name="riRefreshLine" size="14" class="flex-shrink-0" />
+        <v-remixicon name="riRefreshLine" size="14" class="shrink-0" />
         <span>{{
           retrying
             ? translations.card?.retrying || 'Retrying…'
@@ -210,7 +210,7 @@
         </button>
       </template>
 
-      <div class="flex-grow"></div>
+      <div class="grow"></div>
 
       <p class="text-overflow text-sm opacity-70">
         {{
@@ -225,14 +225,14 @@
 
 <script setup>
 import dayjs from '@/lib/dayjs';
-import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted, watchEffect } from 'vue';
 import { useNoteStore } from '@/store/note';
+import { useSettingsStore } from '@/store/settings';
 import {
   isBiometricAvailable,
   authenticateWithBiometrics,
 } from '@/lib/native/biometric.js';
 import { useGroupTooltip } from '@/composable/groupTooltip';
-import { getSettingSync } from '@/lib/settings';
 import { useTranslations } from '@/composable/useTranslations';
 import { useRouter } from 'vue-router';
 import { useDialog } from '@/lib/dialog';
@@ -372,8 +372,10 @@ async function deleteNote(note) {
   });
 }
 
-const selectedLanguage = getSettingSync('selectedLanguage');
-dayjs.locale(selectedLanguage);
+const settings = useSettingsStore();
+watchEffect(() => {
+  dayjs.locale(settings.values.selectedLanguage || 'en');
+});
 
 function formatDate(date) {
   // The stored meta arrives in seconds, microseconds, as a numeric string or
@@ -406,6 +408,7 @@ function toggleArchive(note) {
 </script>
 
 <style>
+@reference '../../assets/css/tailwind.css';
 .note-card {
   content-visibility: auto;
   contain-intrinsic-size: 320px;
@@ -441,12 +444,6 @@ function toggleArchive(note) {
   .note-card .invisible.group-hover\:visible,
   .note-card__action.invisible {
     visibility: visible !important;
-  }
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .note-card:hover {
-    transform: translate3d(0, -1px, 0) scale(1.002);
   }
 }
 
@@ -490,7 +487,7 @@ function toggleArchive(note) {
   display: block;
   margin: 0.5em 0;
   overflow: hidden;
-  color: theme('colors.neutral.700');
+  color: var(--color-neutral-700);
   line-height: 1.5;
   text-wrap: pretty;
   white-space: pre-wrap;
@@ -521,7 +518,7 @@ function toggleArchive(note) {
 .note-card-preview-block.is-task,
 .note-card-preview-block.is-quote,
 .note-card-preview-block.is-callout {
-  color: theme('colors.neutral.700');
+  color: var(--color-neutral-700);
 }
 
 .dark .note-card-preview-block.is-paragraph,
@@ -533,7 +530,7 @@ function toggleArchive(note) {
 }
 
 .note-card-preview-block.is-heading {
-  color: theme('colors.neutral.900');
+  color: var(--color-neutral-900);
   font-size: 1.02rem;
   font-weight: 600;
   line-height: 1.35;
@@ -563,14 +560,14 @@ function toggleArchive(note) {
 }
 
 .note-card-preview-block.is-quote {
-  border-left: 3px solid theme('colors.neutral.300');
+  border-left: 3px solid var(--color-neutral-300);
   margin: 0.5em 0;
   padding: 0.25rem 0.25rem 0.25rem 0.9rem;
-  color: theme('colors.neutral.700');
+  color: var(--color-neutral-700);
 }
 
 .dark .note-card-preview-block.is-quote {
-  border-left-color: theme('colors.neutral.600');
+  border-left-color: var(--color-neutral-600);
   color: var(--text-dark);
 }
 
@@ -611,7 +608,7 @@ function toggleArchive(note) {
 .note-card-preview-block.is-code {
   margin: 0.55em 0;
   @apply border bg-neutral-50 dark:bg-neutral-900 rounded-lg dark:text-neutral-200;
-  color: theme('colors.neutral.700');
+  color: var(--color-neutral-700);
   padding: 0.5rem 0.75rem;
   font-family: var(--selected-font-code), 'Source Code Pro', monospace;
   font-size: 0.82rem;
@@ -623,10 +620,10 @@ function toggleArchive(note) {
   align-items: flex-start;
   gap: 0.65rem;
   margin: 0.55em 0;
-  --preview-media-accent: theme('colors.sky.500');
-  --preview-media-surface: theme('colors.sky.500 / 0.1');
-  --preview-media-surface-alt: theme('colors.blue.500 / 0.04');
-  --preview-media-icon-surface: theme('colors.white / 0.58');
+  --preview-media-accent: var(--color-sky-500);
+  --preview-media-surface: color-mix(in oklab, var(--color-sky-500) 10%, transparent);
+  --preview-media-surface-alt: color-mix(in oklab, var(--color-blue-500) 4%, transparent);
+  --preview-media-icon-surface: color-mix(in oklab, var(--color-white) 58%, transparent);
   border: 1px solid
     color-mix(in srgb, var(--preview-media-accent) 18%, transparent);
   border-radius: 0.75rem;
@@ -639,9 +636,9 @@ function toggleArchive(note) {
 }
 
 .note-card-preview-block.is-media.tone-diagram {
-  --preview-media-accent: theme('colors.indigo.600');
-  --preview-media-surface: theme('colors.indigo.500 / 0.12');
-  --preview-media-surface-alt: theme('colors.indigo.400 / 0.05');
+  --preview-media-accent: var(--color-indigo-600);
+  --preview-media-surface: color-mix(in oklab, var(--color-indigo-500) 12%, transparent);
+  --preview-media-surface-alt: color-mix(in oklab, var(--color-indigo-400) 5%, transparent);
 }
 
 /* Rendered diagram/math art needs no pill chrome — drop the container entirely */
@@ -652,22 +649,22 @@ function toggleArchive(note) {
 }
 
 .note-card-preview-block.is-media.tone-math {
-  --preview-media-accent: theme('colors.orange.700');
-  --preview-media-surface: theme('colors.orange.500 / 0.12');
-  --preview-media-surface-alt: theme('colors.orange.400 / 0.05');
+  --preview-media-accent: var(--color-orange-700);
+  --preview-media-surface: color-mix(in oklab, var(--color-orange-500) 12%, transparent);
+  --preview-media-surface-alt: color-mix(in oklab, var(--color-orange-400) 5%, transparent);
 }
 
 .note-card-preview-block.is-media.tone-sketch {
-  --preview-media-accent: theme('colors.emerald.600');
-  --preview-media-surface: theme('colors.emerald.500 / 0.12');
-  --preview-media-surface-alt: theme('colors.emerald.400 / 0.05');
+  --preview-media-accent: var(--color-emerald-600);
+  --preview-media-surface: color-mix(in oklab, var(--color-emerald-500) 12%, transparent);
+  --preview-media-surface-alt: color-mix(in oklab, var(--color-emerald-400) 5%, transparent);
 }
 
 .note-card-preview-block.is-media.tone-file,
 .note-card-preview-block.is-media.tone-audio,
 .note-card-preview-block.is-media.tone-video {
-  --preview-media-accent: theme('colors.neutral.500');
-  --preview-media-surface: theme('colors.neutral.500 / 0.07');
+  --preview-media-accent: var(--color-neutral-500);
+  --preview-media-surface: color-mix(in oklab, var(--color-neutral-500) 7%, transparent);
   --preview-media-surface-alt: transparent;
   align-items: center;
   background: var(--preview-media-surface);
@@ -704,7 +701,7 @@ function toggleArchive(note) {
 
 .note-card-preview-media-text {
   display: block;
-  color: theme('colors.zinc.700');
+  color: var(--color-zinc-700);
   font-size: 0.82rem;
   line-height: 1.4;
 }
@@ -714,12 +711,12 @@ function toggleArchive(note) {
 }
 
 .dark .note-card-preview-media-icon {
-  background: theme('colors.zinc.900 / 0.45');
+  background: color-mix(in oklab, var(--color-zinc-900) 45%, transparent);
   color: var(--preview-media-accent);
 }
 
 .dark .note-card-preview-media-text {
-  color: theme('colors.zinc.200');
+  color: var(--color-zinc-200);
 }
 
 .dark
@@ -728,14 +725,14 @@ function toggleArchive(note) {
 .dark
   .note-card-preview-block.is-media.tone-diagram
   .note-card-preview-media-label {
-  color: theme('colors.indigo.300');
+  color: var(--color-indigo-300);
 }
 
 .dark .note-card-preview-block.is-media.tone-math .note-card-preview-media-icon,
 .dark
   .note-card-preview-block.is-media.tone-math
   .note-card-preview-media-label {
-  color: theme('colors.amber.300');
+  color: var(--color-amber-300);
 }
 
 .dark
@@ -744,13 +741,13 @@ function toggleArchive(note) {
 .dark
   .note-card-preview-block.is-media.tone-sketch
   .note-card-preview-media-label {
-  color: theme('colors.emerald.300');
+  color: var(--color-emerald-300);
 }
 
 .dark .note-card-preview-block.is-media.tone-file,
 .dark .note-card-preview-block.is-media.tone-audio,
 .dark .note-card-preview-block.is-media.tone-video {
-  --preview-media-accent: theme('colors.neutral.400');
+  --preview-media-accent: var(--color-neutral-400);
 }
 
 .note-card-preview-file-icon {
@@ -766,7 +763,7 @@ function toggleArchive(note) {
 .note-card-preview-file-name {
   display: block;
   overflow: hidden;
-  color: theme('colors.zinc.800');
+  color: var(--color-zinc-800);
   font-size: 0.82rem;
   font-weight: 600;
   line-height: 1.4;
@@ -776,42 +773,42 @@ function toggleArchive(note) {
 
 .note-card-preview-file-kind {
   display: block;
-  color: theme('colors.zinc.500');
+  color: var(--color-zinc-500);
   font-size: 0.72rem;
   line-height: 1.35;
 }
 
 .dark .note-card-preview-file-name {
-  color: theme('colors.zinc.100');
+  color: var(--color-zinc-100);
 }
 
 .dark .note-card-preview-file-kind {
-  color: theme('colors.zinc.400');
+  color: var(--color-zinc-400);
 }
 
 .note-card-preview-image {
   display: block;
   width: 100%;
   max-height: 82px;
-  border: 1px solid theme('colors.neutral.200 / 0.9');
+  border: 1px solid color-mix(in oklab, var(--color-neutral-200) 90%, transparent);
   border-radius: 0.75rem;
   object-fit: cover;
-  background: theme('colors.neutral.100');
+  background: var(--color-neutral-100);
 }
 
 .dark .note-card-preview-image {
-  border-color: theme('colors.neutral.700 / 0.9');
-  background: theme('colors.neutral.900');
+  border-color: color-mix(in oklab, var(--color-neutral-700) 90%, transparent);
+  background: var(--color-neutral-900);
 }
 
 .note-card-preview-table-wrap {
   overflow: hidden;
   border-radius: 0.75rem;
-  border: 1px solid theme('colors.neutral.200');
+  border: 1px solid var(--color-neutral-200);
 }
 
 .dark .note-card-preview-table-wrap {
-  border-color: theme('colors.neutral.700');
+  border-color: var(--color-neutral-700);
 }
 
 .note-card-preview-table {
@@ -824,7 +821,7 @@ function toggleArchive(note) {
 }
 
 .dark .note-card-preview-table {
-  background: theme('colors.zinc.900 / 0.95');
+  background: color-mix(in oklab, var(--color-zinc-900) 95%, transparent);
 }
 
 .note-card-preview-table-row {
@@ -836,10 +833,10 @@ function toggleArchive(note) {
   /* Right + bottom dividers only — the wrap draws the continuous outer border */
   border-style: solid;
   border-width: 0 1px 1px 0;
-  border-color: theme('colors.neutral.200');
+  border-color: var(--color-neutral-200);
   background: transparent;
   padding: 0.42rem 0.48rem;
-  color: theme('colors.neutral.700');
+  color: var(--color-neutral-700);
   font-size: 0.76rem;
   line-height: 1.35;
   text-overflow: ellipsis;
@@ -849,7 +846,7 @@ function toggleArchive(note) {
 }
 
 .note-card-preview-table-cell:is(th) {
-  background: theme('colors.neutral.100');
+  background: var(--color-neutral-100);
   font-weight: 600;
 }
 
@@ -864,8 +861,8 @@ function toggleArchive(note) {
 }
 
 .dark .note-card-preview-table-cell {
-  border-color: theme('colors.neutral.700');
-  color: theme('colors.zinc.200');
+  border-color: var(--color-neutral-700);
+  color: var(--color-zinc-200);
 }
 
 .dark .note-card-preview-table-cell:is(th) {
@@ -927,36 +924,36 @@ function toggleArchive(note) {
 }
 
 .note-card-preview-block.is-task.is-checked .note-card-preview-task-text {
-  color: theme('colors.zinc.500');
+  color: var(--color-zinc-500);
   text-decoration: line-through;
 }
 
 .dark .note-card-preview-block.is-task.is-checked .note-card-preview-task-text {
-  color: theme('colors.zinc.400');
+  color: var(--color-zinc-400);
 }
 
 .note-card-preview-meta {
   margin-top: 0.35rem;
-  color: theme('colors.zinc.500');
+  color: var(--color-zinc-500);
   font-size: 0.78rem;
   font-weight: 500;
 }
 
 .dark .note-card-preview-meta {
-  color: theme('colors.zinc.400');
+  color: var(--color-zinc-400);
 }
 
 .note-card-preview-empty {
   display: flex;
   height: 100%;
   align-items: center;
-  color: theme('colors.zinc.400');
+  color: var(--color-zinc-400);
   font-size: 0.93rem;
   line-height: 1.5;
 }
 
 .dark .note-card-preview-empty {
-  color: theme('colors.zinc.500');
+  color: var(--color-zinc-500);
 }
 
 @media (prefers-reduced-motion: reduce) {

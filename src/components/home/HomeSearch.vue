@@ -58,7 +58,7 @@
     <div class="flex items-center gap-2 shrink-0">
       <button
         v-if="!label"
-        class="inline-flex items-center px-2.5 py-1 rounded-lg text-sm font-medium bg-primary/10 text-primary shrink-0"
+        class="inline-flex items-center px-2 py-1 rounded-lg text-sm font-medium bg-primary/10 text-primary shrink-0"
         @click="toggleLabel('')"
       >
         All
@@ -91,7 +91,7 @@
           v-for="(entry, i) in filteredLabels"
           :key="entry.name"
           :data-label="entry.name"
-          class="flex-shrink-0 inline-block px-2 py-1 rounded-lg text-sm font-medium transition-[opacity,box-shadow,transform] bg-primary/10 text-primary opacity-60 hover:opacity-100 label-chip relative hover:z-10"
+          class="shrink-0 inline-block px-2 py-1 rounded-lg text-sm font-medium transition-[opacity,box-shadow,transform] bg-primary/10 text-primary opacity-60 hover:opacity-100 label-chip relative hover:z-10"
           :class="[
             i === activeSuggestionIndex ? 'opacity-100 ring-1 ring-inset' : '',
           ]"
@@ -240,6 +240,7 @@ export default {
 </script>
 
 <style>
+@reference '../../assets/css/tailwind.css';
 .btn-group .ui-select__content {
   @apply rounded-l-none;
 }
@@ -257,7 +258,7 @@ export default {
   will-change: transform;
 }
 .chip-filter-enter-active {
-  transition: opacity 220ms var(--ease-emphasized), transform 220ms var(--ease-spring);
+  transition: opacity 200ms var(--ease-standard), transform 220ms var(--ease-spring);
   will-change: transform, opacity;
 }
 .chip-filter-leave-active {

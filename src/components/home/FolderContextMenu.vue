@@ -8,7 +8,7 @@
     >
       <template v-if="variant === 'folder'">
         <button
-          class="w-full text-left px-3 py-2 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2 rounded-lg"
+          class="w-full text-left px-3 py-2 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2 rounded-lg sc-concentric"
           @click="pick('subfolder')"
         >
           <v-remixicon name="riFolderAddLine" class="size-4" />{{
@@ -16,7 +16,7 @@
           }}
         </button>
         <button
-          class="w-full text-left px-3 py-2 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2 rounded-lg"
+          class="w-full text-left px-3 py-2 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2 rounded-lg sc-concentric"
           @click="pick('customize')"
         >
           <v-remixicon name="riPaletteLine" class="size-4" />{{
@@ -24,7 +24,7 @@
           }}
         </button>
         <button
-          class="w-full text-left px-3 py-2 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2 rounded-lg"
+          class="w-full text-left px-3 py-2 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2 rounded-lg sc-concentric"
           @click="pick('archive')"
         >
           <v-remixicon
@@ -35,7 +35,7 @@
           }}
         </button>
         <button
-          class="w-full text-left px-3 py-2 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2 rounded-lg"
+          class="w-full text-left px-3 py-2 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2 rounded-lg sc-concentric"
           @click="pick('move')"
         >
           <v-remixicon name="riFolderTransferLine" class="size-4" />{{
@@ -43,7 +43,7 @@
           }}
         </button>
         <button
-          class="w-full text-left px-3 py-2 text-sm text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10 flex items-center gap-2 rounded-lg"
+          class="w-full text-left px-3 py-2 text-sm text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10 flex items-center gap-2 rounded-lg sc-concentric"
           @click="pick('delete')"
         >
           <v-remixicon name="riDeleteBin6Line" class="size-4" />{{
@@ -53,7 +53,7 @@
       </template>
       <template v-else>
         <button
-          class="w-full text-left px-3 py-2 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2 rounded-lg"
+          class="w-full text-left px-3 py-2 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2 rounded-lg sc-concentric"
           @click="pick('new')"
         >
           <v-remixicon name="riFolderAddLine" class="size-4" />{{

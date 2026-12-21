@@ -15,13 +15,13 @@
         <v-remixicon
           name="riSearch2Line"
           size="16"
-          class="flex-shrink-0 text-neutral-400"
+          class="shrink-0 text-neutral-400"
         />
         <input
           v-model="state.query"
           v-autofocus
           type="text"
-          class="flex-1 min-w-0 bg-transparent text-sm text-neutral-800 dark:text-neutral-100 placeholder:text-neutral-400 outline-none py-2"
+          class="flex-1 min-w-0 bg-transparent text-sm text-neutral-800 dark:text-neutral-100 placeholder:text-neutral-400 outline-hidden py-2"
           :placeholder="
             translations.commandPrompt.placeholder ||
             'Search notes, folders, or type › for commands…'
@@ -104,7 +104,7 @@
                   @click="selectItem(item)"
                   @mouseenter="state.selectedIndex = index"
                 >
-                  <div class="flex-shrink-0 pt-0.5">
+                  <div class="shrink-0 pt-0.5">
                     <template v-if="item.type === 'folder' && item.icon">
                       <span class="text-base leading-none">{{
                         item.icon
@@ -142,7 +142,7 @@
                         class="font-bold tracking-wide"
                         >{{ item._folderName }}</span
                       >
-                      <span v-if="item._folderName"> · </span>
+                      <span v-if="item._folderName">, </span>
                       <span>{{
                         formatDate(item.updatedAt || item.createdAt)
                       }}</span>
@@ -251,6 +251,7 @@ import { backend } from '@/lib/tauri-bridge';
 import NotePreviewBlocks from '@/components/note/NotePreviewBlocks.vue';
 import { bindGlobalShortcuts } from '@/utils/ui/globalShortcuts.js';
 import dayjs from 'dayjs';
+import { noteDateEpoch } from '@/utils/note/timestamps.js';
 import relativeTime from 'dayjs/plugin/relativeTime';
 
 dayjs.extend(relativeTime);
@@ -426,8 +427,9 @@ const getIconClass = (item) => {
 };
 
 const formatDate = (ts) => {
-  if (!ts) return '';
-  const d = dayjs(ts);
+  const epoch = noteDateEpoch(ts);
+  if (epoch === null) return '';
+  const d = dayjs(epoch);
   return `Edited ${d.format('MMM D')}`;
 };
 

@@ -32,7 +32,7 @@
             "
             :aria-label="nav.name"
             :data-testid="getNavTestId(nav.path)"
-            class="relative z-10 flex h-12 items-center justify-center rounded-full text-inherit transition-[color,transform] duration-300 ease-[var(--ease-snappy)] active:scale-[0.97]"
+            class="relative z-10 flex h-12 items-center justify-center rounded-full text-inherit transition-[color,transform,scale] duration-200 ease-[var(--ease-snappy)] active:scale-[0.97]"
             :class="[rail ? 'w-12' : 'w-16', { 'text-primary': isActivePath(nav.path) }]"
             @click="handleNavigation(nav)"
           >
@@ -156,7 +156,7 @@
               : translations.sidebar.addNotes + ' (' + keyBinding + '+N)'
           "
           data-testid="add-notes-menu-button"
-          class="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-primary text-white shadow-lg transition-[transform,background-color] duration-300 ease-[var(--ease-snappy)] hover:bg-primary/90 dark:bg-primary/90 dark:hover:bg-primary/100"
+          class="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-primary text-white shadow-lg transition-[transform,rotate,scale,background-color] duration-200 ease-[var(--ease-snappy)] hover:bg-primary/90 dark:bg-primary/90 dark:hover:bg-primary/100"
           :class="{ 'rotate-40 scale-95': showAddMenu }"
           @click="toggleAddMenu"
         >

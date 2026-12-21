@@ -61,6 +61,10 @@ import { useTranslations } from '@/composable/useTranslations';
 import { useSyncProgressStore } from '@/store/sync-progress';
 import { useSyncControl } from '@/composable/useSyncControl';
 
+const props = defineProps({
+  enablePull: { type: Boolean, default: true },
+});
+
 const AUTO_HIDE_MS = 1500;
 const REVEAL_PX = 20;
 const TRIGGER_PX = 64;
@@ -199,7 +203,13 @@ function onTouchCancel() {
 function onTouchStart(event) {
   const touch = pullTouch(event);
   // Modals close by swipe-down; that gesture must never also pull-to-sync.
-  if (!touch || (event.touches?.length ?? 0) !== 1 || dialogOpen() || !atTop()) {
+  if (
+    !props.enablePull ||
+    !touch ||
+    (event.touches?.length ?? 0) !== 1 ||
+    dialogOpen() ||
+    !atTop()
+  ) {
     startY = null;
     return;
   }

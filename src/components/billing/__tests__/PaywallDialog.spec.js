@@ -10,6 +10,8 @@ const ctl = vi.hoisted(() => ({
   authed: true,
   plan: 'free',
   paid: false,
+  orgId: 'org-1',
+  workspaceId: 'ws-1',
   buyImpl: null,
   restoreImpl: null,
   products: [],
@@ -29,6 +31,15 @@ vi.mock('@/store/account', () => ({
     },
     get plan() {
       return ctl.plan;
+    },
+    get activeOrgId() {
+      return ctl.orgId;
+    },
+    get activeWorkspaceId() {
+      return ctl.workspaceId;
+    },
+    get activeOrg() {
+      return ctl.orgId ? { id: ctl.orgId } : null;
     },
     serverUrl: 'https://api.test',
     profile: { id: 'u1' },
@@ -72,6 +83,7 @@ vi.mock('@tauri-apps/plugin-opener', () => ({
 }));
 
 import PaywallDialog from '../PaywallDialog.vue';
+import { getPlans } from '@/lib/api/plans';
 
 const mounted = [];
 // jsdom has no matchMedia; the dialog's tablet/phone layout switch reads it.
@@ -109,6 +121,8 @@ beforeEach(() => {
   ctl.authed = true;
   ctl.plan = 'free';
   ctl.paid = false;
+  ctl.orgId = 'org-1';
+  ctl.workspaceId = 'ws-1';
   ctl.products = [];
   ctl.buyImpl = async () => null;
   ctl.restoreImpl = async () => {};
@@ -148,6 +162,19 @@ describe('PaywallDialog plans (desktop)', () => {
     expect(labels.join(' ')).toMatch(/Pro/);
     expect(labels.join(' ')).toMatch(/Team/);
     expect(radios(w).length).toBe(3);
+  });
+
+  it('requests plans with the active org and workspace context', async () => {
+    ctl.orgId = 'org-7';
+    ctl.workspaceId = 'ws-9';
+    mountPaywall();
+    usePaywall().open('settings');
+    await flushPromises();
+    expect(getPlans).toHaveBeenLastCalledWith({
+      baseUrl: 'https://api.test',
+      orgId: 'org-7',
+      workspaceId: 'ws-9',
+    });
   });
 
   it('shows server prices when /plans returns them', async () => {

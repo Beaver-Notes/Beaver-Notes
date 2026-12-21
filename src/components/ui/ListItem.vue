@@ -1,14 +1,15 @@
 <template>
   <component
     :is="tag"
-    class="ui-list-item rounded-xl flex items-center transition-[background-color,color] w-full focus:outline-none"
-    role="listitem"
+    class="ui-list-item rounded-xl flex items-center transition-[background-color,color] w-full focus:outline-hidden"
+    :role="tag === 'button' ? undefined : 'listitem'"
+    :disabled="tag === 'button' ? disabled : undefined"
     :class="[
       active
-        ? 'bg-primary bg-opacity-10 text-primary dark:bg-secondary dark:bg-opacity-10 dark:text-secondary'
+        ? 'bg-primary/10 text-primary dark:bg-secondary/10 dark:text-secondary'
         : 'hoverable',
       'p-1.5',
-      { 'pointer-events-none bg-opacity-75': disabled },
+      { 'pointer-events-none opacity-50': disabled },
     ]"
   >
     <slot></slot>

@@ -7,7 +7,7 @@
       <ui-progress-ring v-if="isDownloading" :value="progress" />
       <v-remixicon v-else :name="icon" class="text-lg text-primary shrink-0" />
 
-      <p class="flex-grow min-w-0 text-sm text-gray-800 dark:text-gray-100">
+      <p class="grow min-w-0 text-sm text-gray-800 dark:text-gray-100">
         {{ content }}
       </p>
 

@@ -19,7 +19,7 @@ const segments = computed(() => highlightSegments(props.text, props.query));
 
 <style>
 mark.search-highlight {
-  background-color: hsl(var(--twc-primary) / 0.2);
+  background-color: color-mix(in oklab, var(--color-primary) 20%, transparent);
   color: inherit;
   border-radius: 0.2em;
   padding: 0 0.05em;

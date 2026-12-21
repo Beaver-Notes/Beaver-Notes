@@ -18,6 +18,7 @@
         <v-remixicon
           name="riSideBarLine"
           size="20"
+          class="transition-transform duration-200 ease-[var(--ease-standard)]"
           :class="expanded ? 'rotate-180' : ''"
         />
       </button>
@@ -48,7 +49,7 @@
         @click="addNote"
       >
         <span
-          class="absolute inset-y-0 flex items-center justify-center transition-[transform,background-color] duration-200 ease-[var(--ease-standard)]"
+          class="absolute inset-y-0 flex items-center justify-center transition-[transform,translate,background-color] duration-200 ease-[var(--ease-standard)]"
           :class="
             expanded
               ? 'ltr:left-3 rtl:right-3 translate-x-0'
@@ -89,7 +90,7 @@
         @click="openCreateFolderModal"
       >
         <span
-          class="absolute inset-y-0 flex items-center justify-center transition-[transform,background-color] duration-200 ease-[var(--ease-standard)]"
+          class="absolute inset-y-0 flex items-center justify-center transition-[transform,translate,background-color] duration-200 ease-[var(--ease-standard)]"
           :class="
             expanded
               ? 'ltr:left-3 rtl:right-3 translate-x-0'
@@ -133,7 +134,7 @@
         @click="goHome"
       >
         <span
-          class="absolute inset-y-0 flex items-center justify-center transition-[transform,background-color] duration-200 ease-[var(--ease-standard)]"
+          class="absolute inset-y-0 flex items-center justify-center transition-[transform,translate,background-color] duration-200 ease-[var(--ease-standard)]"
           :class="
             expanded
               ? 'ltr:left-3 rtl:right-3 translate-x-0'
@@ -175,7 +176,7 @@
         @click="goArchive"
       >
         <span
-          class="absolute inset-y-0 flex items-center justify-center transition-[transform,background-color] duration-200 ease-[var(--ease-standard)]"
+          class="absolute inset-y-0 flex items-center justify-center transition-[transform,translate,background-color] duration-200 ease-[var(--ease-standard)]"
           :class="
             expanded
               ? 'ltr:left-3 rtl:right-3 translate-x-0'
@@ -223,7 +224,7 @@
             <span
               v-if="item.type === 'folder' && item.icon"
               size="14"
-              class="select-none flex-shrink-0"
+              class="select-none shrink-0"
             >
               {{ item.icon }}
             </span>
@@ -256,7 +257,7 @@
       </div>
     </transition>
 
-    <div v-if="!expanded" class="flex-grow" />
+    <div v-if="!expanded" class="grow" />
 
     <div
       class="flex flex-col items-center gap-1 px-3 pb-4 pt-3 border-t border-neutral-200/50 dark:border-neutral-800/50 shrink-0 relative"
@@ -286,7 +287,7 @@
         @click="syncButtonAction"
       >
         <span
-          class="absolute inset-y-0 flex items-center justify-center transition-[transform,background-color] duration-200 ease-[var(--ease-standard)]"
+          class="absolute inset-y-0 flex items-center justify-center transition-[transform,translate,background-color] duration-200 ease-[var(--ease-standard)]"
           :class="
             expanded
               ? 'ltr:left-3 rtl:right-3 translate-x-0'
@@ -361,7 +362,7 @@
         @click="theme.setTheme(theme.isDark() ? 'light' : 'dark')"
       >
         <span
-          class="absolute inset-y-0 flex items-center justify-center transition-[transform,background-color] duration-200 ease-[var(--ease-standard)]"
+          class="absolute inset-y-0 flex items-center justify-center transition-[transform,translate,background-color] duration-200 ease-[var(--ease-standard)]"
           :class="
             expanded
               ? 'ltr:left-3 rtl:right-3 translate-x-0'
@@ -407,7 +408,7 @@
         ]"
       >
         <span
-          class="absolute inset-y-0 flex items-center justify-center transition-[transform,background-color] duration-200 ease-[var(--ease-standard)]"
+          class="absolute inset-y-0 flex items-center justify-center transition-[transform,translate,background-color] duration-200 ease-[var(--ease-standard)]"
           :class="
             expanded
               ? 'ltr:left-3 rtl:right-3 translate-x-0'
@@ -624,10 +625,11 @@ export default {
       const items = [];
 
       for (const note of noteStore.notes) {
-        if (!note.isArchived && note.updatedAt > cutoff) {
+        const updatedAt = noteDateEpoch(note.updatedAt);
+        if (!note.isArchived && updatedAt !== null && updatedAt > cutoff) {
           items.push({
             id: note.id,
-            updatedAt: note.updatedAt,
+            updatedAt,
             title: note.title || 'Untitled',
             type: 'note',
           });
@@ -635,10 +637,11 @@ export default {
       }
 
       for (const folder of folderStore.folders) {
-        if (!folder.isArchived && folder.updatedAt > cutoff) {
+        const updatedAt = noteDateEpoch(folder.updatedAt);
+        if (!folder.isArchived && updatedAt !== null && updatedAt > cutoff) {
           items.push({
             id: folder.id,
-            updatedAt: folder.updatedAt,
+            updatedAt,
             title: folder.name || 'Untitled',
             type: 'folder',
             icon: folder.icon || '',
@@ -785,6 +788,54 @@ export default {
 </script>
 
 <style scoped>
+.font-display {
+  font-family: var(--font-display);
+}
+.sidebar-item {
+  color: var(--ink-soft);
+}
+.sidebar-item:hover,
+.sidebar-recent-row:hover {
+  background-color: var(--surface-muted);
+  color: var(--ink);
+}
+.sidebar-item.is-active {
+  background-color: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.sidebar-item.is-busy {
+  color: var(--accent-ink);
+}
+.sidebar-item.is-error {
+  color: #b91c1c;
+}
+:global(.dark) .sidebar-item.is-error {
+  color: #fca5a5;
+}
+.sidebar-eyebrow {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  line-height: 1.2;
+}
+.brand-lockup,
+.brand-mark-button,
+.sidebar-icon-button {
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+.sidebar-item:focus-visible,
+.sidebar-create:focus-visible,
+.sidebar-icon-button:focus-visible,
+.brand-mark-button:focus-visible,
+.brand-lockup:focus-visible,
+.sidebar-recent-row:focus-visible {
+  outline: none !important;
+  box-shadow: inset 0 0 0 2px var(--focus-ring) !important;
+}
 .scrollbar-none {
   scrollbar-width: none;
 }

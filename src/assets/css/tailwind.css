@@ -1,14 +1,115 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
+@import 'tailwind-super-corners';
+@plugin '@tailwindcss/typography';
+
+@source '../../../index.html';
+@source '../../**/*.{vue,js,ts}';
+
+@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant mobile (&:where(.runtime-mobile *));
+@custom-variant tablet (&:where(.runtime-tablet *));
+@custom-variant foldable (&:where(.runtime-foldable *));
+@custom-variant folded (&:where(.runtime-folded *));
+@custom-variant ltr (&:where([dir='ltr'] *));
+@custom-variant rtl (&:where([dir='rtl'] *));
+
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200);
+  }
+}
+
+@theme inline {
+  --color-primary: var(--accent-primary);
+  --color-secondary: var(--accent-secondary);
+}
+
+:root,
+html.amber {
+  --accent-primary: var(--color-amber-400);
+  --accent-secondary: var(--color-amber-300);
+}
+html.red {
+  --accent-primary: var(--color-red-500);
+  --accent-secondary: var(--color-red-400);
+}
+html.green {
+  --accent-primary: var(--color-emerald-500);
+  --accent-secondary: var(--color-emerald-400);
+}
+html.blue {
+  --accent-primary: var(--color-blue-400);
+  --accent-secondary: var(--color-blue-300);
+}
+html.purple {
+  --accent-primary: var(--color-purple-400);
+  --accent-secondary: var(--color-purple-300);
+}
+html.pink {
+  --accent-primary: var(--color-pink-400);
+  --accent-secondary: var(--color-pink-300);
+}
+html.neutral {
+  --accent-primary: var(--color-neutral-400);
+  --accent-secondary: var(--color-neutral-300);
+}
+
+@layer components {
+  .container {
+    margin-inline: auto;
+    padding-inline: 1rem;
+  }
+  @media (width >= 40rem) {
+    .container {
+      padding-inline: 2rem;
+    }
+  }
+}
+
+@utility eio-fade-b-4 {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    white 0,
+    white calc(100% - 1rem),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    white 0,
+    white calc(100% - 1rem),
+    transparent
+  );
+}
+
+@utility eio-fade-y-4 {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    white 1rem,
+    white calc(100% - 1rem),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    white 1rem,
+    white calc(100% - 1rem),
+    transparent
+  );
+}
 
 .hoverable {
-  @apply hover:bg-neutral-800 hover:bg-opacity-5 dark:hover:bg-neutral-200 dark:hover:bg-opacity-5;
+  @apply hover:bg-neutral-800/5 dark:hover:bg-neutral-200/5;
 }
 .bg-input {
-  @apply bg-neutral-800 bg-opacity-[2%] hover:bg-opacity-[4%] dark:bg-neutral-200 dark:bg-opacity-5 dark:hover:bg-opacity-10 focus:ring-1;
+  @apply bg-neutral-800/[2%] hover:bg-neutral-800/[4%] dark:bg-neutral-200/5 dark:hover:bg-neutral-200/10 focus:ring-1;
 }
-
 kbd {
   font-family: inherit;
   display: inline-block;

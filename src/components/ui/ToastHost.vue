@@ -15,7 +15,7 @@
         <p>{{ toast.title }}</p>
         <button
           v-if="toast.undo"
-          class="text-sm font-semibold text-primary whitespace-nowrap transition-colors hover:text-opacity-80"
+          class="text-sm font-semibold text-primary whitespace-nowrap transition-colors hover:text-primary/80"
           @click="handleUndo(toast)"
         >
           {{ translations.toast?.undo || 'Undo' }}

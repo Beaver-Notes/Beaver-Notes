@@ -1,3 +1,4 @@
+@reference './tailwind.css';
 :root {
   --theme: 'light';
   --selected-font: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI',
@@ -37,7 +38,13 @@
     env(safe-area-inset-left, 0px)
   );
   --app-keyboard-inset-bottom: 0px;
-  --app-toolbar-bottom: var(--app-safe-area-bottom);
+  --app-toolbar-height: 3.5rem;
+  --app-toolbar-bottom: calc(
+    var(--app-keyboard-inset-bottom) + var(--app-safe-area-bottom) + 0.5rem
+  );
+  --app-pill-dock-bottom: calc(
+    var(--app-keyboard-inset-bottom) + var(--app-safe-area-bottom) + 0.75rem
+  );
   --app-note-page-padding: calc(54px + var(--app-safe-area-bottom) + 0.75rem);
   --app-mobile-dock-height: 4.75rem;
   --app-mobile-dock-height-active: var(--app-mobile-dock-height);
@@ -54,29 +61,35 @@
   --fold-crease-left: 0px;
   --fold-crease-width: 0px;
   --fold-orientation: none;
-  --text-dark: theme('colors.neutral.900');
-  --text-muted: theme('colors.neutral.500');
-  --bg-code: theme('colors.neutral.50');
-  --bg-code-dark: theme('colors.neutral.900');
-  --border-input: theme('colors.neutral.300');
+  --text-dark: var(--color-neutral-900);
+  --text-muted: var(--color-neutral-500);
+  --bg-code: var(--color-neutral-50);
+  --bg-code-dark: var(--color-neutral-900);
+  --border-input: var(--color-neutral-300);
   --scrollbar-thumb: #d8d9d9;
 }
 
-/* html. prefix beats :root on specificity, so rule order cannot zero the rail. */
+/* html. prefix beats :root on specificity, so rule order cannot zero the rail.
+   Apple HIG (Designing for iPhone Duo): the system sizes the safe area for its
+   own vertical bar — same trailing axis as the status icons. Confine the rail
+   to that inset; never invent extra width past it. */
 html.runtime-foldable {
-  --app-rail-width: max(calc(env(safe-area-inset-right, 0px) + 2rem));
+  --app-rail-width: var(--app-safe-area-right);
+  /* First rail control clears the vertical status cluster (island + status
+     icons stack ~150pt down the trailing edge, past the top inset) — system
+     bars start below it, so the rail does too. */
   --app-rail-safe-top: calc(
-    max(var(--app-safe-area-top), var(--app-safe-area-right)) + 0.75rem
+    max(var(--app-safe-area-top), var(--app-safe-area-right)) + 4.5rem
   );
 }
 
 :root.dark {
   --app-theme-background: #171717;
   --text-dark: white;
-  --text-muted: theme('colors.neutral.400');
-  --bg-code: theme('colors.neutral.900');
-  --bg-code-dark: theme('colors.neutral.800');
-  --border-input: theme('colors.neutral.600');
+  --text-muted: var(--color-neutral-400);
+  --bg-code: var(--color-neutral-900);
+  --bg-code-dark: var(--color-neutral-800);
+  --border-input: var(--color-neutral-600);
   --scrollbar-thumb: #424546;
   /* Light-mode alphas (0.04-0.07 black) vanish on dark surfaces, so the
      drop shadow deepens. Its 1px edge is a light hairline: a black ring on a
@@ -116,7 +129,7 @@ body {
 }
 
 .dark * {
-  @apply border-neutral-750;
+  @apply border-[#333333];
 }
 
 button,
@@ -146,7 +159,7 @@ option {
 }
 
 .floating-tooltip {
-  background-color: theme('colors.neutral.900');
+  background-color: var(--color-neutral-900);
   color: white;
   @apply px-2 py-1 text-sm text-neutral-200 rounded-md;
   max-width: 200px;
@@ -155,7 +168,7 @@ option {
 
 /* neutral.900 is also the dark page background, so lift the tooltip above it. */
 :root.dark .floating-tooltip {
-  background-color: theme('colors.neutral.700');
+  background-color: var(--color-neutral-700);
   box-shadow: var(--shadow-md);
 }
 
@@ -168,7 +181,7 @@ option {
   border-radius: 8px;
 }
 .custom-scrollbar ::-webkit-scrollbar-thumb:hover {
-  @apply bg-secondary bg-opacity-60;
+  @apply bg-secondary/60;
 }
 .custom-scrollbar ::-webkit-scrollbar-track {
   background: transparent;

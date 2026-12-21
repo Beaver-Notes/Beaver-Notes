@@ -5,7 +5,7 @@
       :aria-selected="isSelected"
       :aria-disabled="isDisabled || undefined"
       :tabindex="isDisabled ? -1 : 0"
-      class="flex min-h-[44px] cursor-pointer select-none items-center gap-1 rounded-xl px-2 py-2 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 ring-secondary group"
+      class="flex min-h-[44px] cursor-pointer select-none items-center gap-1 rounded-xl px-2 py-2 transition-colors duration-200 focus-visible:outline-hidden focus-visible:ring-2 ring-secondary group"
       :class="{
         'font-medium': isSelected,
         'hover:bg-neutral-100 dark:hover:bg-neutral-800':
