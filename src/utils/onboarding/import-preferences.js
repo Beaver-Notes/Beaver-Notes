@@ -28,6 +28,8 @@ const LEGACY_TO_NEW = {
   'default-path': 'syncPath',
 };
 
+// LEGACY-MIGRATION: Electron localStorage preferences -> settings schema.
+// Remove when no legacy install remains to import.
 export async function importLegacyPreferences(dir) {
   let prefs = {};
   try {

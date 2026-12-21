@@ -33,6 +33,8 @@ export function liveLegacyNotes(legacyData) {
  * Import legacy note content and metadata into the workspace Y.Doc.
  * Deleted notes are skipped at the source; existing meta is never overwritten.
  */
+// LEGACY-MIGRATION: one-shot Electron-store -> Yjs import. Remove when the
+// legacy import window closes.
 export async function importLegacyNotesIntoWorkspace(
   legacyData,
   { legacyPassword, onConvertProgress, onStatus } = {},
@@ -118,6 +120,8 @@ export async function importLegacyNotesIntoWorkspace(
  * one that was never imported. A failed write just offers the idempotent retry
  * again.
  */
+// LEGACY-MIGRATION: closes the one-shot import (`.legacy-store-migrated`; the
+// Rust copy only writes `.legacy-store-copied`). Remove with the import.
 export async function writeLegacyImportMarker(settledIds = []) {
   try {
     const appDir = await getAppDirectory();

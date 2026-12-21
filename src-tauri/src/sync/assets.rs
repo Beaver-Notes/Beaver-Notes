@@ -562,6 +562,8 @@ pub(crate) fn decrypt_asset_bytes_with_shared(
                 )
             })
     } else if version == PROTOCOL_VERSION {
+        // LEGACY-MIGRATION: v4 stored the payload as a JSON `update` array.
+        // Remove when no v4 asset rows remain.
         let legacy = SyncEnvelope {
             v: version,
             iv: iv.to_string(),
@@ -636,6 +638,9 @@ enum LegacyAssetPayload {
     Unreadable,
 }
 
+// LEGACY-MIGRATION: pre-v6 uploads kept the local BNA3 layer verbatim; the
+// uploader peels it and re-seals. Remove when no such payloads remain in cloud
+// storage.
 fn classify_legacy_asset_payload(app_key: &[u8; 32], raw: &[u8]) -> LegacyAssetPayload {
     if !is_encrypted_asset_buffer(raw) {
         return LegacyAssetPayload::Plaintext;
@@ -1941,6 +1946,9 @@ async fn download_missing(
 /// shared notes. Old uploads stored the local BNA3 layer as the cloud payload;
 /// re-sealing it here produces the v6 envelope peers can decrypt. Failures
 /// leave the marker unset so a later sync retries.
+// LEGACY-MIGRATION: one-time re-upload of shared assets stored as the local
+// BNA3 layer (marker `asset_shared_repair_v1`). Remove once every device has run
+// the repair.
 async fn repair_legacy_shared_assets(
     app: &AppHandle,
     client: &CloudClient,
