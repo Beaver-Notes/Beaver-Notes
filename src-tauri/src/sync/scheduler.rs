@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -163,6 +163,19 @@ pub(crate) fn note_owner_only_forbidden() {
 /// dirty push can otherwise overlap and race the same cursors/rows; whichever
 /// starts first wins and the rest no-op until it finishes.
 static CYCLE_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Bumped whenever the scheduler is stopped. An in-flight tick captures the
+/// value at entry and aborts at the next safe checkpoint; a running operation
+/// is never dropped mid-write.
+static CANCEL_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+fn cancel_epoch() -> u64 {
+    CANCEL_EPOCH.load(Ordering::Acquire)
+}
+
+fn cancelled(epoch: u64) -> bool {
+    cancel_epoch() != epoch
+}
 
 /// Notes with a compaction task in flight. A note still in here is skipped by
 /// the next pass, so two compactions of one note never overlap.
@@ -527,7 +540,8 @@ async fn run_tick(app: &AppHandle, force: bool) -> Result<SyncStatus, AppError> 
         return Ok(SyncStatus::with_status("syncing"));
     };
     let start = Instant::now();
-    let out = run_tick_inner(app, force).await;
+    let epoch = cancel_epoch();
+    let out = run_tick_inner(app, force, epoch).await;
     if let Ok(s) = &out {
         emit_telemetry(
             app,
@@ -541,7 +555,7 @@ async fn run_tick(app: &AppHandle, force: bool) -> Result<SyncStatus, AppError> 
     out
 }
 
-async fn run_tick_inner(app: &AppHandle, force: bool) -> Result<SyncStatus, AppError> {
+async fn run_tick_inner(app: &AppHandle, force: bool, epoch: u64) -> Result<SyncStatus, AppError> {
     emit_status(app, "syncing");
     let cfg = sched().lock().map(|s| s.config.clone()).unwrap_or(None);
     let Some(cfg) = cfg else {
@@ -613,6 +627,11 @@ async fn run_tick_inner(app: &AppHandle, force: bool) -> Result<SyncStatus, AppE
     // note would stay invisible in the renderer until the app restarted.
     if !applied.is_empty() {
         emit_applied(app, &applied);
+    }
+
+    if cancelled(epoch) {
+        emit_status(app, "idle");
+        return Ok(SyncStatus::with_status("idle"));
     }
 
     if cloud_enabled(cfg.transport.as_deref())
@@ -741,6 +760,10 @@ async fn run_tick_inner(app: &AppHandle, force: bool) -> Result<SyncStatus, AppE
                 return Err(e);
             }
         }
+        if cancelled(epoch) {
+            emit_status(app, "idle");
+            return Ok(SyncStatus::with_status("idle"));
+        }
         // Push rides the same gate: a failed pull (locked/decrypt/offline)
         // never pushes, matching the JS engine's abort-on-pull-error.
         if status == "complete" && push_due(force) {
@@ -780,6 +803,10 @@ async fn run_tick_inner(app: &AppHandle, force: bool) -> Result<SyncStatus, AppE
         // Rust equivalent. Commit recording and history restore stay JS-side
         // until Phase B deletes the JS engine.
 
+        if cancelled(epoch) {
+            emit_status(app, "idle");
+            return Ok(SyncStatus::with_status("idle"));
+        }
         // Assets last, only on a fully successful cycle. Failure maps exactly
         // like the pull/push arms above.
         if status == "complete" {
@@ -1088,6 +1115,7 @@ pub(crate) async fn sync_start(
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn sync_stop() -> Result<(), AppError> {
+    CANCEL_EPOCH.fetch_add(1, Ordering::AcqRel);
     let tx = sched().lock().map(|s| s.tx.clone()).unwrap_or(None);
     if let Ok(mut s) = sched().lock() {
         s.running = false;
@@ -1107,6 +1135,7 @@ pub(crate) async fn sync_stop() -> Result<(), AppError> {
 /// against the newly swapped data pool (finding C10); the JS side re-issues
 /// `sync_start` with the new workspace's identity, which spawns a fresh loop.
 pub(crate) fn stop_for_workspace_change() {
+    CANCEL_EPOCH.fetch_add(1, Ordering::AcqRel);
     let tx = sched().lock().map(|s| s.tx.clone()).unwrap_or(None);
     if let Ok(mut s) = sched().lock() {
         s.running = false;
@@ -1304,9 +1333,15 @@ mod tests {
             s.running = true;
         }
         assert_eq!(super::active_workspace_id().as_deref(), Some("workspace-a"));
+        let epoch = super::cancel_epoch();
+        assert!(!super::cancelled(epoch));
 
         super::stop_for_workspace_change();
 
+        assert!(
+            super::cancelled(epoch),
+            "an in-flight tick must see the stop at its next checkpoint"
+        );
         assert!(
             super::active_workspace_id().is_none(),
             "cached workspace config must be cleared on a workspace change"
