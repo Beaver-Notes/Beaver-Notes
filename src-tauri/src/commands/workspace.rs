@@ -13,6 +13,25 @@ pub(crate) fn workspace_list(
 
 #[tauri::command]
 #[specta::specta]
+pub(crate) fn sync_parent_folder_get(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, AppError> {
+    get_install_sync_parent_folder(&app, &state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn sync_parent_folder_set(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    value: Option<String>,
+) -> Result<(), AppError> {
+    set_install_sync_parent_folder(&app, &state, value)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub(crate) fn workspace_get_active(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -86,13 +105,8 @@ pub(crate) fn workspace_create(
     registry.push(ws.clone());
     save_workspace_registry(&app, &state, &registry)?;
 
-    save_active_workspace_id(&app, &state, &id)?;
-    // Stop the running scheduler before the data pool is swapped: its cached
-    // config still names the old workspace, and the JS side re-`sync_start`s
-    // with the new identity after the switch (finding C10).
-    crate::sync::scheduler::stop_for_workspace_change();
-    swap_data_pool(&app, &state, &id)?;
-    swap_settings_pool(&app, &state, &id)?;
+    activate_workspace_pools(&app, &state, &id)?;
+    crate::settings_boot::apply_stored_ui_settings(&app, state.inner());
 
     Ok(ws)
 }
@@ -225,8 +239,8 @@ pub(crate) fn workspace_adopt_cloud(
     let previous = registry[index].clone();
     let info = WorkspaceInfo {
         id: target_id.clone(),
-        name: name.unwrap_or(previous.name),
-        created_at: previous.created_at,
+        name: name.unwrap_or_else(|| previous.name.clone()),
+        created_at: previous.created_at.clone(),
         workspace_type: if org_id.is_some() {
             "shared".into()
         } else {
@@ -238,11 +252,32 @@ pub(crate) fn workspace_adopt_cloud(
         archived_at: None,
     };
     registry[index] = info.clone();
-    save_workspace_registry(&app, &state, &registry)?;
+    if let Err(err) = save_workspace_registry(&app, &state, &registry) {
+        // The row on disk still names the source id: keep the directory there.
+        if let Err(rename_err) = std::fs::rename(&to, &from) {
+            crate::rs_log!("[workspace] adoption rename could not be undone: {rename_err}");
+        }
+        return Err(err);
+    }
     if was_active {
-        save_active_workspace_id(&app, &state, &target_id)?;
-        swap_data_pool(&app, &state, &target_id)?;
-        swap_settings_pool(&app, &state, &target_id)?;
+        // The old pools were closed for the rename. Activation opens the moved
+        // stores under the new id, swaps both pools, records the new active id
+        // last, and restores the previous active id and pools if it fails.
+        if let Err(err) = activate_workspace_pools(&app, &state, &target_id) {
+            // That leaves the source id active, so put its directory and row back.
+            if let Err(rename_err) = std::fs::rename(&to, &from) {
+                crate::rs_log!("[workspace] adoption rename could not be undone: {rename_err}");
+            }
+            let mut restored = registry;
+            restored[index] = previous;
+            if let Err(registry_err) = save_workspace_registry(&app, &state, &restored) {
+                crate::rs_log!(
+                    "[workspace] adoption registry could not be restored: {registry_err}"
+                );
+            }
+            return Err(err);
+        }
+        crate::settings_boot::apply_stored_ui_settings(&app, state.inner());
     }
 
     Ok(info)
@@ -278,6 +313,44 @@ pub(crate) struct WorkspaceDivergence {
 /// workspace whose doc cannot be decoded (locked vault, a workspace sealed under
 /// a key this device does not hold) still reports the ids its `note_content`
 /// holds, with empty titles, so a repair never mistakes "unreadable" for "empty".
+fn meta_text(any: y_octo::Any) -> String {
+    match any {
+        y_octo::Any::String(value) => value,
+        other => other.to_string(),
+    }
+}
+
+fn workspace_notes_from_snapshot(snapshot: &[u8]) -> Vec<WorkspaceNoteRef> {
+    let mut notes = Vec::new();
+    if snapshot.is_empty() {
+        return notes;
+    }
+    if let Ok(update) = y_octo::Update::decode_v1(snapshot) {
+        let mut doc = y_octo::Doc::new();
+        if doc.apply_update(update).is_ok() {
+            if let Ok(notes_map) = doc.get_map("notes") {
+                for (note_key, entry) in notes_map.iter() {
+                    let map = entry.to_map();
+                    let id = map
+                        .as_ref()
+                        .and_then(|m| m.get("id"))
+                        .and_then(|v| v.to_any())
+                        .map(meta_text)
+                        .unwrap_or_else(|| note_key.to_string());
+                    let title = map
+                        .as_ref()
+                        .and_then(|m| m.get("title"))
+                        .and_then(|v| v.to_any())
+                        .map(meta_text)
+                        .unwrap_or_default();
+                    notes.push(WorkspaceNoteRef { id, title });
+                }
+            }
+        }
+    }
+    notes
+}
+
 fn workspace_notes_for(
     state: &AppState,
     path: &std::path::Path,
@@ -287,31 +360,7 @@ fn workspace_notes_for(
     if path.exists() {
         let pool = crate::db::open_pool(path)?;
         let snapshot = crate::db::yjs_get_snapshot(&pool, "meta", key).unwrap_or_default();
-        if !snapshot.is_empty() {
-            if let Ok(update) = y_octo::Update::decode_v1(&snapshot) {
-                let mut doc = y_octo::Doc::new();
-                if doc.apply_update(update).is_ok() {
-                    if let Ok(notes_map) = doc.get_map("notes") {
-                        for (note_key, entry) in notes_map.iter() {
-                            let map = entry.to_map();
-                            let id = map
-                                .as_ref()
-                                .and_then(|m| m.get("id"))
-                                .and_then(|v| v.to_any())
-                                .map(|any| any.to_string())
-                                .unwrap_or_else(|| note_key.to_string());
-                            let title = map
-                                .as_ref()
-                                .and_then(|m| m.get("title"))
-                                .and_then(|v| v.to_any())
-                                .map(|any| any.to_string())
-                                .unwrap_or_default();
-                            notes.push(WorkspaceNoteRef { id, title });
-                        }
-                    }
-                }
-            }
-        }
+        notes = workspace_notes_from_snapshot(&snapshot);
         if notes.is_empty() {
             // Fallback: ids only. A doc that fails to decode must not read as an
             // empty workspace.
@@ -476,12 +525,8 @@ pub(crate) fn workspace_switch(
             "Workspace directory missing: {id}"
         )));
     }
-    save_active_workspace_id(&app, &state, &id)?;
-    // See `workspace_create`: the scheduler must not keep running with the old
-    // workspace's cached identity against the newly swapped pool (finding C10).
-    crate::sync::scheduler::stop_for_workspace_change();
-    swap_data_pool(&app, &state, &id)?;
-    swap_settings_pool(&app, &state, &id)?;
+    activate_workspace_pools(&app, &state, &id)?;
+    crate::settings_boot::apply_stored_ui_settings(&app, state.inner());
     Ok(())
 }
 
@@ -819,7 +864,7 @@ fn slugify(name: &str) -> String {
     }
 }
 
-fn validate_workspace_id(id: &str) -> Result<(), AppError> {
+pub(crate) fn validate_workspace_id(id: &str) -> Result<(), AppError> {
     if id.is_empty() || id == DEFAULT_WORKSPACE_ID {
         return Err(AppError::Other("Invalid workspace id".into()));
     }
@@ -859,18 +904,38 @@ fn unique_id(app: &AppHandle, state: &AppState, slug: &str) -> Result<String, Ap
 /// never copied between workspaces: an inherited folder makes the new workspace
 /// ingest another account's notes and push them to its own cloud workspace.
 fn is_sync_routing_setting(key: &str) -> bool {
-    key == "syncPath" || key == "syncTransport" || key.starts_with("sync:")
+    key == "syncPath"
+        || key == "syncParentFolderPath"
+        || key == "syncTransport"
+        || key.starts_with("sync:")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{archive_expired, diff_note_refs, is_sync_routing_setting, WorkspaceNoteRef};
+    use super::{archive_expired, diff_note_refs, is_sync_routing_setting, workspace_notes_from_snapshot, WorkspaceNoteRef};
 
     fn note(id: &str, title: &str) -> WorkspaceNoteRef {
         WorkspaceNoteRef {
             id: id.to_string(),
             title: title.to_string(),
         }
+    }
+
+    #[test]
+    fn workspace_notes_decode_meta_strings_without_quotes() {
+        let doc = y_octo::Doc::new();
+        let mut notes_map = doc.get_or_create_map("notes").unwrap();
+        let mut entry = doc.create_map().unwrap();
+        entry.insert("id".to_string(), "_MKahVzXOFALtPs9WMGcN").unwrap();
+        entry.insert("title".to_string(), "E local preexisting note").unwrap();
+        notes_map.insert("fallback-key".to_string(), entry).unwrap();
+        let snapshot = doc.encode_update_v1().unwrap();
+
+        let notes = workspace_notes_from_snapshot(&snapshot);
+
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].id, "_MKahVzXOFALtPs9WMGcN");
+        assert_eq!(notes[0].title, "E local preexisting note");
     }
 
     #[test]
@@ -925,6 +990,7 @@ mod tests {
     #[test]
     fn sync_routing_settings_are_not_copyable() {
         assert!(is_sync_routing_setting("syncPath"));
+        assert!(is_sync_routing_setting("syncParentFolderPath"));
         assert!(is_sync_routing_setting("syncTransport"));
         assert!(is_sync_routing_setting("sync:local:folder"));
         assert!(!is_sync_routing_setting("theme"));

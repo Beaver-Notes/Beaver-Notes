@@ -12,8 +12,15 @@ vi.mock('@/lib/native/fs', () => ({
   // the fetch writes the account copy; a device that has them keeps its own.
   pathExists: vi.fn(() => Promise.resolve(false)),
 }));
-vi.mock('@/lib/settings', () => ({
-  getSettingSync: vi.fn(() => 'remote'),
+const settingsCtl = vi.hoisted(() => ({ syncTransport: 'remote' }));
+vi.mock('@/store/settings', () => ({
+  useSettingsStore: () => ({
+    values: {
+      get syncTransport() {
+        return settingsCtl.syncTransport;
+      },
+    },
+  }),
 }));
 vi.mock('@/store/account', () => ({
   useAccountStore: () => ({
@@ -26,6 +33,8 @@ vi.mock('@/store/workspace.ts', () => ({
   useWorkspaceStore: vi.fn(() => ({ activeId: 'ws-123' })),
 }));
 vi.mock('@/lib/api/types', () => ({
+  PLAN_NAMES: { FREE: 'free', STARTER: 'starter', PRO: 'pro', TEAM: 'team', ENTERPRISE: 'enterprise' },
+  PAID_PLANS: ['starter', 'pro', 'team', 'enterprise'],
   SYNC_TRANSPORT: { FOLDER: 'folder', REMOTE: 'remote' },
   normalizeSyncTransport: (v) => v === 'remote' ? 'remote' : 'folder',
   canUseCloudSync: () => true,
@@ -56,7 +65,6 @@ import {
   publishCloudKeyParams,
 } from '../vault-key-params.js';
 import { writeFile } from '@/lib/native/fs';
-import { getSettingSync } from '@/lib/settings';
 import { getSyncPath } from '../path.js';
 import { getApiClient } from '@/lib/api/client';
 import { loadSessionToken } from '@/lib/account-storage';
@@ -68,11 +76,11 @@ describe('cloudKeyParamsReachable', () => {
     expect(cloudKeyParamsReachable()).toBe(true);
   });
 
-  it('is forced true even when transport is folder-only', () => {
-    getSettingSync.mockReturnValue('folder');
-    expect(cloudKeyParamsReachable()).toBe(false);
+  it('ignores a legacy folder transport on a paid plan', () => {
+    settingsCtl.syncTransport = 'folder';
+    expect(cloudKeyParamsReachable()).toBe(true);
     expect(cloudKeyParamsReachable({ force: true })).toBe(true);
-    getSettingSync.mockReturnValue('remote');
+    settingsCtl.syncTransport = 'remote';
   });
 });
 

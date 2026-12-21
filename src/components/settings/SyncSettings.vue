@@ -1,11 +1,10 @@
 <template>
   <div>
     <settings-group id="settings-sync" :title="tr.syncTitle || 'Sync'">
-      <!-- One question, two answers. The transport is a property of the
-           workspace and lives with it, not in General among behaviour
-           switches: this block was one of four screens that talked about
-           where a note goes. -->
-      <div v-if="cloudSync.isAuthenticated" class="px-4 py-3.5">
+      <!-- Plan-derived sync: there is no transport switcher. Free personal
+           workspaces use a local folder; paid personal and Team/Enterprise
+           workspaces use Beaver Sync. A lapsed plan pauses, never converts. -->
+      <div class="px-4 py-3.5">
         <p class="text-sm font-medium text-neutral-800 dark:text-neutral-200">
           {{ tr.syncWhere || 'Where your notes go' }}
         </p>
@@ -17,99 +16,139 @@
             'Beaver Notes keeps one copy of every note on this device and syncs it to one place.'
           }}
         </p>
-        <div class="mt-3 space-y-2">
-          <div
-            v-for="opt in cloudSync.options"
-            :key="opt.value"
-            class="flex items-center gap-3 rounded-xl border px-3 py-2.5 transition-colors"
-            :class="[
-              cloudSync.transport.transport.value === opt.value
-                ? 'border-primary bg-primary/5'
-                : 'border-neutral-200 dark:border-neutral-700 hover:border-neutral-300 dark:hover:border-neutral-600',
-              isTransportDisabled(opt) ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer',
-            ]"
-            @click="!isTransportDisabled(opt) && cloudSync.selectTransport(opt.value)"
-          >
-            <div
-              class="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center"
-              :class="
-                cloudSync.transport.transport.value === opt.value
-                  ? 'bg-primary text-white'
-                  : 'bg-neutral-100 dark:bg-neutral-900 text-neutral-500 dark:text-neutral-400'
-              "
-            >
-              <v-remixicon :name="opt.icon" size="16" />
-            </div>
-            <div class="min-w-0 flex-1">
-              <p class="text-sm font-medium text-neutral-800 dark:text-neutral-200">
-                {{ opt.title }}
-              </p>
-              <p class="text-xs text-neutral-500 dark:text-neutral-400">
-                {{ opt.description }}
-              </p>
-              <!-- A greyed-out row with no reason is the worst state in this
-                   list: say what is missing and put the fix on the row. -->
-              <p
-                v-if="transportRequirement(opt)"
-                class="mt-1 text-xs text-amber-600 dark:text-amber-400"
-              >
-                {{ transportRequirement(opt).text }}
-                <template v-if="transportRequirement(opt).onClick">
-                  —
-                  <button
-                    type="button"
-                    class="font-medium text-primary hover:underline"
-                    @click.stop="transportRequirement(opt).onClick()"
-                  >{{ transportRequirement(opt).action }}</button>
-                </template>
-              </p>
-            </div>
-            <div
-              v-if="cloudSync.transport.transport.value === opt.value"
-              class="shrink-0 w-5 h-5 rounded-full bg-primary flex items-center justify-center"
-            >
-              <v-remixicon name="riCheckLine" size="12" class="text-white" />
-            </div>
-          </div>
-        </div>
-      </div>
 
-      <!-- The folder transport has one setting of its own, and it only
-           applies when that transport is the chosen one. -->
-      <div
-        v-if="cloudSync.transport.transport.value === SYNC_TRANSPORT.FOLDER"
-        class="border-t border-neutral-200 dark:border-neutral-700 flex flex-col gap-3 px-4 py-3.5"
-      >
-        <div class="min-w-0">
-          <p class="text-sm font-medium text-neutral-800 dark:text-neutral-200">
-            {{ translations.settings.syncPath || 'Sync folder' }}
+        <!-- Downgrade: pause and ask. Never switch transport or upload a folder
+             on the user's behalf. -->
+        <div
+          v-if="showDowngradeBanner"
+          class="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+          role="status"
+          data-testid="sync-downgrade-banner"
+        >
+          <p class="font-medium">
+            Beaver Sync is no longer active. Your notes are still on this device.
+            Choose how to continue.
           </p>
-          <p
-            class="mt-0.5 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400"
-          >
-            {{
-              translations.settings.syncPathDescription ||
-              'The folder where your notes and assets are stored on disk.'
-            }}
-          </p>
-        </div>
-        <div class="flex items-center gap-2 justify-between">
-          <span
-            class="max-w-32 sm:max-w-64 truncate rounded-lg bg-neutral-100 px-2 py-1 font-mono text-xs text-neutral-500 dark:bg-neutral-900 dark:text-neutral-400"
-            >{{
-              dataSettings.state.syncPath ||
-              translations.settings.pathPlaceholder ||
-              'Not set'
-            }}</span
-          >
-          <div class="flex gap-2">
-            <ui-button @click="dataSettings.chooseDefaultPath">{{
-              translations.settings.selectPath || 'Browse'
-            }}</ui-button>
-            <ui-button v-if="dataSettings.state.syncPath" @click="dataSettings.clearPath"
-              ><v-remixicon name="riDeleteBin6Line"
-            /></ui-button>
+          <div class="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="rounded-lg bg-amber-800 px-2.5 py-1 font-medium text-white hover:bg-amber-900 dark:bg-amber-200 dark:text-amber-950"
+              data-testid="sync-setup-folder"
+              @click="chooseParentFolder"
+            >
+              Set up local folder sync
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-amber-300 px-2.5 py-1 font-medium hover:bg-amber-100 dark:border-amber-800 dark:hover:bg-amber-900/40"
+              data-testid="sync-keep-local"
+              @click="keepLocalOnly"
+            >
+              Keep local only
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-amber-300 px-2.5 py-1 font-medium hover:bg-amber-100 dark:border-amber-800 dark:hover:bg-amber-900/40"
+              data-testid="sync-renew"
+              @click="renew"
+            >
+              Renew
+            </button>
           </div>
+        </div>
+
+        <div class="mt-3 space-y-2">
+          <!-- Every workspace is plain cloud sync: one line, no fake choice. -->
+          <div
+            v-if="allCloud"
+            class="rounded-xl border border-neutral-200 px-3 py-2.5 dark:border-neutral-700"
+            data-testid="sync-group-all-cloud"
+          >
+            <div class="flex items-start gap-3">
+              <div
+                class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-neutral-50 text-neutral-500 dark:bg-neutral-900 dark:text-neutral-400"
+              >
+                <v-remixicon name="riCloudLine" size="16" />
+              </div>
+              <div class="min-w-0 flex-1">
+                <p class="text-sm font-medium text-neutral-800 dark:text-neutral-200">
+                  Beaver Sync,
+                  <span class="font-normal text-neutral-500 dark:text-neutral-400">
+                    Cloud sync
+                  </span>
+                </p>
+                <p class="text-xs text-neutral-500 dark:text-neutral-400">
+                  All workspaces on this account sync through Beaver Sync.
+                </p>
+                <p
+                  v-if="managedNames"
+                  class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400"
+                >
+                  Managed by {{ managedNames }}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <template v-else>
+            <div
+              v-for="group in groups"
+              :key="group.id"
+              class="rounded-xl border border-neutral-200 px-3 py-2.5 dark:border-neutral-700"
+              :data-testid="`sync-group-${group.id}`"
+            >
+            <div class="flex items-start gap-3">
+              <div
+                class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-neutral-50 text-neutral-500 dark:bg-neutral-900 dark:text-neutral-400"
+              >
+                <v-remixicon
+                  :name="group.kind === 'organisation' ? 'riBuildingLine' : group.mode === 'folder' ? 'riFolderLine' : 'riCloudLine'"
+                  size="16"
+                />
+              </div>
+              <div class="min-w-0 flex-1">
+                <p class="text-sm font-medium text-neutral-800 dark:text-neutral-200">
+                  {{ groupTitle(group) }},
+                  <span class="font-normal text-neutral-500 dark:text-neutral-400">
+                    {{ groupModeLabel(group) }}
+                  </span>
+                </p>
+                <p class="text-xs text-neutral-500 dark:text-neutral-400">
+                  {{ groupDescription(group) }}
+                </p>
+                <p
+                  v-if="group.managed && !group.paused"
+                  class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400"
+                >
+                  Managed by {{ group.managedBy }}
+                </p>
+                <p
+                  v-if="group.paused"
+                  class="mt-0.5 text-xs text-amber-600 dark:text-amber-400"
+                >
+                  {{
+                    group.kind === 'organisation'
+                      ? `Sync paused while the ${group.name} plan is inactive. Notes stay on this device and will sync when the plan resumes.`
+                      : 'Cloud sync is paused. Your notes stay on this device until you choose.'
+                  }}
+                </p>
+                <p
+                  v-if="group.kind === 'personal' && group.mode === 'folder' && !group.paused"
+                  class="mt-1 truncate rounded-lg bg-neutral-50 px-2 py-1 font-mono text-xs text-neutral-500 dark:bg-neutral-900 dark:text-neutral-400"
+                >
+                  {{ displayFolderPath || 'No folder chosen' }}
+                </p>
+              </div>
+              <ui-button
+                v-if="group.kind === 'personal' && group.mode === 'folder' && !group.paused"
+                class="shrink-0"
+                @click="chooseParentFolder"
+              >
+                {{ displayFolderPath ? 'Change folder' : 'Choose folder' }}
+              </ui-button>
+            </div>
+          </div>
+          </template>
         </div>
       </div>
 
@@ -157,13 +196,13 @@
       <sync-provisioning-notice v-if="paidFeaturesEnabled" />
 
       <div
-        v-if="dataSettings.state.syncPath || (cloudSync.isAuthenticated && cloudSync.isPaid)"
+        v-if="hasSyncFolder || isAuthenticated"
         class="border-t border-neutral-200 dark:border-neutral-700 flex items-center justify-between gap-3 px-4 py-3.5"
       >
         <p class="text-xs text-neutral-500 dark:text-neutral-400">
           {{ lastSyncLabel }}
         </p>
-        <ui-button :disabled="syncProgressStore.isSyncing" @click="onSyncNow">
+        <ui-button @click="syncProgressStore.isSyncing ? stopSync() : onSyncNow()">
           <v-remixicon
             :name="syncProgressStore.isSyncing ? 'riLoader4Line' : 'riRefreshLine'"
             size="16"
@@ -171,7 +210,7 @@
           />
           <span>{{
             syncProgressStore.isSyncing
-              ? translations.settings?.syncing || 'Syncing...'
+              ? translations.settings?.stopSync || 'Stop sync'
               : translations.settings?.syncNow || 'Sync now'
           }}</span>
         </ui-button>
@@ -199,19 +238,10 @@
 <script>
 import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { useAccountStore } from '@/store/account';
-import { useFolderStore } from '@/store/folder';
-import { useNoteStore } from '@/store/note';
 import { useTranslations } from '@/composable/useTranslations';
-import { useDialog } from '@/lib/dialog';
 import { useSyncProgressStore } from '@/store/sync-progress';
 import { useSyncControl } from '@/composable/useSyncControl';
-import { useSettingsData } from '@/composable/useSettingsData';
-import {
-  useSettingsCloudSync,
-  transportRequirement as transportRequirementBase,
-} from '@/utils/sync/settings-cloud-sync';
-import { SYNC_TRANSPORT } from '@/lib/api/types';
+import { useSyncSettings } from '@/composable/useSyncSettings';
 import { PAID_FEATURES_ENABLED } from '@/utils/paid-features';
 import { usePaywall } from '@/utils/paywall';
 import SettingsGroup from '@/components/settings/SettingsGroup.vue';
@@ -223,25 +253,58 @@ export default {
   components: { SettingsGroup, SyncProvisioningNotice },
   setup() {
     const { translations } = useTranslations();
-    const dialog = useDialog();
-    const accountStore = useAccountStore();
-    const folderStore = useFolderStore();
-    const noteStore = useNoteStore();
     const router = useRouter();
     const paywall = usePaywall();
+    const syncProgressStore = useSyncProgressStore();
+    const {
+      lastSyncLabel,
+      syncNow: onSyncNow,
+      stopSync,
+    } = useSyncControl();
+    const {
+      hasSyncFolder,
+      displayFolderPath,
+      isAuthenticated,
+      showDowngradeBanner,
+      groups,
+      allCloud,
+      chooseParentFolder,
+      keepLocalOnly,
+      renew,
+    } = useSyncSettings();
 
     const tr = computed(() => translations.value?.workspaceSettings || {});
     const paidFeaturesEnabled = PAID_FEATURES_ENABLED;
+    const managedNames = computed(() => [
+      ...new Set(
+        groups.value
+          .filter((group) => group.managed && group.managedBy)
+          .map((group) => group.managedBy),
+      ),
+    ].join(', '));
 
-    const dataSettings = useSettingsData({
-      dialog,
-      folderStore,
-      noteStore,
-      translations,
-    });
-    const syncProgressStore = useSyncProgressStore();
-    const { lastSyncLabel, syncNow: onSyncNow } = useSyncControl();
-    const cloudSync = useSettingsCloudSync();
+    function groupTitle(group) {
+      return group.kind === 'organisation'
+        ? `${group.name} workspaces`
+        : 'Personal workspaces';
+    }
+
+    function groupModeLabel(group) {
+      if (group.paused) return 'Sync paused';
+      return group.mode === 'folder' ? 'Local folder only' : 'Beaver Sync';
+    }
+
+    function groupDescription(group) {
+      if (group.kind === 'organisation') {
+        return group.paused
+          ? 'Your organisation manages sync for these workspaces.'
+          : 'These workspaces sync through Beaver Sync.';
+      }
+      if (group.paused) return 'Choose how to continue above.';
+      return group.mode === 'folder'
+        ? 'Your notes stay on this device and sync through the folder you choose.'
+        : 'Your notes sync through Beaver Sync.';
+    }
 
     const logCopied = ref(false);
     async function copyLogPath() {
@@ -261,32 +324,6 @@ export default {
       document.querySelector('#app-encryption-gate-passphrase input')?.focus();
     }
 
-    function isTransportDisabled(opt) {
-      return (
-        (opt.value !== SYNC_TRANSPORT.FOLDER && !cloudSync.isPaid) ||
-        (opt.value !== SYNC_TRANSPORT.REMOTE && !dataSettings.state.syncPath) ||
-        (opt.value === SYNC_TRANSPORT.FOLDER && cloudSync.isPaid)
-      );
-    }
-
-    function transportRequirement(opt) {
-      const unmet = transportRequirementBase(opt, {
-        isPaid: cloudSync.isPaid,
-        hasSyncPath: dataSettings.state.syncPath,
-      });
-      if (!unmet) return null;
-      if (unmet.kind === 'included') return unmet;
-      return {
-        ...unmet,
-        onClick:
-          unmet.kind === 'plan'
-            ? paidFeaturesEnabled
-              ? () => paywall.open('sync')
-              : null
-            : dataSettings.chooseDefaultPath,
-      };
-    }
-
     const attentionPrimary = computed(() => {
       const status = syncProgressStore.attention?.status;
       if (status === 'plan-upgrade-required')
@@ -303,25 +340,33 @@ export default {
         return { label: 'Get support', onClick: copyLogPath };
       if (status === 'sync-failed') return { label: 'Retry sync', onClick: onSyncNow };
       if (status === 'folder-owned-by-other-account')
-        return { label: 'Choose folder', onClick: () => dataSettings.chooseDefaultPath() };
+        return { label: 'Choose folder', onClick: chooseParentFolder };
       return null;
     });
 
     return {
       tr,
       translations,
-      SYNC_TRANSPORT,
       paidFeaturesEnabled,
-      accountStore,
-      dataSettings,
       syncProgressStore,
       lastSyncLabel,
       onSyncNow,
-      cloudSync,
+      stopSync,
+      hasSyncFolder,
+      displayFolderPath,
+      isAuthenticated,
+      showDowngradeBanner,
+      groups,
+      allCloud,
+      managedNames,
+      chooseParentFolder,
+      keepLocalOnly,
+      renew,
+      groupTitle,
+      groupModeLabel,
+      groupDescription,
       logCopied,
       copyLogPath,
-      isTransportDisabled,
-      transportRequirement,
       attentionPrimary,
     };
   },

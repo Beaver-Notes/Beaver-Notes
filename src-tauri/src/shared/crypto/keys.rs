@@ -26,7 +26,9 @@ use serde_json::Value;
 use sha2::Sha256;
 use tauri::AppHandle;
 
-use super::super::{app_encryption_manifest_path, get_settings_value, AppError, AppState};
+use super::super::{
+    app_encryption_manifest_path, current_workspace_id, get_settings_value, AppError, AppState,
+};
 
 pub(crate) const PBKDF2_ITERATIONS: u32 = 100_000;
 pub(crate) const ARGON2_MEMORY_KIB: u32 = 131_072; // 128 MiB (Amendment 1)
@@ -466,18 +468,101 @@ pub(crate) struct KeyParams {
     pub(crate) wrapped_items_key: WrappedKeyEnvelope,
 }
 
+fn normalize_sync_path(value: &str) -> String {
+    let trimmed = value.trim();
+    let is_root = trimmed == "/"
+        || trimmed == "\\"
+        || matches!(
+            trimmed.as_bytes(),
+            [drive, b':', sep] if drive.is_ascii_alphabetic() && matches!(sep, b'/' | b'\\')
+        );
+    if trimmed.is_empty() || is_root {
+        return trimmed.to_string();
+    }
+    trimmed
+        .trim_end_matches(|c| c == '/' || c == '\\')
+        .to_string()
+}
+
+fn same_sync_path(a: &str, b: &str) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let normalize = |value: &str| {
+        value
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_lowercase()
+    };
+    normalize(a) == normalize(b)
+}
+
+fn workspace_sync_subfolder(workspace_id: &str) -> String {
+    let safe: String = workspace_id
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if safe.is_empty() || safe == "." || safe == ".." {
+        "default".to_string()
+    } else {
+        safe
+    }
+}
+
+/// Mirror `effectiveSyncFolder` in `src/lib/sync-preference.js`: the engine
+/// folder is the parent's generated per-workspace subfolder, except when the
+/// parent is a legacy folder already in use at its old root.
+fn effective_sync_folder(parent: &str, legacy: &str, workspace_id: &str) -> String {
+    let parent = normalize_sync_path(parent);
+    let legacy = normalize_sync_path(legacy);
+    if parent.is_empty() {
+        return legacy;
+    }
+    if !legacy.is_empty() && same_sync_path(&parent, &legacy) {
+        return legacy;
+    }
+    Path::new(&parent)
+        .join(SYNC_ROOT_DIR)
+        .join("workspaces")
+        .join(workspace_sync_subfolder(workspace_id))
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn preferred_sync_parent_folder(install: Option<String>, legacy: String) -> String {
+    install.unwrap_or(legacy)
+}
+
 pub(crate) fn sync_key_params_path(
     app: &AppHandle,
     state: &AppState,
 ) -> Result<Option<PathBuf>, AppError> {
-    let sync_path =
-        get_settings_value(app, state, "syncPath").and_then(|v| v.as_str().map(|s| s.to_string()));
+    let legacy_parent = get_settings_value(app, state, "syncParentFolderPath")
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_default();
+    let parent = preferred_sync_parent_folder(
+        crate::shared::get_install_sync_parent_folder(app, state)?,
+        legacy_parent,
+    );
+    let legacy = get_settings_value(app, state, "syncPath")
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_default();
+    let workspace_id = current_workspace_id(app, state)?;
+    let folder = effective_sync_folder(&parent, &legacy, &workspace_id);
     // No folder chosen (cloud-only / fresh onboarding): keep keyParams.json inside
     // this instance's app-data dir. Falling back to the shared real-app directory
     // would let a second instance read/write the first app's vault.
-    let base = match sync_path.as_deref() {
-        Some(p) if !p.is_empty() => PathBuf::from(p),
-        _ => crate::shared::app_storage_dir(app, state)?,
+    let base = if folder.is_empty() {
+        crate::shared::app_storage_dir(app, state)?
+    } else {
+        PathBuf::from(folder)
     };
     Ok(Some(base.join(SYNC_ROOT_DIR).join(SYNC_KEY_PARAMS_FILE)))
 }
@@ -1603,6 +1688,60 @@ mod tests {
     }
 
     #[test]
+    fn effective_sync_folder_prefers_the_parent_workspace_subfolder() {
+        let expected = Path::new("/tmp/Beaver Sync")
+            .join(SYNC_ROOT_DIR)
+            .join("workspaces")
+            .join("ws-1");
+        assert_eq!(
+            effective_sync_folder("/tmp/Beaver Sync", "/tmp/old-legacy", "ws-1"),
+            expected.to_string_lossy()
+        );
+        // No parent: the legacy folder is still the engine folder.
+        assert_eq!(
+            effective_sync_folder("", "/tmp/old-legacy/", "ws-1"),
+            "/tmp/old-legacy"
+        );
+    }
+
+    #[test]
+    fn effective_sync_folder_keeps_an_adopted_legacy_root() {
+        // The first-boot migration copies the legacy folder into the parent
+        // preference; moving it into a generated subfolder would strand the
+        // existing vault, so equality (case/separator-insensitive) wins.
+        assert_eq!(
+            effective_sync_folder("C:\\Vault\\", "c:/vault", "ws-1"),
+            "c:/vault"
+        );
+    }
+
+    #[test]
+    fn installed_sync_parent_folder_overrides_the_legacy_settings_row() {
+        // Some("") is an explicit clear and must beat a stale legacy row.
+        assert_eq!(
+            preferred_sync_parent_folder(Some(String::new()), "/old/parent".into()),
+            ""
+        );
+        assert_eq!(
+            preferred_sync_parent_folder(Some("/new/parent".into()), "/old/parent".into()),
+            "/new/parent"
+        );
+        // None means never migrated: the legacy row still drives the path.
+        assert_eq!(
+            preferred_sync_parent_folder(None, "/old/parent".into()),
+            "/old/parent"
+        );
+    }
+
+    #[test]
+    fn workspace_sync_subfolder_sanitizes_and_defaults() {
+        assert_eq!(workspace_sync_subfolder(" ws-1 "), "ws-1");
+        assert_eq!(workspace_sync_subfolder("org/../ws"), "org_.._ws");
+        assert_eq!(workspace_sync_subfolder(".."), "default");
+        assert_eq!(workspace_sync_subfolder(""), "default");
+    }
+
+    #[test]
     fn revoke_recovery_code_invalidates_the_code_and_allows_a_new_one() {
         let (mut manifest, data_key, _) =
             create_encryption_manifest(APP_ENCRYPTION_SCOPE, APP_PASSWORD_CHECK, "pw")
@@ -1701,5 +1840,52 @@ mod tests {
         let (derived, _) =
             derive_items_key_from_params(&params, "new-passphrase").expect("derive new params");
         assert_eq!(derived, data_key);
+    }
+
+    #[test]
+    fn passphrase_change_survives_restart() {
+        let root = std::env::temp_dir().join(format!(
+            "beaver-notes-change-pass-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        let path = root.join("manifest.json");
+
+        let (manifest, data_key, _) =
+            create_encryption_manifest(APP_ENCRYPTION_SCOPE, APP_PASSWORD_CHECK, "old-pass")
+                .expect("manifest");
+        write_encryption_manifest(&path, &manifest).expect("write");
+
+        let (rewrapped, new_data_key, _) =
+            rewrap_encryption_manifest(&manifest, "old-pass", "new-pass").expect("rewrap");
+        assert_eq!(new_data_key, data_key);
+        write_encryption_manifest(&path, &rewrapped).expect("write rewrapped");
+
+        // Restart: reload from disk with no in-memory state.
+        let loaded = load_encryption_manifest(&path)
+            .expect("load")
+            .expect("present");
+        let (unlocked, _) = unlock_key_from_manifest(
+            &loaded,
+            "new-pass",
+            APP_ENCRYPTION_SCOPE,
+            APP_PASSWORD_CHECK,
+        )
+        .expect("new pass unlocks after restart");
+        assert_eq!(unlocked, data_key);
+        assert!(unlock_key_from_manifest(
+            &loaded,
+            "old-pass",
+            APP_ENCRYPTION_SCOPE,
+            APP_PASSWORD_CHECK
+        )
+        .is_err());
+
+        let params = key_params_from_manifest(&loaded).expect("params");
+        let (derived, _) = derive_items_key_from_params(&params, "new-pass").expect("derive");
+        assert_eq!(derived, data_key);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

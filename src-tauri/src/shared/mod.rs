@@ -908,11 +908,12 @@ pub(crate) fn swap_data_pool(
     Ok(())
 }
 
-/// Fresh-store marker written after a corrupt `settings.db` is quarantined.
-/// The renderer reads it once to restore its mirrored preferences (theme,
-/// language, zoom, onboarding flag…) into the new store instead of resetting
-/// them to defaults, then deletes it. A corrupt store is kept byte-for-byte
-/// beside the new one, never overwritten (C-65).
+/// Diagnostic/quarantine metadata written into the fresh store after a corrupt
+/// `settings.db` is quarantined. Its value is the path of the kept old file.
+/// It is never used to restore preferences: the renderer's localStorage mirror
+/// was removed, so after recovery the renderer starts from defaults in memory
+/// and preferences are intentionally reset. The corrupt file is kept
+/// byte-for-byte beside the fresh one, never overwritten (C-65).
 pub(crate) const SETTINGS_RECOVERY_MARKER: &str = "__beaver_settings_recovered__";
 
 fn is_corrupt_settings_error(message: &str) -> bool {
@@ -982,10 +983,13 @@ fn open_settings_pool_recovering_corruption(
 /// Owned clone of the active workspace settings pool (see `data_pool`).
 ///
 /// A corrupt `settings.db` is quarantined and a fresh store opened; the old
-/// bytes stay beside it. Replacing the store alone lost `onboardingCompleted`
-/// and landed the user on onboarding over a working vault (AP-10), so the
-/// renderer restores its mirrored settings through `SETTINGS_RECOVERY_MARKER`
-/// and the vault/account/existing-notes proof keeps the boot on the app.
+/// bytes stay beside it. `SETTINGS_RECOVERY_MARKER` records that backup path
+/// as diagnostic/quarantine metadata only. The renderer has no localStorage
+/// settings mirror: it loads the empty store as in-memory defaults without
+/// writing them back, so preferences (including `onboardingCompleted`) are
+/// intentionally reset. Vault/account/existing-notes proof still keeps the
+/// boot on the app over a working vault instead of sending the user to
+/// onboarding (AP-10).
 pub(crate) fn settings_pool(app: &AppHandle, state: &AppState) -> Result<DbPool, AppError> {
     {
         let guard = state.db.settings.lock()?;
@@ -1024,6 +1028,101 @@ pub(crate) fn swap_settings_pool(
 pub(crate) fn close_active_pools(state: &AppState) -> Result<(), AppError> {
     *state.db.data.lock()? = None;
     *state.db.settings.lock()? = None;
+    Ok(())
+}
+
+/// Make an existing workspace the active one, leaving the app on the previous
+/// workspace if any step before the commit fails.
+///
+/// Both target stores are opened before the scheduler stops or a live pool is
+/// touched, both pools are swapped together, and `workspaces.json` is written
+/// last. Saving the id before the swap let the renderer keep writing into the
+/// old pools while native already reported the new workspace; a failed open or
+/// swap likewise left the scheduler or pools split across two workspaces.
+pub(crate) fn activate_workspace_pools(
+    app: &AppHandle,
+    state: &AppState,
+    workspace_id: &str,
+) -> Result<(), AppError> {
+    let storage_dir = app_storage_dir(app, state)?;
+    activate_workspace_pools_at(
+        &storage_dir,
+        state,
+        workspace_id,
+        crate::sync::scheduler::stop_for_workspace_change,
+    )
+}
+
+fn activate_workspace_pools_at(
+    storage_dir: &Path,
+    state: &AppState,
+    workspace_id: &str,
+    stop_scheduler: impl FnOnce(),
+) -> Result<(), AppError> {
+    if workspace_id != DEFAULT_WORKSPACE_ID {
+        crate::commands::workspace::validate_workspace_id(workspace_id)?;
+    }
+    let ws_root = storage_dir.join(WORKSPACES_DIR);
+    let ws_dir = ws_root.join(workspace_id);
+    if !is_path_inside(&ws_root, &ws_dir) || ws_dir == ws_root {
+        return Err(AppError::Other("Invalid workspace id".into()));
+    }
+    if !ws_dir.is_dir() {
+        return Err(AppError::Other(format!(
+            "Workspace directory missing: {workspace_id}"
+        )));
+    }
+
+    let registry_path = storage_dir.join(WORKSPACES_JSON);
+    let previous_id = read_workspaces_json_at(&registry_path)?.active_workspace;
+
+    // Open both target stores before stopping anything: a missing, corrupt or
+    // too-new target leaves the previous workspace running untouched.
+    let data_pool = crate::db::open_pool(&ws_dir.join("data.db"))?;
+    let (settings_pool, _recovered) =
+        open_settings_pool_recovering_corruption(&ws_dir.join("settings.db"))?;
+
+    // The scheduler caches the leaving workspace's identity, so it stops before
+    // either pool names the target (finding C10).
+    stop_scheduler();
+
+    // Swap both live pools under their locks: if either lock is unavailable
+    // neither pool changes.
+    let mut data_guard = state.db.data.lock()?;
+    let mut settings_guard = state.db.settings.lock()?;
+    let previous_data = std::mem::replace(&mut *data_guard, Some(data_pool));
+    let previous_settings = std::mem::replace(&mut *settings_guard, Some(settings_pool));
+    drop(data_guard);
+    drop(settings_guard);
+
+    // Commit point: the target becomes active only once both stores are live.
+    if let Err(err) = save_active_workspace_id_at(&registry_path, workspace_id) {
+        let data_restored = match state.db.data.lock() {
+            Ok(mut guard) => {
+                *guard = previous_data;
+                true
+            }
+            Err(_) => false,
+        };
+        let settings_restored = match state.db.settings.lock() {
+            Ok(mut guard) => {
+                *guard = previous_settings;
+                true
+            }
+            Err(_) => false,
+        };
+        if !data_restored || !settings_restored {
+            crate::rs_log!(
+                "[workspace] could not restore the previous pools after activating {workspace_id} failed: {err}"
+            );
+        }
+        if let Err(rollback_err) = save_active_workspace_id_at(&registry_path, &previous_id) {
+            crate::rs_log!(
+                "[workspace] could not restore active workspace id {previous_id}: {rollback_err}"
+            );
+        }
+        return Err(err);
+    }
     Ok(())
 }
 
@@ -1090,6 +1189,12 @@ struct WorkspacesJson {
     /// (the merge runs once, then never).
     #[serde(default)]
     notes_merged: Vec<String>,
+    /// Account/device sync parent folder. Install-level on purpose: switching
+    /// workspaces swaps the settings store, but the folder choice must not.
+    /// `None` means never set (fall back to the legacy settings row);
+    /// `Some("")` means explicitly cleared.
+    #[serde(default)]
+    sync_parent_folder: Option<String>,
 }
 
 fn default_workspace_id() -> String {
@@ -1128,19 +1233,32 @@ pub(crate) fn workspace_settings_path(
         .join("settings.db"))
 }
 
-fn read_workspaces_json(app: &AppHandle, state: &AppState) -> Result<WorkspacesJson, AppError> {
-    let path = workspaces_json_path(app, state)?;
+fn read_workspaces_json_at(path: &Path) -> Result<WorkspacesJson, AppError> {
     if !path.exists() {
         return Ok(WorkspacesJson {
             active_workspace: default_workspace_id(),
             workspaces: vec![],
             notes_copied: vec![],
             notes_merged: vec![],
+            sync_parent_folder: None,
         });
     }
-    let text = fs::read_to_string(&path)?;
+    let text = fs::read_to_string(path)?;
     let data: WorkspacesJson = serde_json::from_str(&text)?;
     Ok(data)
+}
+
+fn read_workspaces_json(app: &AppHandle, state: &AppState) -> Result<WorkspacesJson, AppError> {
+    read_workspaces_json_at(&workspaces_json_path(app, state)?)
+}
+
+fn write_workspaces_json_at(path: &Path, data: &WorkspacesJson) -> Result<(), AppError> {
+    let json = serde_json::to_string_pretty(data)?;
+    // Temp file + rename: this file is the index every workspace is opened
+    // from and it is rewritten on every switch (`save_active_workspace_id`), so a
+    // truncating write that dies part way leaves the app with no workspace list
+    // to open at all (IR-03).
+    write_file_atomically(path, format!("{json}\n").as_bytes())
 }
 
 fn write_workspaces_json(
@@ -1148,13 +1266,7 @@ fn write_workspaces_json(
     state: &AppState,
     data: &WorkspacesJson,
 ) -> Result<(), AppError> {
-    let path = workspaces_json_path(app, state)?;
-    let json = serde_json::to_string_pretty(data)?;
-    // Temp file + rename: this file is the index every workspace is opened
-    // from and it is rewritten on every switch (`save_active_workspace_id`), so a
-    // truncating write that dies part way leaves the app with no workspace list
-    // to open at all (IR-03).
-    write_file_atomically(&path, format!("{json}\n").as_bytes())
+    write_workspaces_json_at(&workspaces_json_path(app, state)?, data)
 }
 
 /// Write `bytes` to `path` through a temp file in the same directory and a
@@ -1188,6 +1300,23 @@ pub(crate) fn load_workspace_registry(
     Ok(data.workspaces)
 }
 
+pub(crate) fn get_install_sync_parent_folder(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<Option<String>, AppError> {
+    Ok(read_workspaces_json(app, state)?.sync_parent_folder)
+}
+
+pub(crate) fn set_install_sync_parent_folder(
+    app: &AppHandle,
+    state: &AppState,
+    value: Option<String>,
+) -> Result<(), AppError> {
+    let mut data = read_workspaces_json(app, state)?;
+    data.sync_parent_folder = value;
+    write_workspaces_json(app, state, &data)
+}
+
 pub(crate) fn save_workspace_registry(
     app: &AppHandle,
     state: &AppState,
@@ -1198,14 +1327,18 @@ pub(crate) fn save_workspace_registry(
     write_workspaces_json(app, state, &data)
 }
 
+fn save_active_workspace_id_at(path: &Path, id: &str) -> Result<(), AppError> {
+    let mut data = read_workspaces_json_at(path)?;
+    data.active_workspace = id.to_string();
+    write_workspaces_json_at(path, &data)
+}
+
 pub(crate) fn save_active_workspace_id(
     app: &AppHandle,
     state: &AppState,
     id: &str,
 ) -> Result<(), AppError> {
-    let mut data = read_workspaces_json(app, state)?;
-    data.active_workspace = id.to_string();
-    write_workspaces_json(app, state, &data)
+    save_active_workspace_id_at(&workspaces_json_path(app, state)?, id)
 }
 
 pub(crate) fn read_active_workspace_from_json(
@@ -1534,7 +1667,7 @@ pub(crate) fn sync_roots_from_settings(app: &AppHandle, state: &AppState) {
     if let Some(root) = document_portal_root() {
         grant_trusted_path(state, &root);
     }
-    for key in ["syncPath", "defaultPath", "default-path"] {
+    for key in ["syncPath", "syncParentFolderPath", "defaultPath", "default-path"] {
         if let Some(value) = get_cached_settings_value(app, state, key) {
             let trimmed = value.trim();
             if trimmed.is_empty() {
@@ -1554,6 +1687,24 @@ pub(crate) fn sync_roots_from_settings(app: &AppHandle, state: &AppState) {
                 continue;
             }
             grant_trusted_path(state, &canonical);
+        }
+    }
+    // The install-level parent is chosen through a system dialog and stored by
+    // native code, so it is trusted by construction. Grant it at boot or the
+    // first sync after restart loops on fs-access for a path the user already
+    // approved.
+    if let Ok(Some(parent)) = get_install_sync_parent_folder(app, state) {
+        let trimmed = parent.trim();
+        if !trimmed.is_empty() {
+            let path = Path::new(trimmed);
+            if path.is_absolute() && path != Path::new("/") && path.is_dir() {
+                grant_trusted_path(state, path);
+                if let Ok(canonical) = fs::canonicalize(path) {
+                    if canonical != Path::new("/") && canonical.is_dir() {
+                        grant_trusted_path(state, &canonical);
+                    }
+                }
+            }
         }
     }
 }
@@ -2007,6 +2158,12 @@ mod settings_recovery_tests {
             .expect("marker present");
         let recovered: String = serde_json::from_str(&marker).expect("json string");
         assert_eq!(recovered, backup.to_string_lossy());
+        // The marker is quarantine metadata only: recovery intentionally does
+        // not resurrect preferences into the fresh store.
+        assert_eq!(
+            crate::db::db_get(&pool, "theme", None).expect("read fresh settings"),
+            None
+        );
 
         crate::db::db_set(&pool, "theme", "\"dark\"", None).expect("fresh store writable");
         assert_eq!(
@@ -2097,5 +2254,425 @@ mod workspace_registry_tests {
             serde_json::from_str(r#"{"activeWorkspace":"default","workspaces":[]}"#)
                 .expect("shape");
         assert!(data.notes_merged.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod workspace_activation_tests {
+    use super::*;
+    use crate::settings_boot::{apply_ui_settings_with, UiSettingsEffects};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock ok")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "beaver-workspace-activation-{tag}-{ts}-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("temp root");
+        root
+    }
+
+    fn workspace_dir(storage: &Path, id: &str) -> PathBuf {
+        storage.join(WORKSPACES_DIR).join(id)
+    }
+
+    fn seed_workspace(storage: &Path, id: &str, data: &[(&str, &str)], settings: &[(&str, &str)]) {
+        let dir = workspace_dir(storage, id);
+        fs::create_dir_all(&dir).expect("workspace dir");
+        let data_pool = crate::db::open_pool(&dir.join("data.db")).expect("open data");
+        for (key, raw) in data {
+            crate::db::db_set(&data_pool, key, raw, None).expect("seed data row");
+        }
+        drop(data_pool);
+        let settings_pool = crate::db::open_pool(&dir.join("settings.db")).expect("open settings");
+        for (key, raw) in settings {
+            crate::db::db_set(&settings_pool, key, raw, None).expect("seed settings row");
+        }
+        drop(settings_pool);
+    }
+
+    fn workspace_info(id: &str) -> WorkspaceInfo {
+        WorkspaceInfo {
+            id: id.to_string(),
+            name: id.to_string(),
+            created_at: String::new(),
+            workspace_type: "personal".into(),
+            org_id: None,
+            owner_id: None,
+            cloud_sync: false,
+            archived_at: None,
+        }
+    }
+
+    fn write_registry(storage: &Path, active: &str, ids: &[&str]) {
+        let data = WorkspacesJson {
+            active_workspace: active.to_string(),
+            workspaces: ids.iter().map(|id| workspace_info(id)).collect(),
+            notes_copied: vec![],
+            notes_merged: vec![],
+            sync_parent_folder: None,
+        };
+        write_workspaces_json_at(&storage.join(WORKSPACES_JSON), &data).expect("registry");
+    }
+
+    fn active_id(storage: &Path) -> String {
+        read_workspaces_json_at(&storage.join(WORKSPACES_JSON))
+            .expect("registry")
+            .active_workspace
+    }
+
+    fn state_for(storage: &Path) -> AppState {
+        AppState::new(
+            storage.join("cache"),
+            storage.join("external-open"),
+            Some(storage.to_path_buf()),
+        )
+    }
+
+    fn open_into_state(state: &AppState, storage: &Path, id: &str) {
+        let dir = workspace_dir(storage, id);
+        let data = crate::db::open_pool(&dir.join("data.db")).expect("open data");
+        let settings = crate::db::open_pool(&dir.join("settings.db")).expect("open settings");
+        *state.db.data.lock().expect("data lock") = Some(data);
+        *state.db.settings.lock().expect("settings lock") = Some(settings);
+    }
+
+    fn data_value(state: &AppState, key: &str) -> Option<String> {
+        let pool = state.db.data.lock().ok()?.as_ref()?.clone();
+        crate::db::db_get(&pool, key, None).ok().flatten()
+    }
+
+    fn settings_value(state: &AppState, key: &str) -> Option<String> {
+        let pool = state.db.settings.lock().ok()?.as_ref()?.clone();
+        crate::db::db_get(&pool, key, None).ok().flatten()
+    }
+
+    fn assert_alpha_still_active(state: &AppState, storage: &Path, case: &str) {
+        assert_eq!(active_id(storage), "alpha", "{case}: active id changed");
+        assert_eq!(
+            data_value(state, "workspace_marker").as_deref(),
+            Some("\"alpha\""),
+            "{case}: data pool changed"
+        );
+        assert_eq!(
+            settings_value(state, "theme").as_deref(),
+            Some("\"light\""),
+            "{case}: settings pool changed"
+        );
+    }
+
+    #[derive(Default)]
+    struct FakeEffects {
+        menu_hidden: bool,
+        zoom: f64,
+    }
+
+    impl UiSettingsEffects for FakeEffects {
+        fn set_menu_hidden(&mut self, hidden: bool) {
+            self.menu_hidden = hidden;
+        }
+
+        fn set_zoom(&mut self, level: f64) {
+            self.zoom = level;
+        }
+    }
+
+    #[test]
+    fn switching_opens_target_pools_before_stopping_and_saves_active_id_last() {
+        let root = temp_root("switch");
+        let storage = root.join("storage");
+        fs::create_dir_all(&storage).expect("storage");
+        seed_workspace(
+            &storage,
+            "alpha",
+            &[("workspace_marker", "\"alpha\"")],
+            &[("theme", "\"light\"")],
+        );
+        seed_workspace(
+            &storage,
+            "beta",
+            &[("workspace_marker", "\"beta\"")],
+            &[("theme", "\"dark\"")],
+        );
+        write_registry(&storage, "alpha", &["alpha", "beta"]);
+        let state = state_for(&storage);
+        open_into_state(&state, &storage, "alpha");
+
+        let stops = std::cell::Cell::new(0u32);
+        activate_workspace_pools_at(&storage, &state, "beta", || {
+            stops.set(stops.get() + 1);
+            // Stop runs before either live pool or the persisted id moves.
+            assert_eq!(
+                data_value(&state, "workspace_marker").as_deref(),
+                Some("\"alpha\"")
+            );
+            assert_eq!(
+                settings_value(&state, "theme").as_deref(),
+                Some("\"light\"")
+            );
+            assert_eq!(active_id(&storage), "alpha");
+        })
+        .expect("activation succeeds");
+
+        assert_eq!(stops.get(), 1);
+        assert_eq!(active_id(&storage), "beta");
+        assert_eq!(
+            data_value(&state, "workspace_marker").as_deref(),
+            Some("\"beta\"")
+        );
+        assert_eq!(settings_value(&state, "theme").as_deref(), Some("\"dark\""));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn invalid_or_unopenable_targets_leave_previous_active_id_and_pools() {
+        let root = temp_root("failure");
+        let storage = root.join("storage");
+        fs::create_dir_all(&storage).expect("storage");
+        seed_workspace(
+            &storage,
+            "alpha",
+            &[("workspace_marker", "\"alpha\"")],
+            &[("theme", "\"light\"")],
+        );
+
+        // Target with valid settings but a data store this build cannot open.
+        seed_workspace(&storage, "bad-data", &[], &[("theme", "\"dark\"")]);
+        fs::write(
+            workspace_dir(&storage, "bad-data").join("data.db"),
+            b"not a database",
+        )
+        .expect("corrupt data store");
+
+        // Target with a valid data store and a settings schema this build refuses.
+        seed_workspace(
+            &storage,
+            "bad-settings",
+            &[("workspace_marker", "\"bad-settings\"")],
+            &[],
+        );
+        {
+            let conn = rusqlite::Connection::open(
+                workspace_dir(&storage, "bad-settings").join("settings.db"),
+            )
+            .expect("raw settings open");
+            conn.execute_batch("PRAGMA user_version = 999;")
+                .expect("newer settings schema");
+        }
+
+        write_registry(&storage, "alpha", &["alpha"]);
+        let state = state_for(&storage);
+        open_into_state(&state, &storage, "alpha");
+
+        let stops = std::cell::Cell::new(0u32);
+        for target in [
+            "",
+            "../escape",
+            "alpha/nested",
+            "missing",
+            DEFAULT_WORKSPACE_ID,
+            "bad-data",
+            "bad-settings",
+        ] {
+            let result = activate_workspace_pools_at(&storage, &state, target, || {
+                stops.set(stops.get() + 1);
+            });
+            assert!(result.is_err(), "{target:?} must not activate");
+            assert_eq!(stops.get(), 0, "{target:?} must fail before stopping");
+            assert_alpha_still_active(&state, &storage, target);
+        }
+        assert!(!workspace_dir(&storage, "missing").exists());
+        assert!(!workspace_dir(&storage, DEFAULT_WORKSPACE_ID).exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_active_id_save_restores_previous_pools_and_id() {
+        let root = temp_root("rollback");
+        let storage = root.join("storage");
+        fs::create_dir_all(&storage).expect("storage");
+        seed_workspace(
+            &storage,
+            "alpha",
+            &[("workspace_marker", "\"alpha\"")],
+            &[("theme", "\"light\"")],
+        );
+        seed_workspace(
+            &storage,
+            "beta",
+            &[("workspace_marker", "\"beta\"")],
+            &[("theme", "\"dark\"")],
+        );
+        write_registry(&storage, "alpha", &["alpha", "beta"]);
+        let state = state_for(&storage);
+        open_into_state(&state, &storage, "alpha");
+
+        // A directory where the atomic registry temp file goes makes the active
+        // id save fail after both target pools were already opened.
+        let blocker = storage.join(format!(".{WORKSPACES_JSON}.tmp"));
+        fs::create_dir_all(&blocker).expect("blocker");
+        let stops = std::cell::Cell::new(0u32);
+        let result = activate_workspace_pools_at(&storage, &state, "beta", || {
+            stops.set(stops.get() + 1);
+        });
+        assert!(result.is_err(), "saving the active id must fail");
+        assert_eq!(stops.get(), 1);
+        assert_alpha_still_active(&state, &storage, "save failure");
+
+        // Once the save can succeed, the same activation commits the target.
+        fs::remove_dir_all(&blocker).expect("clear blocker");
+        activate_workspace_pools_at(&storage, &state, "beta", || {}).expect("retry succeeds");
+        assert_eq!(active_id(&storage), "beta");
+        assert_eq!(
+            data_value(&state, "workspace_marker").as_deref(),
+            Some("\"beta\"")
+        );
+        assert_eq!(settings_value(&state, "theme").as_deref(), Some("\"dark\""));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_save_restores_pools_closed_before_an_adoption_rename() {
+        let root = temp_root("closed-rollback");
+        let storage = root.join("storage");
+        fs::create_dir_all(&storage).expect("storage");
+        seed_workspace(
+            &storage,
+            "alpha",
+            &[("workspace_marker", "\"alpha\"")],
+            &[("theme", "\"light\"")],
+        );
+        seed_workspace(
+            &storage,
+            "beta",
+            &[("workspace_marker", "\"beta\"")],
+            &[("theme", "\"dark\"")],
+        );
+        write_registry(&storage, "alpha", &["alpha", "beta"]);
+        let state = state_for(&storage);
+
+        let blocker = storage.join(format!(".{WORKSPACES_JSON}.tmp"));
+        fs::create_dir_all(&blocker).expect("blocker");
+        let result = activate_workspace_pools_at(&storage, &state, "beta", || {});
+        assert!(result.is_err());
+        assert_eq!(active_id(&storage), "alpha");
+        assert!(state.db.data.lock().expect("data lock").is_none());
+        assert!(state.db.settings.lock().expect("settings lock").is_none());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adoption_rename_then_activation_keeps_state_on_the_moved_workspace() {
+        let root = temp_root("adopt");
+        let storage = root.join("storage");
+        fs::create_dir_all(&storage).expect("storage");
+        seed_workspace(
+            &storage,
+            "local-id",
+            &[("workspace_marker", "\"adopted-local\"")],
+            &[("theme", "\"local-theme\"")],
+        );
+        write_registry(&storage, "local-id", &["local-id"]);
+        let state = state_for(&storage);
+        open_into_state(&state, &storage, "local-id");
+
+        // Active adoption: close handles into the directory, rename it to the
+        // server-issued id, retarget the registry row, then activate the target.
+        let from = workspace_dir(&storage, "local-id");
+        let to = workspace_dir(&storage, "server-id");
+        *state.db.data.lock().expect("data lock") = None;
+        *state.db.settings.lock().expect("settings lock") = None;
+        fs::rename(&from, &to).expect("rename workspace dir");
+        let mut registry =
+            read_workspaces_json_at(&storage.join(WORKSPACES_JSON)).expect("registry");
+        registry.workspaces[0] = workspace_info("server-id");
+        registry.workspaces[0].cloud_sync = true;
+        write_workspaces_json_at(&storage.join(WORKSPACES_JSON), &registry).expect("registry");
+
+        let stops = std::cell::Cell::new(0u32);
+        activate_workspace_pools_at(&storage, &state, "server-id", || {
+            stops.set(stops.get() + 1);
+        })
+        .expect("renamed workspace activates");
+
+        assert_eq!(stops.get(), 1);
+        assert!(!from.exists());
+        assert!(to.exists());
+        assert_eq!(active_id(&storage), "server-id");
+        let registry = read_workspaces_json_at(&storage.join(WORKSPACES_JSON)).expect("registry");
+        assert_eq!(registry.workspaces[0].id, "server-id");
+        assert_eq!(
+            data_value(&state, "workspace_marker").as_deref(),
+            Some("\"adopted-local\"")
+        );
+        assert_eq!(
+            settings_value(&state, "theme").as_deref(),
+            Some("\"local-theme\"")
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn activation_leaves_target_stored_menu_and_zoom_for_native_apply() {
+        let root = temp_root("ui");
+        let storage = root.join("storage");
+        fs::create_dir_all(&storage).expect("storage");
+        seed_workspace(
+            &storage,
+            "alpha",
+            &[("workspace_marker", "\"alpha\"")],
+            &[("visibilityMenubar", "false"), ("zoomLevel", "\"1.00\"")],
+        );
+        seed_workspace(
+            &storage,
+            "beta",
+            &[("workspace_marker", "\"beta\"")],
+            &[("visibilityMenubar", "true"), ("zoomLevel", "\"1.50\"")],
+        );
+        write_registry(&storage, "alpha", &["alpha", "beta"]);
+        let state = state_for(&storage);
+        open_into_state(&state, &storage, "alpha");
+
+        let apply_active = |state: &AppState, effects: &mut FakeEffects| {
+            let pool = state
+                .db
+                .settings
+                .lock()
+                .expect("settings lock")
+                .as_ref()
+                .cloned()
+                .expect("active settings pool");
+            apply_ui_settings_with(
+                |key| {
+                    let raw = crate::db::db_get(&pool, key, None).ok()??;
+                    serde_json::from_str(&raw).ok()
+                },
+                effects,
+            );
+        };
+
+        let mut effects = FakeEffects {
+            menu_hidden: true,
+            zoom: 1.2,
+        };
+        apply_active(&state, &mut effects);
+        assert!(!effects.menu_hidden);
+        assert_eq!(effects.zoom, 1.0);
+
+        activate_workspace_pools_at(&storage, &state, "beta", || {}).expect("activation");
+        apply_active(&state, &mut effects);
+        assert!(effects.menu_hidden);
+        assert_eq!(effects.zoom, 1.5);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

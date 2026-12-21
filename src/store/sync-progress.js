@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
 import { listen } from '@tauri-apps/api/event';
-import { getSettingSync } from '@/lib/settings.js';
+import { useSettingsStore } from '@/store/settings';
 
 const PHASE_MESSAGES = {
   bootstrap: (p) =>
@@ -43,6 +43,10 @@ const STATUS_TAXONOMY = {
   forbidden: {
     tone: 'action',
     text: 'You don’t have permission to sync this workspace.',
+  },
+  'sso-required': {
+    tone: 'action',
+    text: 'Single sign-on required. Sign in with SSO to continue syncing.',
   },
   'workspace-reset': {
     tone: 'action',
@@ -141,7 +145,10 @@ export const useSyncProgressStore = defineStore('syncProgress', {
       // The wizard owns unlocking while onboarding runs: its password step is
       // next, so "open Settings to unlock" is both wrong and unreachable.
       const status = state.lastAction?.status ?? state.status;
-      if (status === 'unlock-required' && !getSettingSync('onboardingCompleted')) {
+      if (
+        status === 'unlock-required' &&
+        !useSettingsStore().values.onboardingCompleted
+      ) {
         return null;
       }
       if (state.lastAction) {

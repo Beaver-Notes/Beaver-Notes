@@ -48,6 +48,9 @@ pub(crate) enum SyncError {
     /// not sync this workspace (a viewer, or no longer a member). Kept separate
     /// from `Unauthorized` so the banner never asks a permitted user to sign in.
     Forbidden,
+    /// The server answered 403 `sso_required`: the account or workspace requires
+    /// single sign-on, so re-authenticating with a password/passkey cannot help.
+    SsoRequired,
     /// The server answered 402: the workspace's owner has no cloud storage on
     /// their plan. Retrying can never succeed, so this must not become a
     /// throttle loop; the user has to upgrade.
@@ -69,6 +72,7 @@ impl SyncError {
             SyncError::Throttled => "throttled",
             SyncError::ItemTooLarge => "item-too-large",
             SyncError::Forbidden => "forbidden",
+            SyncError::SsoRequired => "sso-required",
             SyncError::PlanUpgradeRequired => "plan-upgrade-required",
             SyncError::StorageFull => "storage-full",
         }
@@ -978,7 +982,7 @@ async fn push_items(
             .map(|n| serde_json::json!({ "noteId": n, "updates": by_note[n.as_str()] }))
             .collect();
         let body = serde_json::json!({ "workspaceId": workspace_id, "notes": notes }).to_string();
-        // Real device model from JS when available (e.g. "Pixel 9 · Android");
+        // Real device model from JS when available (e.g. "Pixel 9, Android");
         // empty before sync_start runs or on the script-driven test paths.
         let label = super::scheduler::active_device_label();
         let label = if label.is_empty() {
@@ -1251,6 +1255,10 @@ async fn pull_all(
                 return Err(CloudFail::Unauthorized);
             }
             if status == reqwest::StatusCode::FORBIDDEN {
+                let text = resp.text().await.unwrap_or_default();
+                if text.contains("\"sso_required\"") {
+                    return Err(CloudFail::Typed(SyncError::SsoRequired));
+                }
                 return Err(CloudFail::Typed(SyncError::Forbidden));
             }
             if !status.is_success() {

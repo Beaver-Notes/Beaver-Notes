@@ -79,7 +79,7 @@ struct StoredConfig {
     /// Active transport name from JS (`"folder"` or `"remote"`); `None` means
     /// unknown and is treated as cloud-enabled.
     transport: Option<String>,
-    /// Human device label (e.g. "Pixel 9 · Android") from JS; empty when the
+    /// Human device label (e.g. "Pixel 9, Android") from JS; empty when the
     /// client did not send one. Sent as `x-device-label` on push so the server
     /// can show a real name in the admin instead of the hardcoded fallback.
     device_label: String,
@@ -1312,5 +1312,15 @@ mod tests {
             "cached workspace config must be cleared on a workspace change"
         );
         assert!(!super::is_running(), "the scheduler must stop for the swap");
+    }
+
+    #[test]
+    fn shutdown_wins_over_pending_kicks() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(super::KickKind::Kick).expect("kick");
+        tx.send(super::KickKind::Shutdown).expect("shutdown");
+
+        assert!(super::drain_shutdown(&mut rx));
+        assert!(rx.try_recv().is_err(), "the queue must be drained");
     }
 }

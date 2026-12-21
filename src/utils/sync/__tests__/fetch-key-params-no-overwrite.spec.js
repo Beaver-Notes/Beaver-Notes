@@ -30,9 +30,8 @@ vi.mock('@/lib/native/fs', () => ({
 
 vi.mock('@/lib/native/app', () => ({ getAppDirectory: async () => '/app' }));
 vi.mock('@/store/workspace.ts', () => ({ useWorkspaceStore: () => ({ activeId: null }) }));
-vi.mock('@/lib/settings', async (importOriginal) => ({
-  ...(await importOriginal()),
-  getSettingSync: () => 'cloud',
+vi.mock('@/store/settings', () => ({
+  useSettingsStore: () => ({ values: { syncTransport: 'cloud' } }),
 }));
 vi.mock('@/store/account', () => ({
   useAccountStore: () => ({
@@ -43,6 +42,8 @@ vi.mock('@/store/account', () => ({
   }),
 }));
 vi.mock('@/lib/api/types', () => ({
+  PLAN_NAMES: { FREE: 'free', STARTER: 'starter', PRO: 'pro', TEAM: 'team', ENTERPRISE: 'enterprise' },
+  PAID_PLANS: ['starter', 'pro', 'team', 'enterprise'],
   SYNC_TRANSPORT: { REMOTE: 'cloud', FOLDER: 'folder' },
   canUseCloudSync: () => true,
   normalizeSyncTransport: (v) => v,

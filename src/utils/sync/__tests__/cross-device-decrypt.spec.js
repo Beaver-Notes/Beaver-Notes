@@ -163,10 +163,6 @@ vi.mock('@/lib/account-storage', () => ({
   useAccountStorage: () => ({}),
 }));
 
-vi.mock('@/lib/settings', () => ({
-  getSettingSync: () => 'remote',
-}));
-
 vi.mock('@/lib/api/types', async (importOriginal) => ({
   ...(await importOriginal()),
   SYNC_TRANSPORT: { REMOTE: 'remote', FOLDER: 'folder' },

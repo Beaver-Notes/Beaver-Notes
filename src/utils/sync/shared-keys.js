@@ -1,5 +1,6 @@
 import { logger } from '@/utils/logger';
 import { isSharedNote } from '@/utils/sync/shared-notes.js';
+import { markNoteOwnKey } from '@/utils/sync/note-own-key-registry.js';
 
 // Tell the Rust engine which collaboration key seals a note's durable sync
 // payload: the per-note key for a shared note, or the workspace key for the
@@ -40,6 +41,9 @@ export async function registerSharedSyncKey(noteId, keyHex, previousKeys = [], {
     if (takeover) {
       wsSealed.delete(noteId);
       noteKeyLocked.add(noteId);
+      // Durable hint for the workspace-rotation sweep: this note has its own
+      // envelopes, so a workspace-key rotation must also rotate this key.
+      void markNoteOwnKey(noteId);
     }
   }
   const signature = keySignature(keyHex, previous);
@@ -82,7 +86,12 @@ const keySignature = (keyHex, previous) => JSON.stringify([keyHex, previous]);
 let activeWsKeyHex = null;
 
 export function setActiveWsKey(keyHex) {
-  activeWsKeyHex = typeof keyHex === 'string' && keyHex ? keyHex : null;
+  const next = typeof keyHex === 'string' && keyHex ? keyHex : null;
+  // A new generation means every note previously sealed under the old key must
+  // be re-registered; `wsSealed` only records "sealed by the active ws key", not
+  // which generation. Notes locked to their own key are untouched.
+  if (next !== activeWsKeyHex) wsSealed.clear();
+  activeWsKeyHex = next;
 }
 
 export function getActiveWsKey() {
@@ -93,9 +102,10 @@ export function getActiveWsKey() {
 // workspace a note id belongs to must pass it: the global is whichever
 // workspace was active last, and registering the wrong workspace's key seals
 // that note's future rows so no peer can read them.
-export async function registerWsKeyForNotes(noteIds, keyHex = activeWsKeyHex) {
+export async function registerWsKeyForNotes(noteIds, keyHex = activeWsKeyHex, previousKeys = []) {
   if (!keyHex) return;
-  const signature = keySignature(keyHex, []);
+  const previous = Array.isArray(previousKeys) ? previousKeys.filter(Boolean) : [];
+  const signature = keySignature(keyHex, previous);
   // A sweep can see the same id twice (meta + workspace lists): the Rust merge
   // is idempotent, but the batch carries each id once.
   const pending = [...new Set(noteIds)].filter((noteId) => {
@@ -112,6 +122,15 @@ export async function registerWsKeyForNotes(noteIds, keyHex = activeWsKeyHex) {
     return registered.get(noteId) !== signature;
   });
   if (!pending.length) return;
+  // The batch entry carries only { noteId, keyHex }, so a rotation ring has to
+  // go through the per-note command (it accepts previousKeys). Only rotations
+  // take this path; the ordinary sweep stays one IPC.
+  if (previous.length) {
+    for (const noteId of pending) {
+      await registerSharedSyncKey(noteId, keyHex, previous);
+    }
+    return;
+  }
   // One IPC for the whole sweep: the Rust command answers per item and is
   // idempotent per note, while retry and dedupe stay JS-side — so one failing
   // note (2 attempts, 500 ms between them) cannot stall the rest of the sweep.

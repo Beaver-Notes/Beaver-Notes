@@ -12,6 +12,7 @@ mod db;
 mod e2e_bridge;
 mod log_bridge;
 mod retrieval;
+mod settings_boot;
 pub mod specta_setup;
 
 #[cfg(desktop)]
@@ -29,6 +30,18 @@ use crate::{
     bootstrap::{focus_main_window, queue_or_emit_file_open},
     shared::{clear_asset_cache, clear_external_open_dir, AppState},
 };
+
+fn parse_deep_link_payload(payload: &str) -> Vec<String> {
+    match serde_json::from_str::<serde_json::Value>(payload) {
+        Ok(serde_json::Value::Array(items)) => items
+            .into_iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect(),
+        Ok(serde_json::Value::String(url)) => vec![url],
+        _ if payload.starts_with("beaver-notes://") => vec![payload.to_string()],
+        _ => Vec::new(),
+    }
+}
 
 pub(crate) fn emit_deep_link(app: &tauri::AppHandle, url: &str) {
     if url.starts_with("beaver-notes://") {
@@ -328,6 +341,9 @@ pub fn run() {
             commands::security::decrypt_legacy_cryptojs_note,
             commands::security::derive_argon2_key,
             commands::security::vault_derive_proof,
+            commands::security::vault_key_persist_mark_failed,
+            commands::security::vault_key_persist_failed_at,
+            commands::security::clear_vault_key_persist_failed,
             commands::dialogs::dialog_open,
             commands::dialogs::dialog_message,
             commands::dialogs::dialog_save,
@@ -380,6 +396,8 @@ pub fn run() {
             commands::share::sync_extension_lists_timestamp,
             commands::share::read_shared_file,
             commands::workspace::workspace_list,
+            commands::workspace::sync_parent_folder_get,
+            commands::workspace::sync_parent_folder_set,
             commands::workspace::workspace_get_active,
             commands::workspace::workspace_create,
             commands::workspace::workspace_register_cloud,
@@ -429,12 +447,8 @@ pub fn run() {
         // Listen for deep links when the app is already running (from tauri-plugin-deep-link)
         let handle = app.handle().clone();
         app.listen("deep-link://new-url", move |event| {
-            if let Some(url) = event
-                .payload()
-                .strip_prefix('\"')
-                .and_then(|s| s.strip_suffix('"'))
-            {
-                emit_deep_link(&handle, url);
+            for url in parse_deep_link_payload(event.payload()) {
+                emit_deep_link(&handle, &url);
             }
         });
 
@@ -452,6 +466,9 @@ pub fn run() {
 
     app.run(|app, event| match event {
         RunEvent::Exit => {
+            // Quit does not go through the workspace-change hook; stop the
+            // scheduler here rather than leaving it to process teardown.
+            crate::sync::scheduler::stop_for_workspace_change();
             let state = app.state::<AppState>();
             if let Ok(open_files) = state.files.external_open_files.lock() {
                 for (original, temp) in open_files.iter() {
@@ -478,6 +495,32 @@ pub fn run() {
 
 fn install_rustls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+#[cfg(test)]
+mod deep_link_payload_tests {
+    use super::parse_deep_link_payload;
+
+    #[test]
+    fn reads_plugin_url_array_payload() {
+        assert_eq!(
+            parse_deep_link_payload(r#"["beaver-notes://join-ws/a","beaver-notes://join/b"]"#),
+            vec![
+                "beaver-notes://join-ws/a".to_string(),
+                "beaver-notes://join/b".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn reads_json_string_and_rejects_other_payloads() {
+        assert_eq!(
+            parse_deep_link_payload(r#""beaver-notes://sso-complete?code=x""#),
+            vec!["beaver-notes://sso-complete?code=x".to_string()]
+        );
+        assert!(parse_deep_link_payload("[]").is_empty());
+        assert!(parse_deep_link_payload("not json").is_empty());
+    }
 }
 
 #[cfg(test)]

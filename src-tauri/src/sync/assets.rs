@@ -27,8 +27,9 @@ use crate::commands::security::serialize_sync_envelope;
 use crate::db::DbPool;
 use crate::shared::{
     aead_decrypt_bytes, aead_decrypt_json, aead_encrypt_bytes, app_storage_dir, current_shared_key,
-    data_pool, encrypt_asset, write_barrier, AppError, AppState, SyncEnvelope, PROTOCOL_VERSION,
-    SHARED_PAYLOAD_VERSION, SYNC_PAYLOAD_VERSION,
+    data_pool, decrypt_asset_bytes_with_key, encrypt_asset, is_encrypted_asset_buffer,
+    write_barrier, AppError, AppState, SyncEnvelope, PROTOCOL_VERSION, SHARED_PAYLOAD_VERSION,
+    SYNC_PAYLOAD_VERSION,
 };
 
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -462,6 +463,24 @@ fn asset_seal_for_key(
     }
 }
 
+/// Seal one local asset for cloud storage. Local files are BNA3-sealed under
+/// the account items key, so unseal that layer first: the cloud envelope must
+/// carry the plaintext payload, otherwise a peer on another account (even one
+/// holding the shared v6 key) gets the uploader's BNA3 ciphertext and cannot
+/// open it with its own items key. The existing local decrypt helper already
+/// passes plaintext through unchanged.
+fn seal_asset_for_upload(
+    app_key: &[u8; 32],
+    shared_keys: &HashMap<String, Vec<[u8; 32]>>,
+    note_id: &str,
+    flat_key: &str,
+    data: &[u8],
+) -> Result<Vec<u8>, AppError> {
+    let plain = decrypt_asset_bytes_with_key(data, app_key)?;
+    let (seal_key, version) = asset_seal_for_key(app_key, shared_keys, note_id);
+    encrypt_asset_bytes_versioned(&seal_key, version, flat_key, &plain)
+}
+
 /// Encrypt an asset payload into the JS-compatible v5 envelope
 /// (`{v, meta:{asset}, iv, enc}`) with AAD `asset:<flat_key>`, matching
 /// `encryptAssetBytes` -> `syncEncryptPayload`.
@@ -607,6 +626,26 @@ fn decrypt_downloaded_envelope(
     )?))
 }
 
+/// What a downloaded non-envelope asset payload is. Old uploads stored the
+/// local BNA3 layer (sealed under the uploader's account items key) verbatim.
+/// The uploader can peel it and re-seal v6; a peer cannot and must not write
+/// the unreadable blob into its own asset tree.
+enum LegacyAssetPayload {
+    Plaintext,
+    Nested(Vec<u8>),
+    Unreadable,
+}
+
+fn classify_legacy_asset_payload(app_key: &[u8; 32], raw: &[u8]) -> LegacyAssetPayload {
+    if !is_encrypted_asset_buffer(raw) {
+        return LegacyAssetPayload::Plaintext;
+    }
+    match decrypt_asset_bytes_with_key(raw, app_key) {
+        Ok(plain) => LegacyAssetPayload::Nested(plain),
+        Err(_) => LegacyAssetPayload::Unreadable,
+    }
+}
+
 /// Raw asset bytes keyed by their flat cloud key, the JS `{ key, data }`
 /// transfer unit before storage.
 pub(crate) struct RemoteAsset {
@@ -686,8 +725,7 @@ async fn upload_asset_ws(
     let encrypted = {
         let _barrier = write_barrier();
         let app_key = key.resolve().map_err(CloudFail::Fatal)?;
-        let (seal_key, version) = asset_seal_for_key(&app_key, shared_keys, note_id);
-        encrypt_asset_bytes_versioned(&seal_key, version, flat_key, data)
+        seal_asset_for_upload(&app_key, shared_keys, note_id, flat_key, data)
             .map_err(CloudFail::Fatal)?
     };
     let status = client
@@ -711,8 +749,7 @@ pub(crate) fn build_batch_payload(
 ) -> Result<Vec<u8>, AppError> {
     let mut assets = Vec::with_capacity(items.len());
     for (flat_key, note_id, data) in items {
-        let (seal_key, version) = asset_seal_for_key(key, shared_keys, note_id);
-        let encrypted = encrypt_asset_bytes_versioned(&seal_key, version, flat_key, data)?;
+        let encrypted = seal_asset_for_upload(key, shared_keys, note_id, flat_key, data)?;
         assets.push(serde_json::json!({
             "key": flat_key,
             "data": BASE64.encode(encrypted),
@@ -1484,6 +1521,13 @@ pub(crate) async fn sync_cloud_assets(
         key.resolve().map_err(CloudFail::Fatal)?
     };
 
+    // One-time repair of assets uploaded before the BNA3-stripping fix: local
+    // files are BNA3 under this account key, while old cloud payloads kept that
+    // layer verbatim. Re-upload each shared note's local assets once so peers
+    // get a v6 envelope they can open. The marker is per workspace/device and
+    // stays unset if any upload fails, so the next sync retries.
+    repair_legacy_shared_assets(app, &client, &key, &shared, workspace_id, &base, &pool).await?;
+
     let remote_list = list_remote_assets(&client).await?;
     let remote: Vec<(String, AssetKey)> = remote_list
         .iter()
@@ -1798,6 +1842,7 @@ async fn download_missing(
         // mid-way, and `local_exists` would then never re-fetch it. A v6
         // envelope with no registered note key is skipped whole — no file and
         // no directory is created for it.
+        let mut repair_raw: Option<Vec<u8>> = None;
         let plain = if is_encrypted_asset_envelope(&raw) {
             match decrypt_downloaded_envelope(
                 &app_key,
@@ -1820,7 +1865,20 @@ async fn download_missing(
                 }
             }
         } else {
-            None
+            match classify_legacy_asset_payload(&app_key, &raw) {
+                LegacyAssetPayload::Plaintext => None,
+                LegacyAssetPayload::Nested(plain) => {
+                    repair_raw = Some(raw.clone());
+                    Some(plain)
+                }
+                LegacyAssetPayload::Unreadable => {
+                    crate::rs_log!(
+                        "[sync::assets] legacy nested asset {flat_key} is unreadable with this account key; waiting for its uploader to repair it"
+                    );
+                    skipped_needs_key += 1;
+                    continue;
+                }
+            }
         };
 
         let dest = base.join(&note_id).join(&filename);
@@ -1828,7 +1886,28 @@ async fn download_missing(
             std::fs::create_dir_all(parent).map_err(|e| CloudFail::Fatal(e.into()))?;
         }
         match plain {
-            Some(plain) => write_asset(app, state, &dest, &plain)?,
+            Some(plain) => {
+                write_asset(app, state, &dest, &plain)?;
+                if let Some(raw) = repair_raw {
+                    // Re-upload the peeled payload: v6 for a registered shared
+                    // note, v5 for a personal one. A shared note without its key
+                    // is deferred so peers never receive another v5 blob.
+                    let has_shared = current_shared_key(shared_keys, &note_id).is_some()
+                        || current_shared_key(shared_keys, super::cloud::META_DOC_ID).is_some();
+                    if expected_shared.contains(&note_id) && !has_shared {
+                        crate::rs_log!(
+                            "[sync::assets] deferring legacy nested repair for expected-shared note {note_id}"
+                        );
+                    } else if let Err(e) =
+                        upload_asset(client, key, shared_keys, &flat_key, &note_id, &raw).await
+                    {
+                        crate::rs_log!(
+                            "[sync::assets] legacy nested repair failed {flat_key}: {}",
+                            fail_str(&e)
+                        );
+                    }
+                }
+            }
             None => {
                 write_asset(app, state, &dest, &raw)?;
                 // Don't self-heal a legacy plaintext asset for a note that is
@@ -1856,6 +1935,117 @@ async fn download_missing(
         );
     }
     Ok(downloaded)
+}
+
+/// One-time, per-workspace/device re-upload of local assets belonging to
+/// shared notes. Old uploads stored the local BNA3 layer as the cloud payload;
+/// re-sealing it here produces the v6 envelope peers can decrypt. Failures
+/// leave the marker unset so a later sync retries.
+async fn repair_legacy_shared_assets(
+    app: &AppHandle,
+    client: &CloudClient,
+    key: &WriterKey,
+    shared: &HashMap<String, Vec<[u8; 32]>>,
+    workspace_id: &str,
+    base: &Path,
+    pool: &DbPool,
+) -> Result<(), CloudFail> {
+    if shared.is_empty() {
+        return Ok(());
+    }
+    let marker = format!("asset_shared_repair_v1:{workspace_id}");
+    let settings_pool = {
+        let state = app.state::<AppState>();
+        let guard = state
+            .db
+            .settings
+            .lock()
+            .map_err(|_| CloudFail::Fatal(AppError::Other("settings lock poisoned".into())))?;
+        guard.clone()
+    };
+    let Some(settings_pool) = settings_pool else {
+        return Ok(());
+    };
+    let marker_pool = settings_pool.clone();
+    let marker_key = marker.clone();
+    let already =
+        tokio::task::spawn_blocking(move || crate::db::db_get(&marker_pool, &marker_key, None))
+            .await
+            .map_err(|e| CloudFail::Fatal(AppError::Other(e.to_string())))?
+            .map_err(CloudFail::Fatal)?;
+    if already.is_some() {
+        return Ok(());
+    }
+
+    let shared_for_scan = shared.clone();
+    let base_for_scan = base.to_path_buf();
+    let pool_for_scan = pool.clone();
+    let files = tokio::task::spawn_blocking(
+        move || -> Result<Vec<(String, String, Vec<u8>)>, AppError> {
+            let live = live_note_ids(&pool_for_scan)?;
+            let mut out = Vec::new();
+            for (note_id, filename) in walk_local_assets(&base_for_scan)? {
+                // Per-note key only: the workspace metadata key must never
+                // pull a personal note's asset into the shared envelope.
+                if !live.contains(&note_id)
+                    || current_shared_key(&shared_for_scan, &note_id).is_none()
+                {
+                    continue;
+                }
+                let path = base_for_scan.join(&note_id).join(&filename);
+                match std::fs::read(&path) {
+                    Ok(data) => out.push((note_id, filename, data)),
+                    Err(e) => crate::rs_log!(
+                        "[sync::assets] repair read failed for {note_id}/{filename}: {e}"
+                    ),
+                }
+            }
+            Ok(out)
+        },
+    )
+    .await
+    .map_err(|e| CloudFail::Fatal(AppError::Other(e.to_string())))?
+    .map_err(CloudFail::Fatal)?;
+
+    let mut repaired = 0usize;
+    let mut failed = 0usize;
+    for (note_id, filename, data) in files {
+        let flat_key = encode_asset_key(ASSET_TYPE, workspace_id, &note_id, &filename)
+            .map_err(CloudFail::Fatal)?;
+        match upload_asset_ws(
+            client,
+            key,
+            shared,
+            &flat_key,
+            &note_id,
+            &data,
+            Some(workspace_id),
+        )
+        .await
+        {
+            Ok(()) => repaired += 1,
+            Err(e) => {
+                failed += 1;
+                crate::rs_log!(
+                    "[sync::assets] legacy shared repair failed {flat_key}: {}",
+                    fail_str(&e)
+                );
+            }
+        }
+    }
+    if failed == 0 {
+        let marker_pool = settings_pool;
+        tokio::task::spawn_blocking(move || crate::db::db_set(&marker_pool, &marker, "1", None))
+            .await
+            .map_err(|e| CloudFail::Fatal(AppError::Other(e.to_string())))?
+            .map_err(CloudFail::Fatal)?;
+    }
+    if repaired > 0 || failed > 0 {
+        crate::rs_log!(
+            "[sync::assets] legacy shared asset repair: {repaired} re-uploaded, {failed} failed"
+        );
+    }
+    Ok(())
 }
 
 /// Seals because this was the one local asset write path that did not, and
@@ -2613,6 +2803,101 @@ mod tests {
         assert_eq!(
             decrypt_asset_bytes(&key, "image--n1--a.png", &data).unwrap(),
             b"x"
+        );
+    }
+
+    #[test]
+    fn legacy_nested_payload_is_only_readable_by_its_uploader() {
+        use crate::shared::encrypt_asset_bytes_with_key;
+
+        let uploader = [11u8; 32];
+        let peer = [22u8; 32];
+        let raw = encrypt_asset_bytes_with_key(b"pixel-data", &uploader).unwrap();
+        assert!(matches!(
+            classify_legacy_asset_payload(&uploader, &raw),
+            LegacyAssetPayload::Nested(p) if p == b"pixel-data"
+        ));
+        assert!(matches!(
+            classify_legacy_asset_payload(&peer, &raw),
+            LegacyAssetPayload::Unreadable
+        ));
+        assert!(matches!(
+            classify_legacy_asset_payload(&uploader, b"plain"),
+            LegacyAssetPayload::Plaintext
+        ));
+    }
+
+    /// Local asset files are BNA3-sealed under the uploader's account items
+    /// key. The cloud envelope must carry plaintext, not that BNA3 layer: a
+    /// cross-account collaborator with the note's v6 key still cannot open the
+    /// uploader's account-key BNA3 ciphertext, and `encrypt_asset` passes it
+    /// through unchanged locally. After stripping on upload, the peer decrypts
+    /// the v6 envelope to plaintext and seals it under its own local key.
+    #[test]
+    fn upload_strips_local_bna3_and_peer_reseals_under_its_own_key() {
+        use crate::shared::{encrypt_asset_bytes_with_key, is_encrypted_asset_buffer};
+
+        let owner = [11u8; 32];
+        let peer = [22u8; 32];
+        let shared_key = [33u8; 32];
+        let plain = b"pixel-data";
+        let flat = "assets--ws-1--note1--a.png";
+
+        let local_owner = encrypt_asset_bytes_with_key(plain, &owner).unwrap();
+        assert!(is_encrypted_asset_buffer(&local_owner));
+
+        // Shared note (v6): outer envelope opens for the peer with only the
+        // collaboration key, never the owner's account items key.
+        let mut shared = HashMap::new();
+        shared.insert("note1".to_string(), vec![shared_key]);
+        let payload = build_batch_payload(
+            &owner,
+            &shared,
+            &[(flat.into(), "note1".into(), local_owner.clone())],
+            None,
+        )
+        .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        let envelope = BASE64
+            .decode(json["assets"][0]["data"].as_str().unwrap())
+            .unwrap();
+        assert!(envelope.starts_with(br#"{"v":6"#));
+        let received =
+            decrypt_asset_bytes_with_shared(&peer, &[shared_key], flat, &envelope).unwrap();
+        assert_eq!(
+            received, plain,
+            "cloud payload must be plaintext, not the owner's BNA3 layer"
+        );
+
+        // Peer stores it under its own account key (equivalent to
+        // `write_asset` -> `encrypt_asset`), and can read it back locally.
+        let local_peer = encrypt_asset_bytes_with_key(&received, &peer).unwrap();
+        assert_ne!(local_peer, local_owner);
+        assert_eq!(
+            decrypt_asset_bytes_with_key(&local_peer, &peer).unwrap(),
+            plain
+        );
+        assert_eq!(
+            decrypt_asset_bytes_with_key(&local_owner, &owner).unwrap(),
+            plain
+        );
+
+        // Personal note (v5): same unseal, sealed under the account items key.
+        let personal = build_batch_payload(
+            &owner,
+            &HashMap::new(),
+            &[(flat.into(), "note1".into(), local_owner)],
+            None,
+        )
+        .unwrap();
+        let personal: serde_json::Value = serde_json::from_slice(&personal).unwrap();
+        let personal_env = BASE64
+            .decode(personal["assets"][0]["data"].as_str().unwrap())
+            .unwrap();
+        assert!(personal_env.starts_with(br#"{"v":5"#));
+        assert_eq!(
+            decrypt_asset_bytes(&owner, flat, &personal_env).unwrap(),
+            plain
         );
     }
 

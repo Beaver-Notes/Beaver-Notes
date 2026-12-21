@@ -133,6 +133,13 @@ impl CloudClient {
             .await
             .map_err(|e| map_reqwest_error(&e))?;
         let status = resp.status();
+        if status == reqwest::StatusCode::FORBIDDEN {
+            let body = resp.text().await.unwrap_or_default();
+            if is_sso_required_body(&body) {
+                return Err(CloudFail::Typed(SyncError::SsoRequired));
+            }
+            return Err(CloudFail::Typed(SyncError::Forbidden));
+        }
         if let Some(fail) = map_status(status) {
             return Err(fail);
         }
@@ -162,6 +169,13 @@ impl CloudClient {
         let status = resp.status();
         if status == reqwest::StatusCode::NOT_FOUND {
             return Ok(());
+        }
+        if status == reqwest::StatusCode::FORBIDDEN {
+            let body = resp.text().await.unwrap_or_default();
+            if is_sso_required_body(&body) {
+                return Err(CloudFail::Typed(SyncError::SsoRequired));
+            }
+            return Err(CloudFail::Typed(SyncError::Forbidden));
         }
         if let Some(fail) = map_status(status) {
             return Err(fail);
@@ -209,7 +223,11 @@ fn is_owner_only_rejection(url: &str, body: &str) -> bool {
         && body.contains("not_workspace_owner")
 }
 
-async fn log_auth_failure(resp: reqwest::Response) {
+fn is_sso_required_body(body: &str) -> bool {
+    body.contains("\"sso_required\"")
+}
+
+async fn log_auth_failure(resp: reqwest::Response) -> bool {
     let url = resp.url().as_str().to_string();
     let body = resp
         .text()
@@ -220,12 +238,16 @@ async fn log_auth_failure(resp: reqwest::Response) {
     if is_owner_only_rejection(&url, &body) {
         super::scheduler::note_owner_only_forbidden();
     }
+    is_sso_required_body(&body)
 }
 
 async fn decode_json<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T, CloudFail> {
     let status = resp.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        log_auth_failure(resp).await;
+        let sso_required = log_auth_failure(resp).await;
+        if status == reqwest::StatusCode::FORBIDDEN && sso_required {
+            return Err(CloudFail::Typed(SyncError::SsoRequired));
+        }
         // Let map_status decide: 401 is a dead session, 403 is a permission no.
         return Err(map_status(status).unwrap_or(CloudFail::Unauthorized));
     }
@@ -244,6 +266,13 @@ async fn decode_json_opt<T: DeserializeOwned>(
     resp: reqwest::Response,
 ) -> Result<Option<T>, CloudFail> {
     let status = resp.status();
+    if status == reqwest::StatusCode::FORBIDDEN {
+        let body = resp.text().await.unwrap_or_default();
+        if is_sso_required_body(&body) {
+            return Err(CloudFail::Typed(SyncError::SsoRequired));
+        }
+        return Err(CloudFail::Typed(SyncError::Forbidden));
+    }
     if let Some(fail) = map_status(status) {
         return Err(fail);
     }
@@ -261,6 +290,13 @@ async fn decode_json_opt<T: DeserializeOwned>(
 
 async fn decode_bytes(resp: reqwest::Response) -> Result<Option<Vec<u8>>, CloudFail> {
     let status = resp.status();
+    if status == reqwest::StatusCode::FORBIDDEN {
+        let body = resp.text().await.unwrap_or_default();
+        if is_sso_required_body(&body) {
+            return Err(CloudFail::Typed(SyncError::SsoRequired));
+        }
+        return Err(CloudFail::Typed(SyncError::Forbidden));
+    }
     if let Some(fail) = map_status(status) {
         return Err(fail);
     }
@@ -384,5 +420,12 @@ mod tests {
             "http://localhost:4000/sync/initialize/claim",
             r#"{"error":"workspace_write_forbidden"}"#
         ));
+    }
+
+    #[test]
+    fn recognizes_sso_required_body() {
+        assert!(is_sso_required_body(r#"{"error":"sso_required"}"#));
+        assert!(!is_sso_required_body(r#"{"error":"not_workspace_owner"}"#));
+        assert!(!is_sso_required_body(""));
     }
 }

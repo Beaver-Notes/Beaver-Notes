@@ -1,7 +1,10 @@
 import { applyRemote, getActiveDoc } from '@/lib/yjs/shared.js';
 import { getSnapshot, getSnapshots, getUpdates, snapshotBytes } from '@/lib/native/yjs.js';
 import { base64ToBuf } from '@/utils/crypto/codec.js';
-import { resolveSyncTransport } from '@/lib/api/types';
+import { activeSyncMode, SYNC_MODE } from '@/lib/sync-mode';
+import { buildSyncTarget } from '@/lib/sync-target';
+import { ensureSyncParentFolderLoaded, syncParentFolderPath } from '@/lib/sync-preference';
+import { useSettingsStore } from '@/store/settings';
 import { logger } from '@/utils/logger';
 
 let rustSyncActive = false;
@@ -80,20 +83,16 @@ async function getSyncConfig() {
     folderId = '';
   }
 
-  // Canonical transport decision mirrors `app-sync.js` (`wantsCloud`); Rust
-  // only special-cases `"folder"` to disable the cloud path. A paid account
-  // always syncs to the cloud, and never reads a folder left on this install.
-  const paid = useAccountStore().isPaidPlan;
-  // Plan-driven, like `useSyncTransport`: a stored "remote" the free plan may
-  // not run must fall back to folder, not point the engine at a cloud transport
-  // the server refuses with a 402 (SY-15).
-  const transport = resolveSyncTransport(paid);
-  if (paid) folderId = '';
+  const accountStore = useAccountStore();
+  const settings = useSettingsStore();
+  // Plan-derived, never the stored transport: a paid workspace ignores a
+  // folder left on this install, and a downgraded one is paused, not converted.
+  const mode = activeSyncMode(accountStore);
+  if (mode !== SYNC_MODE.FOLDER) folderId = '';
 
   // Never ingest a folder that belongs to another account: the folder format
   // carries no workspace identity, so mixing two vaults is a data leak. A blank
-  // folder_id makes the Rust tick a no-op (`cloud_enabled` is false and the
-  // dirty-push path returns early on an empty folder).
+  // folder_id makes the Rust tick a no-op.
   if (folderId) {
     const { allowed, claimedBy } = await checkFolderOwner(folderId);
     if (!allowed) {
@@ -110,8 +109,7 @@ async function getSyncConfig() {
 
   // A workspace that lives only on this device has no server counterpart. Its
   // id must not reach the cloud path, or the account token would publish local
-  // notes under a workspace the account does not own. Rust treats an empty
-  // workspace id as "no cloud target" and its folder path still works.
+  // notes under a workspace the account does not own.
   let workspaceId = useWorkspaceStore().activeId || '';
   try {
     const { getActiveLocalWorkspace } = await import('@/lib/native/workspaces');
@@ -121,14 +119,17 @@ async function getSyncConfig() {
     /* web build: nothing to check */
   }
 
-  return {
-    workspace_id: workspaceId,
-    server_url: useAccountStore().serverUrl || '',
-    token: useAccountStore().token || '',
-    folder_id: folderId,
-    transport,
-    device_label: deviceLabel,
-  };
+  await ensureSyncParentFolderLoaded();
+  return buildSyncTarget({
+    mode,
+    folderId,
+    legacyTransport: settings.values.syncTransport,
+    parentFolderPath: syncParentFolderPath.value,
+    workspaceId,
+    serverUrl: accountStore.serverUrl || '',
+    token: accountStore.token || '',
+    deviceLabel,
+  });
 }
 
 async function invokeSync(channel) {

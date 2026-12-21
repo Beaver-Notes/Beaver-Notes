@@ -2,9 +2,9 @@ import { getSyncPath } from './path.js';
 import { path, backend } from '@/lib/tauri-bridge';
 import { ensureDir, pathExists, writeFile } from '@/lib/native/fs';
 import { getAppDirectory } from '@/lib/native/app';
-import { getSettingSync } from '@/lib/settings';
 import { useAccountStore } from '@/store/account';
-import { SYNC_TRANSPORT, canUseCloudSync, normalizeSyncTransport } from '@/lib/api/types';
+import { activeSyncMode } from '@/lib/sync-mode';
+import { canUseCloudSync } from '@/lib/api/types';
 import { getApiClient } from '@/lib/api/client';
 import { base64ToBuf } from '@/utils/crypto/codec.js';
 import { useWorkspaceStore } from '@/store/workspace.ts';
@@ -61,8 +61,9 @@ export function getFetchedCloudKeyParams() {
 
 export function cloudKeyParamsReachable({ force = false } = {}) {
   const accountStore = useAccountStore();
-  const transport = normalizeSyncTransport(getSettingSync('syncTransport'));
-  const wantsCloud = transport === SYNC_TRANSPORT.REMOTE;
+  // Plan-derived: a legacy folder row left after an upgrade must not hide the
+  // account's cloud vault from a paid workspace.
+  const wantsCloud = activeSyncMode(accountStore) === 'cloud';
   return Boolean(
     accountStore.isAuthenticated &&
       canUseCloudSync(accountStore.activeOrg?.subscription ?? accountStore.subscription) &&

@@ -2,7 +2,7 @@ import { computed } from 'vue';
 import { useTranslations } from '@/composable/useTranslations';
 import { useSyncProgressStore } from '@/store/sync-progress';
 import { useAccountStore } from '@/store/account';
-import { kickRustSync } from '@/utils/sync/rust-shim.js';
+import { kickRustSync, stopRustSync } from '@/utils/sync/rust-shim.js';
 import { initAppSync } from '@/utils/sync/app-sync.js';
 import { getWsSync, isIOSNetworkUnlocked, unlockIOSNetwork } from '@/lib/sync/ws-sync.js';
 import { backend } from '@/lib/tauri-bridge';
@@ -50,5 +50,14 @@ export function useSyncControl() {
     kickRustSync();
   }
 
-  return { lastSyncAt, lastSyncLabel, syncNow };
+  async function stopSync() {
+    await stopRustSync();
+    syncProgressStore.status = 'idle';
+    syncProgressStore.phase = '';
+    syncProgressStore.progress = 0;
+    syncProgressStore.total = 0;
+    syncProgressStore.processed = 0;
+  }
+
+  return { lastSyncAt, lastSyncLabel, syncNow, stopSync };
 }

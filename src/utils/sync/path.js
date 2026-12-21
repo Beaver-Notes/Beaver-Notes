@@ -1,98 +1,43 @@
+import { useSettingsStore } from '@/store/settings';
 import {
-  deleteStoredValue,
-  getStoredValue,
-  setStoredValue,
-} from '@/lib/native/storage';
-import { settingsMirrorKey } from '@/lib/settings';
+  effectiveSyncFolder,
+  ensureSyncParentFolderLoaded,
+  syncParentFolderPath,
+} from '@/lib/sync-preference';
 
-const LEGACY_KEY = 'default-path';
-
-async function getPersistedSyncPath() {
-  try {
-    const value = await getStoredValue('settings', 'syncPath', '');
-    return typeof value === 'string' ? value.trim() : '';
-  } catch {
-    return '';
-  }
-}
-
-async function persistSyncPath(pathValue) {
-  try {
-    await setStoredValue('settings', 'syncPath', pathValue);
-  } catch {
-    // non-fatal
-  }
-}
-
-async function clearPersistedSyncPath() {
-  try {
-    await deleteStoredValue('settings', 'syncPath');
-  } catch {
-    // non-fatal
-  }
-}
-
-function readLegacySyncPath() {
-  const namespaced = localStorage.getItem(settingsMirrorKey(LEGACY_KEY)) || '';
-  const raw = localStorage.getItem(LEGACY_KEY) || '';
-  // Migrate the pre-namespace shared key once, then drop it so a folder can
-  // never leak from one instance to another.
-  if (!namespaced && raw) {
-    localStorage.setItem(settingsMirrorKey(LEGACY_KEY), raw);
-    localStorage.removeItem(LEGACY_KEY);
-  }
-  return (namespaced || raw).trim();
-}
-
-function writeLegacySyncPath(value) {
-  localStorage.setItem(settingsMirrorKey(LEGACY_KEY), value);
-  localStorage.removeItem(LEGACY_KEY);
-}
-
-function clearLegacySyncPath() {
-  localStorage.removeItem(settingsMirrorKey(LEGACY_KEY));
-  localStorage.removeItem(LEGACY_KEY);
-}
-
-/** Resolve sync path from settings, fallback legacy key. Cached in memory, only setSyncPath writes. */
-let cachedSyncPath = null;
-
+// The sync path is a user setting in the Pinia store. Native path approval
+// happens in the store's persistence adapter (`storage_set`); a refusal rejects
+// and leaves the store value untouched.
+//
+// The account/device parent folder, when set, decides the workspace folder:
+// each workspace gets its own generated subfolder so two workspaces can never
+// write into the same directory. The legacy `syncPath` stays the fallback and
+// is never rewritten here.
 export async function getSyncPath() {
-  if (cachedSyncPath !== null) return cachedSyncPath;
+  const settings = useSettingsStore();
+  const legacy = settings.values.syncPath;
+  await ensureSyncParentFolderLoaded();
+  const parent = syncParentFolderPath.value;
+  if (!parent) return legacy;
 
-  const legacy = readLegacySyncPath();
-  const persisted = await getPersistedSyncPath();
-  const resolved = persisted || legacy;
-
-  if (!resolved) {
-    cachedSyncPath = '';
-    return '';
+  let workspaceId = '';
+  try {
+    const { useWorkspaceStore } = await import('@/store/workspace');
+    workspaceId = useWorkspaceStore().activeId || '';
+  } catch {
+    workspaceId = '';
   }
-
-  if (persisted !== resolved) {
-    await persistSyncPath(resolved);
-  }
-  if (legacy !== resolved) {
-    writeLegacySyncPath(resolved);
-  }
-
-  cachedSyncPath = resolved;
-  return resolved;
+  return effectiveSyncFolder({
+    parentFolderPath: parent,
+    legacySyncPath: legacy,
+    workspaceId,
+  });
 }
 
 export async function setSyncPath(pathValue) {
   const normalized =
     typeof pathValue === 'string' ? pathValue.trim() : (pathValue ?? '');
-
-  cachedSyncPath = normalized;
-
-  if (!normalized) {
-    clearLegacySyncPath();
-    await clearPersistedSyncPath();
-    return '';
-  }
-
-  writeLegacySyncPath(normalized);
-  await persistSyncPath(normalized);
+  const settings = useSettingsStore();
+  await settings.set('syncPath', normalized);
   return normalized;
 }

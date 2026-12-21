@@ -7,8 +7,6 @@ vi.mock('@/lib/tauri-bridge', () => ({
 
 vi.mock('../path.js', () => ({ getSyncPath: vi.fn() }));
 
-vi.mock('@/lib/settings', () => ({ getSettingSync: vi.fn(() => 'folder') }));
-
 vi.mock('@/lib/native/fs', () => ({
   readJson: vi.fn(),
   writeJson: vi.fn(() => Promise.resolve()),
@@ -31,8 +29,21 @@ vi.mock('@/store/account', () => ({
   useAccountStore: vi.fn(() => accountState),
 }));
 
+vi.mock('@/lib/sync-preference', () => ({
+  ensureSyncParentFolderLoaded: vi.fn(async () => ''),
+  syncParentFolderPath: { value: '' },
+}));
+
 vi.mock('@/store/workspace', () => ({
   useWorkspaceStore: vi.fn(() => ({ activeId: 'ws-1' })),
+}));
+
+const settingsState = vi.hoisted(() => ({
+  values: { syncTransport: 'folder', syncParentFolderPath: '' },
+}));
+
+vi.mock('@/store/settings', () => ({
+  useSettingsStore: () => ({ values: settingsState.values }),
 }));
 
 vi.mock('@/utils/device/device-model', () => ({
@@ -68,7 +79,7 @@ import { writeStoresFromWorkspace } from '@/lib/yjs/meta-store.js';
 import { logger } from '@/utils/logger';
 import { readJson, writeJson } from '@/lib/native/fs';
 import { getSyncPath } from '../path.js';
-import { applySyncedNotes, startRustSync } from '../rust-shim.js';
+import { applySyncedNotes, startRustSync, stopRustSync } from '../rust-shim.js';
 
 describe('applySyncedNotes', () => {
   beforeEach(() => {
@@ -136,6 +147,7 @@ describe('folder ownership', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     accountState.isPaidPlan = false;
+    settingsState.values = { syncTransport: 'folder', syncParentFolderPath: '' };
     backend.invoke.mockResolvedValue(undefined);
     getSyncPath.mockResolvedValue(FOLDER);
     readJson.mockRejectedValue(new Error('missing'));
@@ -218,5 +230,18 @@ describe('local-only workspace', () => {
       ([c]) => c === 'sync:start',
     )?.[1];
     expect(config.workspace_id).toBe('');
+  });
+});
+
+describe('stopRustSync', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('asks the backend to stop and still resolves when it rejects', async () => {
+    backend.invoke.mockRejectedValueOnce(new Error('no bridge'));
+
+    await expect(stopRustSync()).resolves.toBeUndefined();
+    expect(backend.invoke).toHaveBeenCalledWith('sync:stop');
   });
 });
