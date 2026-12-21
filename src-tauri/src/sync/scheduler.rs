@@ -164,6 +164,14 @@ pub(crate) fn note_owner_only_forbidden() {
 /// starts first wins and the rest no-op until it finishes.
 static CYCLE_RUNNING: AtomicBool = AtomicBool::new(false);
 
+/// A sync folder the OS refused this session. Retrying it every tick just
+/// repeats the same denial; a folder change or a manual sync clears it.
+static FOLDER_BLOCKED: AtomicBool = AtomicBool::new(false);
+
+fn is_fs_access_error(err: &AppError) -> bool {
+    matches!(err, AppError::Other(message) if message.starts_with("[fs-access]"))
+}
+
 /// Bumped whenever the scheduler is stopped. An in-flight tick captures the
 /// value at entry and aborts at the next safe checkpoint; a running operation
 /// is never dropped mid-write.
@@ -593,29 +601,39 @@ async fn run_tick_inner(app: &AppHandle, force: bool, epoch: u64) -> Result<Sync
 
     // Local folder first (Task 2 driver, reused as a command).
     if let Some(folder) = cfg.folder_id.clone() {
-        match super::sync_local_cycle_unlocked(app.clone(), folder.clone()).await {
-            Ok(stats) => {
-                pushed += stats.pushed;
-                pulled += stats.pulled;
-                pending_icloud += stats.pending_icloud;
-                applied.extend(stats.pulled_notes);
-            }
-            Err(AppError::EncryptionLocked) => {
-                crate::rs_log!(
-                    "[sync] local cycle locked: no app key loaded (transport={:?}, folder={})",
-                    cfg.transport,
-                    folder
-                );
-                emit_status(app, SyncError::Locked.status_str());
-                return Ok(SyncStatus::with_status(SyncError::Locked.status_str()));
-            }
-            Err(e) => {
-                crate::rs_log!("[sync] local cycle failed: {e}; continuing with cloud");
-                // A folder-transport failure must not end the tick `complete`,
-                // or sync looks healthy while nothing transfers (finding F3).
-                if let Some(failed) = folder_failed_status(cfg.transport.as_deref()) {
-                    emit_error(app, &format!("sync: folder cycle failed: {e}"));
-                    status = failed;
+        if FOLDER_BLOCKED.load(Ordering::Acquire) && !force {
+            crate::rs_log!(
+                "[sync] local folder still blocked; waiting for a folder change or manual sync"
+            );
+        } else {
+            match super::sync_local_cycle_unlocked(app.clone(), folder.clone()).await {
+                Ok(stats) => {
+                    FOLDER_BLOCKED.store(false, Ordering::Release);
+                    pushed += stats.pushed;
+                    pulled += stats.pulled;
+                    pending_icloud += stats.pending_icloud;
+                    applied.extend(stats.pulled_notes);
+                }
+                Err(AppError::EncryptionLocked) => {
+                    crate::rs_log!(
+                        "[sync] local cycle locked: no app key loaded (transport={:?}, folder={})",
+                        cfg.transport,
+                        folder
+                    );
+                    emit_status(app, SyncError::Locked.status_str());
+                    return Ok(SyncStatus::with_status(SyncError::Locked.status_str()));
+                }
+                Err(e) => {
+                    if is_fs_access_error(&e) {
+                        FOLDER_BLOCKED.store(true, Ordering::Release);
+                    }
+                    crate::rs_log!("[sync] local cycle failed: {e}; continuing with cloud");
+                    // A folder-transport failure must not end the tick `complete`,
+                    // or sync looks healthy while nothing transfers (finding F3).
+                    if let Some(failed) = folder_failed_status(cfg.transport.as_deref()) {
+                        emit_error(app, &format!("sync: folder cycle failed: {e}"));
+                        status = failed;
+                    }
                 }
             }
         }
@@ -980,6 +998,10 @@ fn ensure_loop(
         BOOTSTRAP_ATTEMPTED.store(false, Ordering::Relaxed);
         // New identity may be the owner: allow owner-only calls again.
         OWNER_ONLY_FORBIDDEN.store(false, Ordering::Relaxed);
+    }
+    let folder_changed = state.config.as_ref().and_then(|c| c.folder_id.clone()) != cfg.folder_id;
+    if folder_changed {
+        FOLDER_BLOCKED.store(false, Ordering::Release);
     }
     state.config = Some(cfg);
     let folder = state.config.as_ref().and_then(|c| c.folder_id.clone());
@@ -1347,6 +1369,16 @@ mod tests {
             "cached workspace config must be cleared on a workspace change"
         );
         assert!(!super::is_running(), "the scheduler must stop for the swap");
+    }
+
+    #[test]
+    fn fs_access_errors_are_recognised() {
+        assert!(super::is_fs_access_error(&crate::shared::AppError::Other(
+            "[fs-access] Blocked sync: /x".into()
+        )));
+        assert!(!super::is_fs_access_error(&crate::shared::AppError::Other(
+            "offline".into()
+        )));
     }
 
     #[test]
