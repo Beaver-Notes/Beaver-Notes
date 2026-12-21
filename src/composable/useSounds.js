@@ -1,6 +1,6 @@
-import { ref } from 'vue';
-import { getSettingSync } from '@/lib/settings';
+import { computed } from 'vue';
 import { isMobileRuntime } from '@/lib/tauri/runtime';
+import { useSettingsStore } from '@/store/settings';
 
 const _isMobile = isMobileRuntime();
 
@@ -313,9 +313,10 @@ const sounds = {
   },
 };
 
-const enabled = ref(getSettingSync('soundsEnabled') ?? true);
-
 export function useSounds() {
+  const settings = useSettingsStore();
+  const enabled = computed(() => settings.values.soundsEnabled);
+
   function play(name) {
     if (!enabled.value) return;
     if (_isMobile) return;

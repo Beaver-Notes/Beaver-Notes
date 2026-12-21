@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import { useCloudWorkspaces } from '@/composable/useCloudWorkspaces';
+import { runWorkspaceActivation } from '@/lib/workspace-activation';
 import {
   getActiveLocalWorkspace,
   listLocalWorkspaces,
@@ -14,6 +15,8 @@ interface Workspace {
   createdAt?: string | null;
   emoji?: string | null;
   color?: string | null;
+  orgId?: string | null;
+  isDefault?: boolean;
   // A workspace that lives only on this device: it has no server counterpart,
   // so switching to it must never push its notes under the account's token.
   local?: boolean;
@@ -78,7 +81,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.loading = true;
       try {
         const cloud = useCloudWorkspaces();
-        await cloud.fetchWorkspaces();
+        await cloud.fetchWorkspaces({ reuseRecentMs: 10000 });
         const cloudList = (cloud.workspaces.value as Workspace[]).map((w) => ({
           id: w.id,
           name: w.name,
@@ -88,6 +91,8 @@ export const useWorkspaceStore = defineStore('workspace', {
           createdAt: w.createdAt,
           emoji: w.emoji,
           color: w.color,
+          orgId: w.orgId,
+          isDefault: w.isDefault === true,
         }));
         // Local-only workspaces keep their registry entry when an account is
         // added, but the cloud list never mentions them. Without this merge the
@@ -132,18 +137,29 @@ export const useWorkspaceStore = defineStore('workspace', {
 
     async create(name: string, options: { copySettings?: boolean; emoji?: string; color?: string } = {}) {
       const cloud = useCloudWorkspaces();
-      const ws = await cloud.createWorkspace(name, { emoji: options.emoji, color: options.color });
-      this.workspaces.push({
-        id: ws.id,
-        name: ws.name,
-        role: ws.role,
-        ownerId: ws.ownerId,
-        storageUsedBytes: ws.storageUsedBytes,
-        createdAt: ws.createdAt,
-        emoji: ws.emoji,
-        color: ws.color,
+      // A new workspace starts empty: never raw-copy the leaving workspace's
+      // settings rows (that would carry device-local/internal rows too). The
+      // store's values stay at defaults.
+      return runWorkspaceActivation(async () => {
+        const ws = await cloud.createWorkspace(name, {
+          emoji: options.emoji,
+          color: options.color,
+          copySettings: false,
+        });
+        this.workspaces.push({
+          id: ws.id,
+          name: ws.name,
+          role: ws.role,
+          ownerId: ws.ownerId,
+          storageUsedBytes: ws.storageUsedBytes,
+          createdAt: ws.createdAt,
+          emoji: ws.emoji,
+          color: ws.color,
+          orgId: ws.orgId,
+          isDefault: ws.isDefault === true,
+        });
+        return ws;
       });
-      return ws;
     },
 
     async switchTo(id: string) {

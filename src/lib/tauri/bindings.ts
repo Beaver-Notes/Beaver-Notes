@@ -464,6 +464,8 @@ export type EncryptionStateResult = {
 	 *  the notes it encrypted are still on disk and cannot be opened.
 	 */
 	setupMissing: boolean,
+	/** True while a recovery code exists and has not been revoked. */
+	recoveryCodeSet: boolean,
 };
 
 export type EncryptionSubmitResult = {

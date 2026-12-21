@@ -1,29 +1,38 @@
 <template>
   <div v-if="note" class="flex flex-col">
-    <mobile-sync-strip v-if="isMobile" />
+    <mobile-sync-strip v-if="isMobile" :enable-pull="false" />
 
     <template v-if="editor && !isLocked">
+      <!-- Transparent full-width bar: let clicks/selection pass through the
+           gaps so text scrolling underneath stays selectable. -->
       <div
-        class="no-print sticky top-4 mobile:top-0 z-10 flex items-start px-4 foldable:hidden"
+        class="no-print pointer-events-none sticky top-4 mobile:top-0 z-10 flex items-start px-4 foldable:hidden"
       >
         <!-- On a foldable this rides the app rail instead: icon only, no card. -->
-        <teleport to="#app-rail-top" :disabled="!isFoldableDevice">
+        <teleport to="#app-rail-back" :disabled="!isFoldableDevice">
           <div
-            v-if="backTarget && !uiState.inReaderMode"
-            class="shadow-sm flex items-center"
+            v-if="
+              (isFoldableDevice ? !isFoldableSplit : backTarget) &&
+              !uiState.inReaderMode
+            "
+            class="pointer-events-auto flex items-center"
             :class="
               isFoldableDevice
-                ? 'py-1'
-                : 'bg-white dark:bg-neutral-900 border p-1 rounded-xl w-fit max-w-content'
+                ? ''
+                : 'shadow-sm bg-white dark:bg-neutral-900 border p-1 rounded-xl w-fit max-w-content'
             "
           >
             <button
-              class="hoverable h-8 px-2 rounded-lg transition-colors flex items-center gap-1.5 text-sm text-neutral-700 dark:text-neutral-300"
-              :class="{ 'mobile:hidden': !isFoldableDevice }"
+              class="hoverable transition-colors flex items-center gap-1.5 text-sm text-neutral-700 dark:text-neutral-300"
+              :class="
+                isFoldableDevice
+                  ? 'h-12 w-12 justify-center rounded-full border border-neutral-200/80 bg-white/95 p-0 shadow-[var(--shadow-md)] backdrop-blur-xl dark:border-neutral-800 dark:bg-neutral-900/95'
+                  : 'mobile:hidden h-8 px-2 rounded-lg'
+              "
               :title="translations.editor.backShortcutTitle || 'Alt+Arrow left'"
               @click="goToPrevious"
             >
-              <v-remixicon name="riArrowLeftLine" class="flex-shrink-0" />
+              <v-remixicon name="riArrowLeftLine" class="shrink-0" />
               <span v-if="!isFoldableDevice" class="truncate max-w-[16rem]">
                 {{
                   backTarget.title ||
@@ -58,7 +67,7 @@
     </template>
 
     <div
-      class="editor note-editor-page self-center w-full px-10 mobile:px-5 pt-10"
+      class="editor note-editor-page self-center w-full px-10 mobile:px-5 pt-10 folded:pt-6"
       :class="{
         'mobile-search-open': showSearch,
         'mobile:pt-0': !uiState.inReaderMode,
@@ -93,7 +102,7 @@
             v-if="showSearch"
             enter-active-class="transition duration-200 ease-out"
             enter-from-class="opacity-0 translate-y-4"
-            enter-to-class="opacity-0 translate-y-0"
+            enter-to-class="opacity-100 translate-y-0"
             leave-active-class="transition duration-150 ease-out"
             leave-from-class="opacity-0 translate-y-0"
             leave-to-class="opacity-0 translate-y-4"
@@ -104,7 +113,6 @@
               @keyup.esc="closeSearch"
             />
           </transition>
-          <note-toolbar v-else v-bind="{ editor, id, note, showSearch }" />
         </div>
       </template>
       <div
@@ -133,7 +141,7 @@
           data-testid="note-title-input"
           dir="auto"
           :contenteditable="canEdit(noteRole) && !uiState.inReaderMode"
-          class="outline-none bg-transparent cursor-text title-placeholder"
+          class="outline-hidden bg-transparent cursor-text title-placeholder"
           :data-placeholder="translations.editor.untitledNote"
           :style="{
             paddingInlineStart: 'var(--drag-handle-gutter, 0px)',
@@ -232,21 +240,34 @@
       <note-backlinks v-if="!isLocked" />
       <comment-inline-popover v-if="!isLocked" :note-id="id" />
     </div>
-    <ReaderPill
-      v-if="uiState.inReaderMode"
-      @exit="exitReader"
-      @change="() => {}"
-    />
+    <NoteDock
+      v-if="editor && !isLocked"
+      :mode="uiState.inReaderMode ? 'reader' : 'editor'"
+    >
+      <template #status>
+        <RecordingStatus />
+        <WordCountPill
+          v-if="note.showWordCount"
+          :editor="editor"
+          :note="note"
+        />
+      </template>
+      <template #default>
+        <ReaderPill
+          v-if="uiState.inReaderMode"
+          @exit="exitReader"
+          @change="() => {}"
+        />
+        <NoteToolbar
+          v-else-if="!showSearch"
+          v-bind="{ editor, id, note, showSearch }"
+        />
+      </template>
+    </NoteDock>
 
     <note-headings-progress
       v-if="editor"
       :editor="editor"
-      class="mobile:hidden tablet:hidden"
-    />
-    <word-count-pill
-      v-if="editor && !isLocked && note.showWordCount"
-      :editor="editor"
-      :note="note"
       class="mobile:hidden tablet:hidden"
     />
     <!-- Floating card on md and up, bottom sheet below md; the panel picks. -->
@@ -290,7 +311,7 @@ import NoteSearch from '@/components/note/NoteSearch.vue';
 import NoteHeadingsProgress from '@/components/note/NoteHeadingsProgress.vue';
 import WordCountPill from '@/components/note/WordCountPill.vue';
 import NoteBacklinks from '@/components/note/NoteBacklinks.vue';
-import { useAppStore } from '../../store/app';
+import { useSettingsStore } from '../../store/settings';
 import { useAccountStore } from '@/store/account';
 import {
   isEncryptedContent,
@@ -323,10 +344,12 @@ import UnlockCard from '@/components/app/UnlockCard.vue';
 import { canEdit } from '@/utils/permissions';
 import { displayName } from '@/utils/displayName';
 import ReaderPill from '@/components/note/ReaderPill.vue';
+import NoteDock from '@/components/note/dock/NoteDock.vue';
+import RecordingStatus from '@/components/note/dock/RecordingStatus.vue';
 import { useReaderPrefs } from '@/composable/useReaderPrefs';
 import MobileSyncStrip from '@/components/app/MobileSyncStrip.vue';
 import { isMobileRuntime } from '@/lib/tauri/runtime';
-import { foldState } from '@/lib/foldable';
+import { foldState, isFoldableRailDevice } from '@/lib/foldable';
 
 export default {
   components: {
@@ -341,6 +364,8 @@ export default {
     CommentInlinePopover,
     UnlockCard,
     ReaderPill,
+    NoteDock,
+    RecordingStatus,
     MobileSyncStrip,
   },
   inheritAttrs: false,
@@ -354,9 +379,12 @@ export default {
     const noteStore = useNoteStore();
     const labelStore = useLabelStore();
     const folderStore = useFolderStore();
-    const appStore = useAppStore();
+    const settingsStore = useSettingsStore();
     const isMobile = isMobileRuntime();
-    const isFoldableDevice = computed(() => foldState.isFoldable);
+    const isFoldableDevice = computed(() => isFoldableRailDevice());
+    const isFoldableSplit = computed(
+      () => isFoldableDevice.value && !foldState.folded,
+    );
 
     const editor = shallowRef(null);
     function exitReader() {
@@ -922,7 +950,7 @@ export default {
             noteStore.data[n] = hydrateNote(decrypted);
           }
         }
-        if (!appStore.setting.collapsibleHeading && !isLocked.value) {
+        if (!settingsStore.values.collapsibleHeading && !isLocked.value) {
           noteStore.convertNote(n);
         }
       },
@@ -1315,6 +1343,8 @@ export default {
       id,
       isMobile,
       isFoldableDevice,
+      isFoldableSplit,
+      foldState,
       showBack,
       previousNote,
       backTarget,

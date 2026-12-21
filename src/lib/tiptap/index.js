@@ -68,7 +68,6 @@ import { PdfEmbedMigration } from './exts/pdf-block/migrate';
 import { dropFile } from './exts/drop-file';
 import YUndo from './exts/y-undo';
 import { getTranslations } from '@/utils/i18n/getTranslations';
-const translations = getTranslations();
 
 function createBaseExtensions({ yjs = false, direction = null } = {}) {
   return [
@@ -108,7 +107,7 @@ function createBaseExtensions({ yjs = false, direction = null } = {}) {
     Column,
     MultiColumn,
     Dropcursor.configure({
-      color: 'hsl(var(--twc-primary) / 0.5)',
+      color: 'color-mix(in oklab, var(--color-primary) 50%, transparent)',
       width: 3,
     }),
     ColumnDropCursor,
@@ -168,7 +167,8 @@ function createBaseExtensions({ yjs = false, direction = null } = {}) {
       ? [PaperInsert, PaperStrokesMigration, PdfEmbedMigration]
       : []),
     Placeholder.configure({
-      placeholder: translations.editor.tiptapPlaceholder,
+      // Evaluated per placeholder decoration from the settings-backed locale.
+      placeholder: () => getTranslations().editor.tiptapPlaceholder,
     }),
     Code.configure({ HTMLAttributes: { class: 'inline-code' } }),
     Link.extend({

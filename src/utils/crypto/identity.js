@@ -1,6 +1,7 @@
 import { createMlKem768 } from 'mlkem';
 import { loadSecureBlob, persistSecureBlobInBackground } from './safeStorageBlob.js';
 import { setKeypair } from '@/lib/api/auth';
+import { clearAccountRequestCache } from '@/lib/api/account';
 import { getActiveAccountId } from '@/lib/accounts-index';
 
 const LEGACY_BLOB_KEY = 'e2eIdentityKeypair';
@@ -66,5 +67,27 @@ export async function publishIdentity(
   accountId = getActiveAccountId(),
 ) {
   const id = identity ?? (await loadOrCreateIdentity(accountId));
-  return setKeypair(id.publicKeyHex, { deviceId, baseUrl });
+  const key = `${accountId || ''}|${deviceId || ''}|${baseUrl || ''}|${id.publicKeyHex}`;
+  const now = Date.now();
+  if (
+    lastIdentityPublish &&
+    lastIdentityPublish.key === key &&
+    now - lastIdentityPublish.at < 2000
+  ) {
+    return lastIdentityPublish.promise;
+  }
+  const promise = setKeypair(id.publicKeyHex, { deviceId, baseUrl }).then((result) => {
+    clearAccountRequestCache();
+    return result;
+  });
+  const entry = { key, at: now, promise };
+  lastIdentityPublish = entry;
+  try {
+    return await promise;
+  } catch (err) {
+    if (lastIdentityPublish === entry) lastIdentityPublish = null;
+    throw err;
+  }
 }
+
+let lastIdentityPublish = null;

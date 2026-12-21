@@ -176,6 +176,15 @@ pub fn generate_bindings() {
                 ),
                 specta::_fn_datatype!(crate::commands::security::derive_argon2_key)(&mut types),
                 specta::_fn_datatype!(crate::commands::security::vault_derive_proof)(&mut types),
+                specta::_fn_datatype!(crate::commands::security::vault_key_persist_mark_failed)(
+                    &mut types,
+                ),
+                specta::_fn_datatype!(crate::commands::security::vault_key_persist_failed_at)(
+                    &mut types,
+                ),
+                specta::_fn_datatype!(crate::commands::security::clear_vault_key_persist_failed)(
+                    &mut types,
+                ),
                 specta::_fn_datatype!(crate::commands::dialogs::dialog_open)(&mut types),
                 specta::_fn_datatype!(crate::commands::dialogs::dialog_message)(&mut types),
                 specta::_fn_datatype!(crate::commands::dialogs::dialog_save)(&mut types),

@@ -7,8 +7,21 @@ import { reactive } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { computeFoldLayout } from './geometry';
 import { applyFoldLayout } from './apply';
+import { isPhoneRuntime } from '@/lib/tauri/runtime';
 
 export { applyFoldLayout };
+
+// Rail chrome is only for iPhone Duo / phone-class foldables, never iPad.
+// Native fold state is hardware truth; the phone UA check guards against a
+// stale/misreported fallback flag on a tablet.
+export function isFoldableRailDevice() {
+  // Phone UA keeps Android foldables / iPhone Duo eligible; native fold truth
+  // also covers a Duo whose iPad-like UA would otherwise classify as tablet.
+  return (
+    foldState.isFoldable &&
+    (isPhoneRuntime() || foldState.source === 'native')
+  );
+}
 
 const HARDWARE_KEY = 'beaver.foldableHardware';
 const COMMAND = 'plugin:safe-area-insets-css|get_fold_state';
@@ -20,6 +33,8 @@ export const foldState = reactive({
   crease: null,
   segments: [],
   segmentWidth: 0,
+  // Bumped on every publish so the runtime classes can follow each answer.
+  revision: 0,
 });
 
 function readHardwareFlag() {
@@ -47,7 +62,11 @@ function publish(state) {
     fallbackFoldable: readHardwareFlag(),
   });
 
-  Object.assign(foldState, { isFoldable: layout.source !== 'none', ...layout });
+  Object.assign(foldState, {
+    isFoldable: layout.source !== 'none',
+    ...layout,
+    revision: foldState.revision + 1,
+  });
   applyFoldLayout(layout, document.documentElement);
   return layout;
 }

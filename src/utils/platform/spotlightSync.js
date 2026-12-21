@@ -1,10 +1,10 @@
-import { getSettingSync } from '@/lib/settings';
+import { useSettingsStore } from '@/store/settings';
 import { indexItems, deleteItems, deleteDomain } from '@/lib/native/spotsearch';
 
 const DOMAIN = 'notes';
 
 export function isSpotlightEnabled() {
-  return getSettingSync('spotlightEnabled');
+  return useSettingsStore().values.spotlightEnabled;
 }
 
 function buildSpotItem(note) {

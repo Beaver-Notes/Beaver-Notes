@@ -17,11 +17,18 @@ import {
   provisionWorkspaceKey as apiProvisionWorkspaceKey,
   publishWorkspaceVaultKeys as apiPublishWorkspaceVaultKeys,
   getCachedWorkspaceKey,
+  getCachedWorkspacePreviousKeys,
 } from '@/lib/api/workspaces';
 import { normalizeWorkspaceList } from '@/lib/api/types';
 import { useStorage } from '@/lib/storage';
 import { useWorkspaceStore } from '@/store/workspace';
 import { getActiveAccountId, listAccounts } from '@/lib/accounts-index';
+import { runWorkspaceActivation } from '@/lib/workspace-activation';
+import { autoWrapOrganizationKeysForActiveAccount } from '@/lib/org-key-auto-wrap';
+import {
+  autoRotateWorkspaceKeys,
+  resetWorkspaceKeyRotationState,
+} from '@/lib/workspace-key-rotation';
 
 const workspaces = ref([]);
 const activeId = ref(null);
@@ -43,6 +50,9 @@ const refusedDeviceKeys = reactive(new Set());
 
 let fetchController = null;
 let fetchInFlight = null;
+let lastFetchBaseUrl = '';
+let lastFetchAccountId = '';
+let lastFetchSettledAt = 0;
 
 /**
  * Drop every list this module holds in memory. An account switch must not let
@@ -56,8 +66,23 @@ export function resetWorkspaceModuleState() {
   provisionFailures.clear();
   provisionPending.clear();
   refusedDeviceKeys.clear();
+  resetWorkspaceKeyRotationState();
   fetchController = null;
   fetchInFlight = null;
+  lastFetchBaseUrl = '';
+  lastFetchAccountId = '';
+  lastFetchSettledAt = 0;
+}
+
+// Used by an in-place account restore after reset dropped the module lists: the
+// caller already fetched this account's workspaces in the same switch, so keep
+// that snapshot instead of issuing a second identical GET on workspace init.
+export function restoreWorkspaceModuleState(list, { baseUrl = '', accountId = null } = {}) {
+  workspaces.value = Array.isArray(list) ? list.map((ws) => ({ ...ws })) : [];
+  error.value = '';
+  lastFetchBaseUrl = baseUrl || '';
+  lastFetchAccountId = accountId || getActiveAccountId() || '';
+  lastFetchSettledAt = Date.now();
 }
 
 /**
@@ -75,7 +100,12 @@ export function findWorkspaceAccount(workspaceId) {
 export function computeRemovedSharedWorkspaces(localWorkspaces, backendWorkspaces) {
   const backendIds = new Set((backendWorkspaces || []).map((w) => w.id));
   return (localWorkspaces || [])
-    .filter((w) => w.workspaceType === 'shared' && w.cloudSync && !backendIds.has(w.id))
+    .filter(
+      (w) =>
+        (w.workspaceType === 'shared' || Boolean(w.orgId)) &&
+        w.cloudSync &&
+        !backendIds.has(w.id),
+    )
     .map((w) => w.id);
 }
 
@@ -177,14 +207,18 @@ async function removeLocalWorkspace(id) {
     const localWorkspaces = (await listLocalWorkspaces().catch(() => [])) || [];
     if (!localWorkspaces.some((w) => w.id === id)) return;
 
-    const active = await getActiveLocalWorkspace().catch(() => null);
-    if (active?.id === id) {
-      const fallback =
-        localWorkspaces.find((w) => w.id !== id && w.workspaceType === 'personal')?.id ??
-        'default';
-      await switchLocalWorkspace(fallback);
-    }
-    await deleteLocalWorkspace(id);
+    // Switching away and deleting are native workspace mutations: gate settings
+    // writes through the whole operation and reload the actual active workspace.
+    await runWorkspaceActivation(async () => {
+      const active = await getActiveLocalWorkspace().catch(() => null);
+      if (active?.id === id) {
+        const fallback =
+          localWorkspaces.find((w) => w.id !== id && w.workspaceType === 'personal')?.id ??
+          'default';
+        await switchLocalWorkspace(fallback);
+      }
+      await deleteLocalWorkspace(id);
+    });
   } catch (err) {
     console.warn(
       `[useCloudWorkspaces] could not remove local workspace ${id}:`,
@@ -193,15 +227,13 @@ async function removeLocalWorkspace(id) {
   }
 }
 
-async function registerCloudWorkspaces(backendWorkspaces, accountStore) {
+async function registerCloudWorkspaces(backendWorkspaces) {
   if (!Array.isArray(backendWorkspaces) || backendWorkspaces.length === 0) return;
   const { registerLocalWorkspace } = await import('@/lib/native/workspaces');
-  const personalOrgId =
-    accountStore.activeAccount?.organizations?.[0]?.id ??
-    accountStore.activeOrgId ??
-    null;
   for (const ws of backendWorkspaces) {
-    const isShared = Boolean(ws.orgId) && ws.orgId !== personalOrgId;
+    // Any org-scoped workspace can be revoked with org membership, including
+    // the account's only org. Org-less workspaces are the personal ones.
+    const isShared = Boolean(ws.orgId);
     try {
       await registerLocalWorkspace({
         id: ws.id,
@@ -268,15 +300,27 @@ export function useCloudWorkspaces() {
   const isPaid = computed(() => accountStore.isPaidPlan);
   const isAuthenticated = computed(() => accountStore.isAuthenticated);
 
-  async function fetchWorkspaces() {
+  async function fetchWorkspaces({ reuseRecentMs = 0 } = {}) {
     if (!isAuthenticated.value) return;
     // Coalesce concurrent callers (e.g. App.vue mount + workspace store boot)
     // into a single request instead of aborting and re-firing.
     if (fetchInFlight) return fetchInFlight;
+    // Boot hydration can settle one fetch and immediately start another from a
+    // sibling initializer; allow boot callers to reuse a just-settled list.
+    if (
+      reuseRecentMs > 0 &&
+      !error.value &&
+      lastFetchBaseUrl === activeBaseUrl() &&
+      lastFetchAccountId === (getActiveAccountId() || '') &&
+      Date.now() - lastFetchSettledAt < reuseRecentMs
+    ) {
+      return;
+    }
     loading.value = true;
     error.value = '';
     if (fetchController) fetchController.abort();
     fetchController = new AbortController();
+    let succeeded = false;
     fetchInFlight = (async () => {
       try {
         const raw = await apiGetWorkspaces({ baseUrl: activeBaseUrl(), signal: fetchController.signal });
@@ -296,7 +340,7 @@ export function useCloudWorkspaces() {
           const localInList = local?.id && workspaces.value.some((w) => w.id === local.id);
           activeId.value = localInList ? local.id : workspaces.value[0].id;
         }
-        await registerCloudWorkspaces(workspaces.value, accountStore);
+        await registerCloudWorkspaces(workspaces.value);
         await ensureDeviceKeyRegistered();
         await recoverDeviceWorkspaceKeys();
         await backfillVaultWrappedKeys();
@@ -306,6 +350,15 @@ export function useCloudWorkspaces() {
         // below retry instead of skipping on a stale marker.
         provisionPending.clear();
         void autoProvisionPendingKeys();
+        // A member removal flags the workspace server-side; the first online
+        // key-holding client rotates it and sweeps per-note keys afterwards.
+        // Fire-and-forget: rotation is slow (KEM wraps) and must not block the
+        // workspace list. Failures keep the marker and retry on the next fetch.
+        void autoRotateWorkspaceKeys(workspaces.value, {
+          activeId: activeId.value,
+          baseUrl: activeBaseUrl(),
+        });
+        void autoWrapOrganizationKeysForActiveAccount();
         // Notes invited to this account directly (not members of the owning
         // workspace) are listed and synced under their owning workspace.
         import('@/composable/useSharedNotes')
@@ -313,6 +366,7 @@ export function useCloudWorkspaces() {
           .catch(() => {});
         // Removal reconciliation must not hold `loading` during the delete loop.
         void reconcileRemovedSharedWorkspaces(workspaces.value);
+        succeeded = true;
       } catch (err) {
         if (err?.name === 'AbortError') return;
         error.value = err?.message || 'Failed to load workspaces';
@@ -320,15 +374,29 @@ export function useCloudWorkspaces() {
       } finally {
         loading.value = false;
         fetchInFlight = null;
+        if (succeeded) {
+          lastFetchBaseUrl = activeBaseUrl();
+          lastFetchAccountId = getActiveAccountId() || '';
+          lastFetchSettledAt = Date.now();
+        }
       }
     })();
     return fetchInFlight;
   }
 
-  async function createWorkspace(name, { emoji, color } = {}) {
+  /**
+   * @param {string} name
+   * @param {{ emoji?: string, color?: string, copySettings?: boolean }} [options]
+   */
+  async function createWorkspace(name, { emoji, color, copySettings = false } = {}) {
     if (!isPaid.value) throw new Error('Cloud workspaces require a paid plan');
     try {
-      const raw = await apiCreateWorkspace(name, { baseUrl: activeBaseUrl(), emoji, color });
+      const raw = await apiCreateWorkspace(name, {
+        baseUrl: activeBaseUrl(),
+        emoji,
+        color,
+        copySettings,
+      });
       const ws = {
         id: raw.id,
         name: raw.name || name,
@@ -338,9 +406,11 @@ export function useCloudWorkspaces() {
         createdAt: raw.createdAt || null,
         emoji: raw.emoji,
         color: raw.color,
+        orgId: raw.orgId ?? null,
+        isDefault: raw.isDefault === true,
       };
       workspaces.value.push(ws);
-      void registerCloudWorkspaces([ws], accountStore);
+      void registerCloudWorkspaces([ws]);
       // The create payload wraps the key for this account only; give this device
       // its own envelope now so sync works before the next provisioning pass.
       void ensureOwnDeviceEnvelope(ws.id);
@@ -488,7 +558,9 @@ export function useCloudWorkspaces() {
     if (targets.length === 0) return 0;
 
     const { loadOrCreateIdentity } = await import('@/utils/crypto/identity');
-    const { wrapNoteKeyForRecipient } = await import('@/utils/crypto/note-key');
+    const { wrapNoteKeyForRecipient, buildNoteKeyPayload } = await import(
+      '@/utils/crypto/note-key'
+    );
 
     const identity = await loadOrCreateIdentity();
     if (!identity?.privateKeyHex) return 0;
@@ -511,6 +583,12 @@ export function useCloudWorkspaces() {
       return 0;
     }
 
+    // Hand a new device the whole ring, not just the current generation: after
+    // a rotation it must still read pre-rotation rows.
+    const previousKeys = getCachedWorkspacePreviousKeys(workspaceId);
+    const payload = previousKeys.length
+      ? buildNoteKeyPayload(workspaceKeyHex, previousKeys)
+      : workspaceKeyHex;
     const recipients = [];
     for (const c of targets) {
       // TOFU pin per (user, device): warn if a device key changes. Full
@@ -527,7 +605,7 @@ export function useCloudWorkspaces() {
       } catch {
         // Pin storage unavailable: provision anyway, server remains authoritative.
       }
-      const wrappedKey = await wrapNoteKeyForRecipient(c.kemPublicKey, workspaceKeyHex);
+      const wrappedKey = await wrapNoteKeyForRecipient(c.kemPublicKey, payload);
       recipients.push({ userId: c.userId, deviceId: c.deviceId || 'default', wrappedKey });
     }
 
@@ -554,7 +632,9 @@ export function useCloudWorkspaces() {
     if (!key) return false;
     try {
       const { loadOrCreateIdentity } = await import('@/utils/crypto/identity');
-      const { wrapNoteKeyForRecipient } = await import('@/utils/crypto/note-key');
+      const { wrapNoteKeyForRecipient, buildNoteKeyPayload } = await import(
+        '@/utils/crypto/note-key'
+      );
       const identity = await loadOrCreateIdentity();
       if (!identity?.publicKeyHex) return false;
 
@@ -582,7 +662,9 @@ export function useCloudWorkspaces() {
         // Pin storage unavailable: upload anyway, server remains authoritative.
       }
 
-      const wrappedKey = await wrapNoteKeyForRecipient(self.kemPublicKey, key);
+      const previousKeys = getCachedWorkspacePreviousKeys(workspaceId);
+      const payload = previousKeys.length ? buildNoteKeyPayload(key, previousKeys) : key;
+      const wrappedKey = await wrapNoteKeyForRecipient(self.kemPublicKey, payload);
       await apiProvisionWorkspaceKey(
         workspaceId,
         [{ userId: self.userId, deviceId, wrappedKey }],
@@ -806,6 +888,9 @@ export function useCloudWorkspaces() {
       ? workspaces.value
       : (useWorkspaceStore().workspaces || []);
     for (const ws of list) {
+      // The rotation replaces every envelope atomically; adding an old-key
+      // envelope now would race it and split the workspace onto two keys.
+      if (ws.keyRotationNeeded === true) continue;
       // Any member who holds the workspace key can re-wrap it for a member or
       // device still missing one (server accepts owner/admin/editor).
       if (provisionFailures.has(`ws:${ws.id}`)) continue;
@@ -873,6 +958,7 @@ export function useCloudWorkspaces() {
     retryProvisioning,
     provisioningIssue,
     resetWorkspaceModuleState,
+    restoreWorkspaceModuleState,
     // The account switch tears the live workspace down itself (it swaps pools
     // directly), so it needs this one by name.
     teardownLiveWorkspaceState,

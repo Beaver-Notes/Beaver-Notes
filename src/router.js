@@ -1,9 +1,9 @@
 import { createRouter, createWebHashHistory } from 'vue-router';
+import { useSettingsStore } from '@/store/settings';
 import {
-  getSetting,
-  getSettingSync,
-  hasCompletedOnboarding,
-} from '@/lib/settings';
+  hasOnboardingProof,
+  waitForSettingsBoot,
+} from '@/lib/settings-boot';
 import { PAID_FEATURES_ENABLED } from '@/utils/paid-features';
 import Settings from './pages/Settings.vue';
 import Onboarding from './pages/Onboarding.vue';
@@ -14,6 +14,7 @@ import SettingsAbout from './pages/settings/About.vue';
 import SettingsLabels from './pages/settings/Labels.vue';
 import SettingsAccount from './pages/settings/Account.vue';
 import SettingsTeamAdmin from './pages/settings/TeamAdmin.vue';
+import SettingsOrganisation from './pages/settings/Organisation.vue';
 import JoinWorkspace from './pages/JoinWorkspace.vue';
 import VerifyEmail from './pages/VerifyEmail.vue';
 import ResetPassword from './pages/ResetPassword.vue';
@@ -33,6 +34,7 @@ const routeTitles = {
   'Settings-About': `About - ${APP_NAME}`,
   'Settings-Labels': `Labels - ${APP_NAME}`,
   'Settings-Workspace': `Team - ${APP_NAME}`,
+  'Settings-Organisation': `Organisation - ${APP_NAME}`,
   Onboarding: `Welcome - ${APP_NAME}`,
 };
 
@@ -87,6 +89,11 @@ const routes = [
             },
           ]
         : []),
+      {
+        path: 'organisation',
+        name: 'Settings-Organisation',
+        component: SettingsOrganisation,
+      },
       {
         path: 'shortcuts',
         name: 'Settings-Shortcuts',
@@ -175,41 +182,18 @@ const router = createRouter({
 });
 
 router.beforeEach(async (to) => {
-  // A hung native IPC call must never block the first route. Bound the read,
-  // then fall back to the synchronous mirror which is correct for returning users.
-  let onboardingCompleted;
-  try {
-    onboardingCompleted = await Promise.race([
-      getSetting('onboardingCompleted'),
-      new Promise((resolve) => setTimeout(() => resolve(undefined), 1500)),
-    ]);
-  } catch {
-    onboardingCompleted = undefined;
-  }
-  if (onboardingCompleted === undefined) {
-    onboardingCompleted = getSettingSync('onboardingCompleted');
+  const settings = useSettingsStore();
+  // Bounded wait for the boot load; after it the app may still be unready
+  // (stalled native storage). Never redirect away from the current route on an
+  // unready default `false`; only actual vault/account/data proof counts then.
+  await waitForSettingsBoot(settings);
+  const onboardingCompleted = await hasOnboardingProof();
+  if (!settings.ready) {
+    return onboardingCompleted && to.name === 'Onboarding'
+      ? { name: 'Home' }
+      : undefined;
   }
   if (!onboardingCompleted && to.name !== 'Onboarding') {
-    // A configured vault is also proof that setup ran: a corrupt or repaired
-    // settings store must not bounce an existing user back to the wizard over
-    // their own notes (C-65).
-    try {
-      onboardingCompleted = await Promise.race([
-        hasCompletedOnboarding(),
-        new Promise((resolve) => setTimeout(() => resolve(false), 1500)),
-      ]);
-    } catch {
-      onboardingCompleted = false;
-    }
-  }
-  if (!onboardingCompleted && to.name !== 'Onboarding') {
-    // A device that already holds an account has completed setup: a lost flag
-    // must not trap it in onboarding, where Settings and signing out are
-    // unreachable. That happened live — authenticated with two accounts,
-    // pinned on #/onboarding — so the account index, not the flag alone, is
-    // the authority here.
-    const { listAccounts } = await import('@/lib/accounts-index');
-    if (listAccounts().length) return;
     return { name: 'Onboarding' };
   }
   // Symmetric guard: a completed user parked on the onboarding route (e.g. a

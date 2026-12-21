@@ -1,7 +1,7 @@
 /** Write ProseMirror JSON into Yjs doc at creation/import. Yjs is only content store, no later conversion. */
 
 import * as Y from 'yjs';
-import { appendUpdate, appendBatch, compactUpdates } from '@/lib/native/yjs.js';
+import { appendUpdate, appendBatch, compactUpdates, getSnapshot } from '@/lib/native/yjs.js';
 import { isEncryptedContent } from '@/utils/crypto/encryption.js';
 
 let helpersPromise = null;
@@ -58,12 +58,48 @@ export async function writeNotesContentToYjs(notes) {
   );
 }
 
-/** Replace note Yjs content with given full content. Appends full-state update (correct on empty, duplicates otherwise). Compacts instead, unsafe live. */
-export async function replaceNoteContentInYjs(noteId, content) {
-  if (!noteId || !content || typeof content !== 'object') return;
+/**
+ * Update a note's existing Yjs content in place and compact the result.
+ * `contentOrUpdater` is either full ProseMirror JSON or a function receiving
+ * the current document from Yjs (or `fallbackContent` when the doc is empty).
+ * Mutating the loaded doc gives the written state vector coverage over the
+ * stored rows, so the compaction guard can safely replace them.
+ */
+export async function replaceNoteContentInYjs(
+  noteId,
+  contentOrUpdater,
+  fallbackContent = null,
+) {
+  if (!noteId) return null;
   const helpers = await getHelpers();
   const schema = await helpers.ensureSchema();
-  const update = await encodeContentUpdate(schema, content);
-  if (!update) return;
-  await compactUpdates(noteId, update);
+  const { prosemirrorJSONToYXmlFragment, yXmlFragmentToProsemirrorJSON } =
+    await import('@tiptap/y-tiptap');
+  const doc = new Y.Doc();
+  try {
+    const snapshot = await getSnapshot(noteId);
+    if (snapshot && snapshot.length > 0) {
+      Y.applyUpdate(doc, helpers.toUint8Array(snapshot), 'load');
+    }
+    const frag = doc.getXmlFragment('content');
+    const current =
+      frag.length > 0
+        ? await yXmlFragmentToProsemirrorJSON(frag)
+        : fallbackContent;
+    const next =
+      typeof contentOrUpdater === 'function'
+        ? await contentOrUpdater(current)
+        : contentOrUpdater;
+    if (!next || typeof next !== 'object' || isEncryptedContent(next)) {
+      return null;
+    }
+    prosemirrorJSONToYXmlFragment(schema, next, frag);
+    const update = Y.encodeStateAsUpdate(doc);
+    if (update.byteLength > 0) {
+      await compactUpdates(noteId, update);
+    }
+    return next;
+  } finally {
+    doc.destroy();
+  }
 }

@@ -40,7 +40,12 @@ import { shareFileViaNative } from '@/lib/native/share';
 import mime from 'mime';
 import { assetFileName } from '@/utils/assets/storage.js';
 import { insertFileBlockOptimistic } from '@/lib/tiptap/exts/create-file-block.js';
-import { getStoredZoomLevel, setStoredZoomLevel } from '@/utils/ui/zoom';
+import { useSettingsStore } from '@/store/settings';
+import { policyState } from '@/store/policy';
+import {
+  getEffectivePolicyValue,
+  policyRestrictionHint,
+} from '@/lib/policy-cache';
 import { bindGlobalShortcuts } from '@/utils/ui/globalShortcuts.js';
 
 const highlighterColors = [
@@ -77,6 +82,7 @@ const inlineFormatItems = [
 
 export function useNoteMenu(props) {
   const { translations } = useTranslations();
+  const settings = useSettingsStore();
   const toolbar = useToolbarConfig();
   const visibleItems = toolbar.visibleItems;
   const showCustomizer = ref(false);
@@ -106,6 +112,20 @@ export function useNoteMenu(props) {
 
   // Export handlers are async but were fired as bare click callbacks, so the
   // control had no busy state and repeat clicks started overlapping exports.
+  const exportRestricted = computed(
+    () =>
+      getEffectivePolicyValue(policyState.effective, 'security.allowExport') ===
+      false
+  );
+  const exportRestrictedHint = computed(() =>
+    exportRestricted.value
+      ? policyRestrictionHint(
+          policyState.effective,
+          'security.allowExport',
+          'Export is disabled.'
+        )
+      : ''
+  );
   const busyExports = ref(new Set());
   const actionBusy = computed(() =>
     Object.fromEntries(
@@ -116,6 +136,13 @@ export function useNoteMenu(props) {
     )
   );
   async function withExportFeedback(name, fn) {
+    if (exportRestricted.value) {
+      actionsDialog.alert({
+        title: translations.value.settings?.alertTitle || 'Export unavailable',
+        body: exportRestrictedHint.value || 'Export is disabled.',
+      });
+      return;
+    }
     if (busyExports.value.has(name)) return;
     const next = new Set(busyExports.value);
     next.add(name);
@@ -513,6 +540,8 @@ export function useNoteMenu(props) {
       title: translations.value.share?.exportNoteDialogTitle || 'BEA',
       icon: 'riFileTextFill',
       busy: actionBusy.value.bea,
+      disabled: exportRestricted.value,
+      policyHint: exportRestrictedHint.value,
       handler: () => withExportFeedback('bea', isMobile
         ? () =>
             tryShareOrExport(shareBEA, () =>
@@ -525,6 +554,8 @@ export function useNoteMenu(props) {
       title: 'HTML',
       icon: 'riPagesLine',
       busy: actionBusy.value.html,
+      disabled: exportRestricted.value,
+      policyHint: exportRestrictedHint.value,
       handler: () => withExportFeedback('html', isMobile
         ? () =>
             tryShareOrExport(shareHTML, () =>
@@ -537,6 +568,8 @@ export function useNoteMenu(props) {
       title: 'Markdown',
       icon: 'riMarkdownLine',
       busy: actionBusy.value.markdown,
+      disabled: exportRestricted.value,
+      policyHint: exportRestrictedHint.value,
       handler: () => withExportFeedback('markdown', isMobile
         ? () =>
             tryShareOrExport(shareMD, () => exportMD(props.id, props.note?.title || '', props.editor))
@@ -547,6 +580,8 @@ export function useNoteMenu(props) {
       title: 'PDF',
       icon: 'riFile2Line',
       busy: actionBusy.value.pdf,
+      disabled: exportRestricted.value,
+      policyHint: exportRestrictedHint.value,
       handler: () => withExportFeedback('pdf', handlePdfExport),
     },
   ]);
@@ -714,11 +749,13 @@ export function useNoteMenu(props) {
   }
 
   function setZoom(level) {
-    setStoredZoomLevel(level);
+    void settings.set('zoomLevel', level).catch((err) => {
+      console.warn('[settings] zoom write failed:', err?.message || err);
+    });
   }
 
   function exitReader(){ store.inReaderMode=false; props.editor?.setOptions?.({editable:true}); document.documentElement.removeAttribute('data-reader-theme-legacy'); }
-  function toggleReaderMode(){ setZoom(getStoredZoomLevel()); const next=!store.inReaderMode; store.inReaderMode=next; if(next){ props.editor?.setOptions?.({editable:false}); } else exitReader(); }
+  function toggleReaderMode(){ setZoom(settings.values.zoomLevel); const next=!store.inReaderMode; store.inReaderMode=next; if(next){ props.editor?.setOptions?.({editable:false}); } else exitReader(); }
 
   function deleteNode() {
     dialog.confirm({
@@ -813,6 +850,8 @@ export function useNoteMenu(props) {
     isRecording,
     formattedTime,
     toggleRecording,
+    exportRestricted,
+    exportRestrictedHint,
     currentTextColor,
     currentHighlightClass,
     currentHighlightHex,

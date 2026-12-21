@@ -490,6 +490,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+@reference '../../../../assets/css/tailwind.css';
 .pdf-error {
   @apply flex items-center gap-2 p-4 rounded-xl bg-neutral-100 dark:bg-neutral-800 text-neutral-500;
 }

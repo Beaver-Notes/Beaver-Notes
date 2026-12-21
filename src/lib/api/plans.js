@@ -4,7 +4,11 @@ function getClient(baseUrl) {
   return getApiClient(baseUrl ? { baseUrl } : undefined);
 }
 
-export async function getPlans({ baseUrl, signal } = {}) {
+export async function getPlans({ baseUrl, signal, orgId, workspaceId } = {}) {
   const client = getClient(baseUrl);
-  return client.get('/plans', { baseUrl, signal });
+  return client.get('/plans', {
+    baseUrl,
+    signal,
+    query: { orgId, workspaceId },
+  });
 }

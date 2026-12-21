@@ -1,9 +1,15 @@
 import { getApiClient, ApiError } from './client';
+import { createRequestCoalescer } from './single-flight';
 import { useAccountStore } from '@/store/account';
 import { loadOrCreateIdentity } from '@/utils/crypto/identity';
 import { importCollabKey } from '@/utils/crypto/collab';
 import { bytesToHex } from '@/utils/crypto/hex';
-import { wrapNoteKeyForRecipient, recoverNoteKeyFromEnvelopes } from '@/utils/crypto/note-key';
+import {
+  wrapNoteKeyForRecipient,
+  recoverNoteKeyringFromEnvelopes,
+  buildNoteKeyPayload,
+  parseNoteKeyPayload,
+} from '@/utils/crypto/note-key';
 import { encryptName, decryptName } from '@/utils/crypto/comment-crypto';
 import { encryptJSON, decryptJSON } from '@/utils/sync/crypto';
 import {
@@ -14,7 +20,10 @@ import {
   fetchSecureBlob,
   clearSecureBlob,
 } from '@/lib/native/security';
-import { settingsMirrorKey } from '@/lib/settings';
+import {
+  WORKSPACE_KEYS_CREDENTIAL_MIRROR,
+  LEGACY_PLAINTEXT_WORKSPACE_KEYS,
+} from '@/lib/workspace-key-cache';
 
 // AAD domain binding vault-wrapped workspace key envelopes to their purpose,
 // so they can never be replayed as (or from) regular sync payloads.
@@ -25,9 +34,14 @@ export const VAULT_WRAPPED_KEYS_AAD = 'beaver-workspace-keys:v1';
 // (ensureMetaRoomKey, workspace name encryption) check it before falling back
 // to the network fetch + ML-KEM unwrap path.
 const workspaceKeyCache = new Map();
+// Older generations of a rotated workspace key, recovered from a keyring
+// envelope. Kept next to the current key so the Rust session can still open
+// pre-rotation rows; never handed out as the current key.
+const workspacePreviousKeysCache = new Map();
 
-// Mirror of the cache in the per-instance settings namespace, so a restart
-// still has the key instead of having to re-unwrap it from the server.
+// Mirror of the cache in the dedicated security-credential localStorage
+// namespace (`beaver:workspace-key-cache:`), so a restart still has the key
+// instead of having to re-unwrap it from the server. Never settings, never sync.
 // One blob, not one key per workspace: sign-out clears it in a single call.
 //
 // SC-1-02: the mirror is a credential (it is the E2E root for every workspace
@@ -35,8 +49,8 @@ const workspaceKeyCache = new Map();
 // encrypted (OS keyring) in a secure blob plus an encrypted localStorage
 // mirror, never in plaintext. The pre-fix plaintext mirror under
 // `workspace-keys` is migrated once on the first read and then deleted.
-const WORKSPACE_KEYS_MIRROR = 'workspace-keys-v2';
-const WORKSPACE_KEYS_LEGACY_MIRROR = 'workspace-keys';
+const WORKSPACE_KEYS_MIRROR = WORKSPACE_KEYS_CREDENTIAL_MIRROR;
+const WORKSPACE_KEYS_LEGACY_MIRROR = LEGACY_PLAINTEXT_WORKSPACE_KEYS;
 const WORKSPACE_KEYS_BLOB = 'workspaceKeysSecure';
 const WORKSPACE_KEY_HEX = /^[0-9a-f]{64}$/;
 
@@ -65,13 +79,15 @@ function fromBase64(base64) {
   }
 }
 
+// Persisted values are a bare 64-hex key (legacy) or a keyring payload after a
+// rotation. Normalize both to `{ current, previous }`.
 function sanitizePersistedKeys(parsed) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
   const keys = {};
-  for (const [id, hex] of Object.entries(parsed)) {
-    if (typeof id === 'string' && typeof hex === 'string' && WORKSPACE_KEY_HEX.test(hex)) {
-      keys[id] = hex;
-    }
+  for (const [id, value] of Object.entries(parsed)) {
+    if (typeof id !== 'string') continue;
+    const ring = parseNoteKeyPayload(value);
+    if (ring) keys[id] = ring;
   }
   return keys;
 }
@@ -80,7 +96,7 @@ function sanitizePersistedKeys(parsed) {
 // the cache, persisted securely, and then deleted.
 function readLegacyPlaintextKeys() {
   try {
-    const raw = localStorage.getItem(settingsMirrorKey(WORKSPACE_KEYS_LEGACY_MIRROR));
+    const raw = localStorage.getItem(WORKSPACE_KEYS_LEGACY_MIRROR);
     const parsed = raw ? JSON.parse(raw) : null;
     return sanitizePersistedKeys(parsed);
   } catch {
@@ -89,7 +105,13 @@ function readLegacyPlaintextKeys() {
 }
 
 function seedCache(keys) {
-  for (const [id, hex] of Object.entries(keys)) workspaceKeyCache.set(id, hex);
+  for (const [id, value] of Object.entries(keys)) {
+    const ring = typeof value === 'string' ? parseNoteKeyPayload(value) : value;
+    if (!ring?.current) continue;
+    workspaceKeyCache.set(id, ring.current);
+    if (ring.previous?.length) workspacePreviousKeysCache.set(id, ring.previous);
+    else workspacePreviousKeysCache.delete(id);
+  }
 }
 
 // Producing the safeStorage cipher is async, so it can race a clear (account
@@ -99,14 +121,22 @@ function seedCache(keys) {
 async function buildWorkspaceKeysCipher() {
   if (!(await safeStorageAvailable())) return null;
   if (workspaceKeyCache.size === 0) return null;
-  return encryptString(toBase64(JSON.stringify(Object.fromEntries(workspaceKeyCache))));
+  // Persist the ring, not just the current key: after a rotation a restart
+  // still needs the previous generations to decrypt pre-rotation rows. A
+  // workspace without previous keys keeps the legacy bare-hex shape.
+  const persisted = {};
+  for (const [id, hex] of workspaceKeyCache) {
+    const previous = workspacePreviousKeysCache.get(id) || [];
+    persisted[id] = previous.length ? buildNoteKeyPayload(hex, previous) : hex;
+  }
+  return encryptString(toBase64(JSON.stringify(persisted)));
 }
 
 function writeWorkspaceKeysCipher(cipher, generation) {
   // Never fall back to a plaintext write.
   if (generation !== clearGeneration) return;
   try {
-    localStorage.setItem(settingsMirrorKey(WORKSPACE_KEYS_MIRROR), cipher);
+    localStorage.setItem(WORKSPACE_KEYS_MIRROR, cipher);
   } catch {
     // Mirror is best-effort; the in-memory cache still serves this session.
   }
@@ -147,7 +177,7 @@ export function hydrateWorkspaceKeys() {
         // always safe — it shortens the plaintext's life on disk.
         queuePersistWorkspaceKeys();
         try {
-          localStorage.removeItem(settingsMirrorKey(WORKSPACE_KEYS_LEGACY_MIRROR));
+          localStorage.removeItem(WORKSPACE_KEYS_LEGACY_MIRROR);
         } catch {
           // Nothing left behind if the key was never written.
         }
@@ -162,7 +192,7 @@ export function hydrateWorkspaceKeys() {
       }
       if (!cipher) {
         try {
-          cipher = localStorage.getItem(settingsMirrorKey(WORKSPACE_KEYS_MIRROR));
+          cipher = localStorage.getItem(WORKSPACE_KEYS_MIRROR);
         } catch {
           cipher = null;
         }
@@ -187,9 +217,26 @@ export function getCachedWorkspaceKey(workspaceId) {
   return workspaceKeyCache.get(workspaceId) ?? null;
 }
 
-export function setCachedWorkspaceKey(workspaceId, workspaceKeyHex) {
+/** Older generations of the workspace key recovered from a keyring envelope. */
+export function getCachedWorkspacePreviousKeys(workspaceId) {
+  return workspacePreviousKeysCache.get(workspaceId) ?? [];
+}
+
+/**
+ * Cache the current workspace key. `previousKeys` (optional) replaces the
+ * archived ring when provided; existing single-key callers keep working and
+ * leave any recovered ring untouched.
+ */
+export function setCachedWorkspaceKey(workspaceId, workspaceKeyHex, previousKeys) {
   if (!workspaceId || typeof workspaceKeyHex !== 'string' || !workspaceKeyHex) return;
   workspaceKeyCache.set(workspaceId, workspaceKeyHex);
+  if (Array.isArray(previousKeys)) {
+    const previous = previousKeys.filter(
+      (hex) => typeof hex === 'string' && WORKSPACE_KEY_HEX.test(hex) && hex !== workspaceKeyHex
+    );
+    if (previous.length) workspacePreviousKeysCache.set(workspaceId, [...new Set(previous)]);
+    else workspacePreviousKeysCache.delete(workspaceId);
+  }
   // Fire-and-forget: callers are sync contexts. A failed persist keeps this
   // session working from memory and re-wraps from the server next start.
   queuePersistWorkspaceKeys();
@@ -204,6 +251,7 @@ export function setCachedWorkspaceKey(workspaceId, workspaceKeyHex) {
 export function forgetCachedWorkspaceKey(workspaceId) {
   if (!workspaceId || !workspaceKeyCache.has(workspaceId)) return;
   workspaceKeyCache.delete(workspaceId);
+  workspacePreviousKeysCache.delete(workspaceId);
   queuePersistWorkspaceKeys();
 }
 
@@ -213,10 +261,11 @@ export function forgetCachedWorkspaceKey(workspaceId) {
  */
 export function clearWorkspaceKeyCache() {
   workspaceKeyCache.clear();
+  workspacePreviousKeysCache.clear();
   clearGeneration += 1;
   try {
-    localStorage.removeItem(settingsMirrorKey(WORKSPACE_KEYS_MIRROR));
-    localStorage.removeItem(settingsMirrorKey(WORKSPACE_KEYS_LEGACY_MIRROR));
+    localStorage.removeItem(WORKSPACE_KEYS_MIRROR);
+    localStorage.removeItem(WORKSPACE_KEYS_LEGACY_MIRROR);
   } catch {
     // Nothing to clear if the mirror was never written.
   }
@@ -231,9 +280,20 @@ export function clearWorkspaceKeyCache() {
   hydratePromise = null;
 }
 
-/** Wrap workspace key under session AEK so members recovering passphrase re-derive locally. Returns base64 envelope. */
-export async function buildVaultWrappedKeys(workspaceKeyHex) {
-  const payload = new TextEncoder().encode(JSON.stringify({ workspaceKey: workspaceKeyHex }));
+/**
+ * Wrap the workspace key under the session AEK so members recovering the
+ * passphrase re-derive it locally. Returns the envelope string. With a
+ * previous ring the stored payload is a keyring (`{v,cur,prev}`); without one
+ * it keeps the legacy bare-hex shape an older client can still read.
+ */
+export async function buildVaultWrappedKeys(workspaceKeyHex, previousWorkspaceKeys = []) {
+  const previous = (previousWorkspaceKeys || []).filter(
+    (hex) => typeof hex === 'string' && WORKSPACE_KEY_HEX.test(hex) && hex !== workspaceKeyHex
+  );
+  const workspaceKey = previous.length
+    ? buildNoteKeyPayload(workspaceKeyHex, previous)
+    : workspaceKeyHex;
+  const payload = new TextEncoder().encode(JSON.stringify({ workspaceKey }));
   return encryptJSON(
     {
       update: payload,
@@ -245,16 +305,20 @@ export async function buildVaultWrappedKeys(workspaceKeyHex) {
   );
 }
 
-/** Inverse of buildVaultWrappedKeys: decrypt envelope, recover workspaceKeyHex. Null on bad input or locked key, best-effort. */
+/**
+ * Inverse of buildVaultWrappedKeys: decrypt the envelope and recover the
+ * current key plus any archived generations. Reads both the keyring payload and
+ * the legacy bare-hex one. Null on bad input or locked key, best-effort.
+ */
 export async function unwrapWorkspaceKeysFromVault(vaultWrappedKeys) {
   if (!vaultWrappedKeys || typeof vaultWrappedKeys !== 'string') return null;
   try {
     const res = await decryptJSON(vaultWrappedKeys, VAULT_WRAPPED_KEYS_AAD);
     if (!res?.update) return null;
     const decoded = JSON.parse(new TextDecoder().decode(res.update));
-    const workspaceKeyHex = decoded?.workspaceKey;
-    return typeof workspaceKeyHex === 'string' && workspaceKeyHex
-      ? { workspaceKeyHex }
+    const ring = parseNoteKeyPayload(decoded?.workspaceKey);
+    return ring
+      ? { workspaceKeyHex: ring.current, previousWorkspaceKeys: ring.previous }
       : null;
   } catch {
     return null;
@@ -352,6 +416,9 @@ export async function createWorkspace(name, options = {}) {
   const { body, workspaceKeyHex } = await provisionWorkspacePayload(name);
   if (emoji) body.emoji = emoji;
   if (color) body.color = color;
+  // Never copy settings rows into a new workspace; its values start from
+  // defaults and the store seeds any chosen user values explicitly.
+  body.copySettings = false;
   const res = await client.post('/workspaces', body, { signal });
   if (res?.id) setCachedWorkspaceKey(res.id, workspaceKeyHex);
   return res;
@@ -401,11 +468,12 @@ export async function deleteWorkspace(id, { baseUrl, signal } = {}) {
   return client.delete(`/workspaces/${encodeURIComponent(id)}`, { signal });
 }
 
-export async function addMember(workspaceId, identifier, role = 'editor', { baseUrl, signal } = {}) {
+export async function addMember(workspaceId, identifier, role = 'editor', { baseUrl, signal, requireApproval = false } = {}) {
   const client = getClient(baseUrl);
   const body = /\S+@\S+\.\S+/.test(identifier.trim())
     ? { email: identifier.trim().toLowerCase(), role }
     : { username: identifier.trim().toLowerCase(), role };
+  if (requireApproval) body.requireApproval = true;
   return client.post(
     `/workspaces/${encodeURIComponent(workspaceId)}/members`,
     body,
@@ -456,9 +524,48 @@ export async function denyWorkspaceJoinRequest(requestId, { baseUrl, signal } = 
   );
 }
 
+const workspacePublicKeysCoalesce = createRequestCoalescer();
+
 export async function getWorkspaceMembers(workspaceId, { baseUrl, signal } = {}) {
   const client = getClient(baseUrl);
   return client.get(`/workspaces/${encodeURIComponent(workspaceId)}/members`, { signal });
+}
+
+export async function getWorkspaceActivity(workspaceId, { baseUrl, signal, query } = {}) {
+  const client = getClient(baseUrl);
+  const raw = await client.get(
+    `/workspaces/${encodeURIComponent(workspaceId)}/activity`,
+    { signal, query }
+  );
+  return {
+    activity: Array.isArray(raw?.activity) ? raw.activity : [],
+  };
+}
+
+export async function listWorkspaceInvites(workspaceId, { baseUrl, signal } = {}) {
+  const client = getClient(baseUrl);
+  const raw = await client.get(
+    `/workspaces/${encodeURIComponent(workspaceId)}/invites`,
+    { signal }
+  );
+  return Array.isArray(raw?.invites) ? raw.invites : [];
+}
+
+export async function resendWorkspaceInvite(workspaceId, inviteId, { baseUrl, signal } = {}) {
+  const client = getClient(baseUrl);
+  return client.post(
+    `/workspaces/${encodeURIComponent(workspaceId)}/invites/${encodeURIComponent(inviteId)}/resend`,
+    {},
+    { signal }
+  );
+}
+
+export async function revokeWorkspaceInvite(workspaceId, inviteId, { baseUrl, signal } = {}) {
+  const client = getClient(baseUrl);
+  return client.delete(
+    `/workspaces/${encodeURIComponent(workspaceId)}/invites/${encodeURIComponent(inviteId)}`,
+    { signal }
+  );
 }
 
 export async function provisionWorkspaceKey(workspaceId, recipients, { baseUrl, signal } = {}) {
@@ -466,16 +573,39 @@ export async function provisionWorkspaceKey(workspaceId, recipients, { baseUrl, 
   return client.post(`/workspaces/${encodeURIComponent(workspaceId)}/keys`, { recipients }, { signal });
 }
 
+// Client-driven rotation after a member removal: atomically replaces every
+// workspace envelope under a new key generation, re-encrypts the name and
+// refreshes the vault copy. The server stores opaque strings only.
+export async function rotateWorkspaceKey(
+  workspaceId,
+  { recipients, nameEncrypted, vaultWrappedKeys },
+  { baseUrl, signal } = {}
+) {
+  const client = getClient(baseUrl);
+  const body = { recipients, nameEncrypted };
+  if (vaultWrappedKeys) body.vaultWrappedKeys = vaultWrappedKeys;
+  return client.post(
+    `/workspaces/${encodeURIComponent(workspaceId)}/keys/rotate`,
+    body,
+    { signal }
+  );
+}
+
 // Every member device's KEM public key plus whether it already holds a
 // workspace-key envelope. Mirrors /collaboration/public-keys: the key-holder
 // wraps only for devices the server reports `hasEnvelope: false`.
 export async function getWorkspacePublicKeys(workspaceId, { baseUrl, signal } = {}) {
-  const client = getClient(baseUrl);
-  const res = await client.get(
-    `/workspaces/${encodeURIComponent(workspaceId)}/public-keys`,
-    { signal }
-  );
-  return Array.isArray(res?.collaborators) ? res.collaborators : [];
+  const run = async () => {
+    const client = getClient(baseUrl);
+    const res = await client.get(
+      `/workspaces/${encodeURIComponent(workspaceId)}/public-keys`,
+      { signal }
+    );
+    return Array.isArray(res?.collaborators) ? res.collaborators : [];
+  };
+  return signal
+    ? run()
+    : workspacePublicKeysCoalesce(`${baseUrl || ''}|${workspaceId}`, run);
 }
 
 // The caller's raw workspace record, or null when they are not a member.
@@ -504,10 +634,12 @@ export async function recoverWorkspaceKeyFromRecord(ws, identity) {
 
   const envelopes = workspaceKeyEnvelopes(ws);
   if (envelopes.length > 0) {
-    const fromDevice = await recoverNoteKeyFromEnvelopes(envelopes, identity, ws.id);
+    // No note id: the workspace ring lives in this module's cache, not the
+    // note-key caches (a workspace id must never alias a note id there).
+    const fromDevice = await recoverNoteKeyringFromEnvelopes(envelopes, identity);
     if (fromDevice) {
-      setCachedWorkspaceKey(ws.id, fromDevice);
-      return fromDevice;
+      setCachedWorkspaceKey(ws.id, fromDevice.current, fromDevice.previous);
+      return fromDevice.current;
     }
   }
 
@@ -516,7 +648,7 @@ export async function recoverWorkspaceKeyFromRecord(ws, identity) {
   // locked or the row is foreign; that is equivalent to "no envelope here".
   const legacy = await unwrapWorkspaceKeysFromVault(ws.vaultWrappedKeys).catch(() => null);
   if (legacy?.workspaceKeyHex) {
-    setCachedWorkspaceKey(ws.id, legacy.workspaceKeyHex);
+    setCachedWorkspaceKey(ws.id, legacy.workspaceKeyHex, legacy.previousWorkspaceKeys);
     return legacy.workspaceKeyHex;
   }
 

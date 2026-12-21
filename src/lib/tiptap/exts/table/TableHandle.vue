@@ -304,9 +304,9 @@ export default {
   border-radius: 7px;
   cursor: pointer;
   pointer-events: auto;
-  border: 1px solid theme('colors.neutral.300');
-  background: theme('colors.white');
-  color: theme('colors.neutral.500');
+  border: 1px solid var(--color-neutral-300);
+  background: var(--color-white);
+  color: var(--color-neutral-500);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 /* A forgiving hit area: the visible box stays compact, but a near miss on the
@@ -318,16 +318,16 @@ export default {
   border-radius: inherit;
 }
 :root.dark .thandle {
-  border-color: theme('colors.neutral.600');
-  background: theme('colors.neutral.800');
-  color: theme('colors.neutral.400');
+  border-color: var(--color-neutral-600);
+  background: var(--color-neutral-800);
+  color: var(--color-neutral-400);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
 }
 .thandle:hover,
 .thandle.open {
-  color: hsl(var(--twc-primary));
-  border-color: hsl(var(--twc-primary) / 0.3);
-  background: hsl(var(--twc-primary) / 0.08);
+  color: var(--color-primary);
+  border-color: color-mix(in oklab, var(--color-primary) 30%, transparent);
+  background: color-mix(in oklab, var(--color-primary) 8%, transparent);
 }
 
 /* Hide HTML5 drag handles on touch devices (they don't work on touch). */
@@ -338,9 +338,9 @@ export default {
 }
 :root.dark .thandle:hover,
 :root.dark .thandle.open {
-  color: hsl(var(--twc-primary));
-  border-color: hsl(var(--twc-primary) / 0.3);
-  background: hsl(var(--twc-primary) / 0.08);
+  color: var(--color-primary);
+  border-color: color-mix(in oklab, var(--color-primary) 30%, transparent);
+  background: color-mix(in oklab, var(--color-primary) 8%, transparent);
 }
 .thandle:active {
   transform: scale(0.92);

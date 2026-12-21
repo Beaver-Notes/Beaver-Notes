@@ -1,14 +1,22 @@
-import { computed, ref } from 'vue';
-import { getSettingSync, setSetting } from '@/lib/settings';
+import { computed } from 'vue';
 import { useAccountStore } from '@/store/account';
+import { useSettingsStore } from '@/store/settings';
 import { SYNC_TRANSPORT, normalizeSyncTransport, resolveSyncTransport } from '@/lib/api/types.js';
 import { kickRustSync } from '@/utils/sync/rust-shim.js';
 
 export function useSyncTransport() {
   const accountStore = useAccountStore();
+  const settings = useSettingsStore();
   // What this install stored. It is a preference, not the answer: the plan
   // decides (see `transport`), so a stored "remote" cannot outlive the plan.
-  const stored = ref(normalizeSyncTransport(getSettingSync('syncTransport')));
+  // The settings schema stores the cloud choice as "cloud"; the sync engine
+  // API calls the same transport "remote".
+  const stored = computed(() => {
+    const value = settings.values.syncTransport;
+    return normalizeSyncTransport(
+      value === 'cloud' ? SYNC_TRANSPORT.REMOTE : value
+    );
+  });
 
   // Folder sync is the free/anonymous transport. A paid account syncs to the
   // cloud even if a folder path is still stored on this install, so a paid
@@ -44,14 +52,22 @@ export function useSyncTransport() {
       return;
     }
     if (value === SYNC_TRANSPORT.FOLDER && accountStore.isPaidPlan) return;
-    stored.value = value;
-    await setSetting('syncTransport', value);
+    try {
+      await settings.set(
+        'syncTransport',
+        value === SYNC_TRANSPORT.REMOTE ? 'cloud' : 'folder'
+      );
+    } catch (err) {
+      console.warn('[sync] transport write failed:', err?.message || err);
+      return;
+    }
     if (accountStore.isAuthenticated) {
       kickRustSync();
     }
   }
 
   return {
+    stored,
     transport,
     isFolder,
     isRemote,

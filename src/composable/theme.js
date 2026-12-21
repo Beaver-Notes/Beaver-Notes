@@ -1,21 +1,25 @@
-import { ref, onMounted, onUnmounted } from 'vue';
-import { getSettingSync, setSetting } from '@/lib/settings';
+import { computed, ref } from 'vue';
 import { isTauri, invoke } from '@tauri-apps/api/core';
 import { backend } from '@/lib/tauri-bridge';
 import { getNativeDarkTheme } from '@/lib/native/app';
 import { isMobileRuntime } from '@/lib/tauri/runtime';
-const currentTheme = ref('');
+import { useSettingsStore } from '@/store/settings';
+
 /** Resolved theme, exported for consumers that only need to react to it
- *  (editor blocks) without re-running loadTheme on every mount. */
+ *  (editor blocks) without re-running theme application on every mount. */
 export const resolvedDarkTheme = ref(
   typeof document !== 'undefined' &&
     document.documentElement.classList.contains('dark')
 );
 
+// Theme currently applied to the document. Internal: the source of truth is
+// the settings store; this only lets the system-color listeners ignore events
+// while an explicit light/dark choice is active.
+let appliedTheme = 'system';
+
 let mediaQuery = null;
 let mediaQueryListener = null;
 let cleanupThemeSync = null;
-let themeComposableUsers = 0;
 let themeSurfaceSyncFrame = null;
 
 function ensureThemeColorMeta() {
@@ -145,7 +149,7 @@ function clearSystemThemeSync() {
 }
 
 async function syncSystemThemeFromNative() {
-  if (currentTheme.value !== 'system') return;
+  if (appliedTheme !== 'system') return;
 
   // matchMedia tracks the OS theme; the native window theme reports Light
   // when unset, so it can only demote, never inform. Browser wins.
@@ -161,10 +165,13 @@ async function syncSystemThemeFromNative() {
 
 function ensureSystemThemeSync() {
   clearSystemThemeSync();
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return;
+  }
 
   mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
   mediaQueryListener = (event) => {
-    if (currentTheme.value !== 'system') return;
+    if (appliedTheme !== 'system') return;
     applyResolvedTheme(event.matches);
     void syncSystemThemeFromNative();
   };
@@ -176,7 +183,7 @@ function ensureSystemThemeSync() {
   }
 
   const handleVisibilityOrFocus = () => {
-    if (currentTheme.value !== 'system') return;
+    if (appliedTheme !== 'system') return;
     void syncSystemThemeFromNative();
   };
 
@@ -186,7 +193,7 @@ function ensureSystemThemeSync() {
   const unlistenPromise = backend.listenPayload(
     'system-theme-changed',
     ({ dark }) => {
-      if (currentTheme.value !== 'system') return;
+      if (appliedTheme !== 'system') return;
       // matchMedia already tracks the OS theme via its own listener;
       // the native event can only disagree when the window theme is unset.
       if (typeof window.matchMedia !== 'undefined') return;
@@ -203,52 +210,44 @@ function ensureSystemThemeSync() {
   };
 }
 
-// Apply a theme to the document. It never persists: the boot path runs before
-// the settings store is hydrated, so it can only see the default (or a
-// pre-namespace leftover), and writing that back here overwrote the user's real
-// choice before hydration could read it — the choice was lost on every launch.
-function applyTheme(name, isSystem = false) {
+// Apply a theme to the document. Never persists: the settings store owns the
+// choice and calls this from its registered effects after a successful write.
+export function applyTheme(themeValue) {
+  const normalized =
+    themeValue === 'light' || themeValue === 'dark' || themeValue === 'system'
+      ? themeValue
+      : 'system';
   clearSystemThemeSync();
 
-  currentTheme.value = isSystem ? 'system' : name;
+  appliedTheme = normalized;
 
-  if (currentTheme.value === 'system') {
+  if (normalized === 'system') {
     applyResolvedTheme(getBrowserDarkPreference());
     ensureSystemThemeSync();
     void syncSystemThemeFromNative();
   } else {
-    applyResolvedTheme(currentTheme.value === 'dark');
+    applyResolvedTheme(normalized === 'dark');
   }
 }
 
-// A user choice: apply it and remember it.
-function setTheme(name, isSystem = false) {
-  applyTheme(name, isSystem);
-
-  void setSetting('theme', currentTheme.value).catch((err) =>
-    console.warn('[theme] write failed:', err?.message || err),
-  );
-}
-
-// Boot: apply what is already stored. `applyHydratedSettings` calls this again
-// once the settings store is authoritative, so this read stays write-free.
-function loadTheme() {
-  const themeName = getSettingSync('theme') || 'system';
-  applyTheme(themeName, themeName === 'system');
-}
-
 export function useTheme() {
-  onMounted(() => {
-    themeComposableUsers += 1;
-    loadTheme();
-  });
+  const store = useSettingsStore();
+  const currentTheme = computed(() => store.values.theme);
 
-  onUnmounted(() => {
-    themeComposableUsers = Math.max(0, themeComposableUsers - 1);
-    if (themeComposableUsers === 0) {
-      clearSystemThemeSync();
+  // A user choice: persisted by the store; its registered effect applies it.
+  async function setTheme(name) {
+    try {
+      await store.set('theme', name);
+    } catch (err) {
+      console.warn('[theme] write failed:', err?.message || err);
     }
-  });
+  }
+
+  // Compatibility for callers that only need to re-sync the document with
+  // the store's current value. It reads/writes no settings storage.
+  function loadTheme() {
+    applyTheme(store.values.theme);
+  }
 
   return {
     isDark,

@@ -1,13 +1,25 @@
-import { ref, computed } from 'vue';
-import { useAppStore } from '@/store/app';
+import { computed } from 'vue';
+import { useSettingsStore } from '@/store/settings';
 import { toolbarRegistry } from '@/utils/ui/toolbarRegistry.js';
 
-let _instance = null;
+// Every toolbar mutation is a read-modify-write of the same stored value. The
+// settings store updates `values` only after persistence resolves, so deriving
+// `next` before the previous write settles would overwrite it. One queue
+// shared by all callers serializes the whole operation; each step reads
+// `config.value` again once the previous step has settled.
+let mutationQueue = Promise.resolve();
+
+function enqueueMutation(operation) {
+  const run = mutationQueue.then(operation);
+  mutationQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
 
 export function useToolbarConfig() {
-  if (_instance) return _instance;
-
-  const appStore = useAppStore();
+  const settings = useSettingsStore();
 
   function buildDefault() {
     return toolbarRegistry.all().map(({ id, defaultVisible }) => ({
@@ -30,18 +42,14 @@ export function useToolbarConfig() {
     ];
   }
 
-  const config = ref(mergeWithRegistry(appStore.toolbarStorage.get()));
+  const config = computed(() => mergeWithRegistry(settings.values.toolbarConfig));
 
-  let _flushTimer = null;
-
-  function persist(immediate = false) {
-    clearTimeout(_flushTimer);
-    const write = () => appStore.toolbarStorage.set(config.value);
-    if (immediate) {
-      write();
-    } else {
-      _flushTimer = setTimeout(write, 400);
-    }
+  // Persist through the settings store immediately; no debounce timer. State
+  // updates only after the write succeeds, so the computed view never drifts.
+  function persist(next) {
+    return settings.set('toolbarConfig', next).catch((err) => {
+      console.warn('[toolbar] write failed:', err?.message || err);
+    });
   }
 
   const allItems = computed(() =>
@@ -59,28 +67,37 @@ export function useToolbarConfig() {
   );
 
   function toggleItem(id) {
-    const item = config.value.find((c) => c.id === id);
-    if (item) {
-      item.visible = !item.visible;
-      persist(true);
-    }
+    return enqueueMutation(async () => {
+      const next = config.value.map((item) =>
+        item.id === id ? { ...item, visible: !item.visible } : { ...item }
+      );
+      await persist(next);
+    });
   }
 
   function reorder(fromIndex, toIndex) {
-    if (fromIndex === toIndex) return;
-    const arr = [...config.value];
-    const [moved] = arr.splice(fromIndex, 1);
-    arr.splice(toIndex, 0, moved);
-    config.value = arr;
-    persist();
+    if (fromIndex === toIndex) return Promise.resolve();
+    return enqueueMutation(async () => {
+      const arr = config.value.map((item) => ({ ...item }));
+      if (
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= arr.length ||
+        toIndex >= arr.length
+      ) {
+        return;
+      }
+      const [moved] = arr.splice(fromIndex, 1);
+      arr.splice(toIndex, 0, moved);
+      await persist(arr);
+    });
   }
 
   function reset() {
-    config.value = buildDefault();
-    persist(true);
+    return enqueueMutation(() => persist(buildDefault()));
   }
 
-  _instance = {
+  return {
     config,
     allItems,
     visibleItems,
@@ -90,5 +107,4 @@ export function useToolbarConfig() {
     reorder,
     reset,
   };
-  return _instance;
 }

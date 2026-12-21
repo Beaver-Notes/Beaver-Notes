@@ -16,7 +16,7 @@
       <div
         class="bg-neutral-50 dark:bg-neutral-900 border flex flex-col mt-0 p-0 rounded-b-xl"
       >
-        <div class="flex mb-2 p-2 flex-grow">
+        <div class="flex mb-2 p-2 grow">
           <textarea
             ref="inputRef"
             :value="mermaidContent"

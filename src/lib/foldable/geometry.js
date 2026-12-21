@@ -18,7 +18,7 @@ function rect(left, top, width, height) {
  * @param {object}   options.viewport           { width, height } in CSS px
  * @param {boolean}  [options.fallbackFoldable] treat as foldable when native is absent
  * @returns {{ source: 'native'|'inferred'|'none', orientation: 'vertical'|'horizontal'|'none',
- *             crease: object|null, segments: object[], segmentWidth: number }}
+ *             crease: object|null, segments: object[], segmentWidth: number, folded: boolean }}
  */
 export function computeFoldLayout({ state, viewport, fallbackFoldable = false } = {}) {
   const width = Math.max(0, Number(viewport?.width) || 0);
@@ -32,11 +32,17 @@ export function computeFoldLayout({ state, viewport, fallbackFoldable = false } 
       crease: null,
       segments: full,
       segmentWidth: width,
+      folded: false,
     };
   }
 
   const native = state?.crease;
   const source = native ? 'native' : 'inferred';
+  // The inner display stays flat-open with an inactive division region, which is
+  // still reported so hardware stays known; that is not a folded pose. Only a
+  // native region that is active, or the outer display where native has no
+  // region and the crease is inferred, counts as folded.
+  const folded = state?.foldable && !!native ? state.posture === 'open' : true;
   const crease = native
     ? rect(
         clamp(native.left, 0, width),
@@ -55,7 +61,7 @@ export function computeFoldLayout({ state, viewport, fallbackFoldable = false } 
 
   // A crease on or past an edge, or a zero-size viewport, has nothing to split.
   if (span <= 0 || span + thickness >= axisSize) {
-    return { source, orientation: 'none', crease, segments: full, segmentWidth: width };
+    return { source, orientation: 'none', crease, segments: full, segmentWidth: width, folded: false };
   }
 
   const segments = vertical
@@ -74,5 +80,6 @@ export function computeFoldLayout({ state, viewport, fallbackFoldable = false } 
     crease,
     segments,
     segmentWidth: Math.max(...segments.map((s) => s.width)),
+    folded,
   };
 }

@@ -32,29 +32,37 @@ export async function insertAudioIntoClosedNote(
     type: 'Audio',
     attrs: { src, fileName: filename },
   };
-  const children = Array.isArray(note.content?.content)
-    ? note.content.content
-    : [];
-  const insertIndex =
-    cursorPos == null ? children.length : posToContentIndex(note.content, cursorPos);
-  const content = {
-    type: 'doc',
-    content: [
-      ...children.slice(0, insertIndex),
-      audioNode,
-      ...children.slice(insertIndex),
-    ],
-  };
-
-  noteStore.patchLocal(noteId, { content, updatedAt: Date.now() });
-
-  // Replace (compact) rather than append: appending an independent full-state
-  // update to a note that already has Yjs content duplicates the whole note.
+  // Update the Yjs doc in place (the note may be closed, so the store's
+  // content mirror can be empty); compacting a fresh doc would be refused by
+  // the Rust guard because it cannot cover the existing rows.
   const { replaceNoteContentInYjs } = await import(
     '@/utils/note/contentToYjs.js'
   );
-  await replaceNoteContentInYjs(noteId, content);
-  await noteStore.persist(noteId);
+  const content = await replaceNoteContentInYjs(
+    noteId,
+    (current) => {
+      const children = Array.isArray(current?.content)
+        ? current.content
+        : [];
+      const insertIndex =
+        cursorPos == null
+          ? children.length
+          : posToContentIndex(current, cursorPos);
+      return {
+        type: 'doc',
+        content: [
+          ...children.slice(0, insertIndex),
+          audioNode,
+          ...children.slice(insertIndex),
+        ],
+      };
+    },
+    note.content,
+  );
+  if (content) {
+    noteStore.patchLocal(noteId, { content, updatedAt: Date.now() });
+    await noteStore.persist(noteId);
+  }
 }
 
 /**

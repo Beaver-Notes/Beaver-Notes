@@ -64,7 +64,7 @@
           class="mb-4"
         />
         <div
-          class="divide-y divide-neutral-200 dark:divide-neutral-800 bg-neutral-50 dark:bg-neutral-900 rounded-xl border overflow-hidden"
+          class="divide-y divide-neutral-200 dark:divide-neutral-800 bg-white dark:bg-neutral-900 rounded-xl border overflow-hidden"
         >
           <button
             v-for="(item, id) in filteredMobileSettings"
@@ -127,6 +127,7 @@ import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useTranslations } from '@/composable/useTranslations';
 import { useAccountStore } from '@/store/account';
+import { manageableOrganisation } from '@/utils/organisation';
 import { PAID_FEATURES_ENABLED } from '@/utils/paid-features';
 
 const { translations } = useTranslations();
@@ -144,6 +145,14 @@ const enteredGeneralOnMobile = ref(false);
 // only on a team plan. Its team-only blocks (members, devices, audit, SSO) gate
 // themselves on the dashboard/audit flags inside the page.
 const hasWorkspaceSettings = computed(() => accountStore.isAuthenticated);
+
+// The organisation is hidden for personal accounts and org-of-one: it only
+// appears when the caller manages an organisation spanning 2+ workspaces.
+const manageableOrg = computed(() =>
+  manageableOrganisation(accountStore.activeAccount, {
+    activeOrgId: accountStore.activeOrgId,
+  }),
+);
 
 const settings = computed(() => {
   const t = translations.value;
@@ -199,6 +208,26 @@ const settings = computed(() => {
               'organisation',
               'organization',
               'seats',
+            ],
+          },
+        }
+      : {}),
+    ...(manageableOrg.value
+      ? {
+          'Settings-Organisation': {
+            name: t.settings.organisation || 'Organisation',
+            icon: 'riBuildingLine',
+            path: '/settings/organisation',
+            keywords: [
+              'organisation',
+              'organization',
+              'billing',
+              'people',
+              'members',
+              'rules',
+              'sso',
+              'single sign-on',
+              'workspaces',
             ],
           },
         }

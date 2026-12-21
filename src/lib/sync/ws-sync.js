@@ -14,6 +14,7 @@ import { clearUnwrappedKeyCache } from '@/utils/crypto/note-key'
 import { loadOrCreateIdentity } from '@/utils/crypto/identity'
 import {
   getCachedWorkspaceKey,
+  getCachedWorkspacePreviousKeys,
   recoverWorkspaceKeyHex,
   clearWorkspaceKeyCache,
 } from '@/lib/api/workspaces'
@@ -409,9 +410,22 @@ function getServerBase() {
 // One-time short-lived ticket so the session token never appears in the WS URL.
 // Fail-closed: no ticket means joining without auth params, the server rejects it.
 const WS_TICKET_TIMEOUT_MS = 15000
+// A 403 sso_required is a terminal policy gate until re-auth (new token) or a
+// short retry window: keep every room join from minting another ticket/opening
+// an unauthenticated socket in a loop while the gate is active.
+const WS_SSO_GATE_TTL_MS = 60_000
+let ssoGate = null
+function isSsoGated(token) {
+  return !!token && !!ssoGate && ssoGate.token === token && Date.now() < ssoGate.until
+}
+function clearSsoGate() {
+  ssoGate = null
+}
+
 async function getWsParams(workspaceId, noteId) {
   const token = getAuthToken()
   if (!token) return {}
+  if (isSsoGated(token)) return {}
   try {
     const res = await fetch(`${getServerBase()}/auth/ws-ticket`, {
       method: 'POST',
@@ -434,6 +448,18 @@ async function getWsParams(workspaceId, noteId) {
     // Say why: without the status there is no way to tell an authz 403 ("Not a
     // member of this workspace.") from a 400, a missing body field, or a proxy.
     const detail = await res.text().catch(() => '')
+    if (res.status === 403) {
+      try {
+        const parsed = JSON.parse(detail)
+        if (parsed?.error === 'sso_required') {
+          ssoGate = { token, until: Date.now() + WS_SSO_GATE_TTL_MS }
+          warnNoTicket(workspaceId, noteId, '403 sso_required — pausing realtime until SSO re-auth')
+          return {}
+        }
+      } catch {
+        // Non-JSON error body: fall through to the generic diagnostic below.
+      }
+    }
     warnNoTicket(workspaceId, noteId, `${res.status} ${detail.slice(0, 200)}`.trim() || 'no ticket in body')
     return {}
   } catch (err) {
@@ -477,13 +503,16 @@ export async function ensureMetaRoomKey(workspaceId) {
   // Keys first, room key last: the room key is a live-connection nicety, while
   // a missing shared key seals every later row under the account items key,
   // which no peer can ever open (F32).
+  // After a rotation the record's envelope carries a keyring: register the
+  // archived generations too, or pre-rotation rows are unreadable this session.
+  const previousKeys = getCachedWorkspacePreviousKeys?.(workspaceId) || []
   setActiveWsKey(workspaceKeyHex)
   // The durable `meta` doc seals under the workspace key so every member can
   // read folders/labels; without this it stays under the account items key.
-  await registerSharedSyncKey('meta', workspaceKeyHex)
+  await registerSharedSyncKey('meta', workspaceKeyHex, previousKeys)
   // O7 Fix A: register the workspace key under every workspace note id so note
   // bodies seal under it too (all members readable), not the account items key.
-  await registerWsKeyForNotes(getWorkspaceDoc().getMap('notes').keys(), workspaceKeyHex)
+  await registerWsKeyForNotes(getWorkspaceDoc().getMap('notes').keys(), workspaceKeyHex, previousKeys)
   try {
     await setRoomKey(buildMetaRoomName(workspaceId), workspaceKeyHex)
   } catch (err) {
@@ -653,6 +682,7 @@ function createWsSync() {
     parkedJoinWarned.delete(noteId)
 
     const roomName = buildRoomName(workspaceId, noteId)
+    if (isSsoGated(getAuthToken())) return
     // A second concurrent join for the same room used to return here, dropping
     // its join with no log: the page emits `ydoc` more than once per note, so
     // the second emission silently lost the room. Wait for the in-flight join
@@ -715,6 +745,10 @@ function createWsSync() {
         return
       }
       const params = await getWsParams(workspaceId, noteId)
+      if (isSsoGated(getAuthToken())) {
+        logger.warn(`[ws-sync] skipping socket for ${roomName}: single sign-on required`)
+        return
+      }
       if (leaveWhilePending.has(roomName)) {
         leaveWhilePending.delete(roomName)
         // A leave can also be the tail of a doc replacement; either way the join
@@ -836,6 +870,7 @@ function createWsSync() {
 
   async function joinMetaRoom(workspaceId) {
     const roomName = buildMetaRoomName(workspaceId)
+    if (isSsoGated(getAuthToken())) return
     if (activeProviders.has(roomName) || pendingRooms.has(roomName)) return
     pendingRooms.set(roomName, Promise.resolve())
     try {
@@ -856,6 +891,10 @@ function createWsSync() {
         return
       }
       const params = await getWsParams(workspaceId)
+      if (isSsoGated(getAuthToken())) {
+        logger.warn(`[ws-sync] skipping meta socket for ${roomName}: single sign-on required`)
+        return
+      }
       if (leaveWhilePending.has(roomName)) {
         leaveWhilePending.delete(roomName)
         return
@@ -913,6 +952,7 @@ function createWsSync() {
   // and the provider parks with `shouldConnect = false` — the room then stays
   // silent for the rest of the session. Reopen every dead room with a fresh one.
   async function repairRealtime() {
+    clearSsoGate()
     if (!isAuthenticated()) return
     for (const [roomName, provider] of Array.from(activeProviders)) {
       if (provider.wsconnected) continue
@@ -967,6 +1007,7 @@ function createWsSync() {
     activeProviders.clear()
     docToRoom.clear()
     collabKeys.clear()
+    clearSsoGate()
     pendingKeyJoins.clear()
     parkedJoinWarned.clear()
     // Note rooms carry the previous account's decrypted Y.Docs; sign-out must

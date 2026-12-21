@@ -34,6 +34,9 @@ pub(crate) struct SecurityState {
     pub(crate) lockout_until: Mutex<Option<SystemTime>>,
     pub(crate) granted_paths: Arc<Mutex<HashSet<PathBuf>>>,
     pub(crate) transient_passphrase: Mutex<String>,
+    /// Epoch ms of the last OS keyring refusal to persist the vault key.
+    /// Device-level and in-memory only: never written to a settings DB or sync.
+    pub(crate) vault_key_persist_failed_at: Mutex<Option<u64>>,
 }
 
 impl SecurityState {
@@ -43,7 +46,28 @@ impl SecurityState {
             lockout_until: Mutex::new(None),
             granted_paths: Arc::new(Mutex::new(HashSet::new())),
             transient_passphrase: Mutex::new(String::new()),
+            vault_key_persist_failed_at: Mutex::new(None),
         }
+    }
+
+    /// Records the keyring refusal now and returns the stored epoch timestamp.
+    pub(crate) fn mark_vault_key_persist_failed(&self) -> Result<u64, AppError> {
+        // 0 means "no failure", so a timestamp sentinel must never be 0.
+        let now = u64::try_from(super::now_millis())
+            .unwrap_or(u64::MAX)
+            .max(1);
+        *self.vault_key_persist_failed_at.lock()? = Some(now);
+        Ok(now)
+    }
+
+    /// The last keyring refusal timestamp, or 0 when there is no warning.
+    pub(crate) fn vault_key_persist_failed_at(&self) -> Result<u64, AppError> {
+        Ok(self.vault_key_persist_failed_at.lock()?.unwrap_or(0))
+    }
+
+    pub(crate) fn clear_vault_key_persist_failed(&self) -> Result<(), AppError> {
+        *self.vault_key_persist_failed_at.lock()? = None;
+        Ok(())
     }
 
     pub(crate) fn set_transient_passphrase(&self, passphrase: String) {

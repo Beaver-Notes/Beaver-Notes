@@ -6,7 +6,8 @@ import {
   saveRefreshToken,
   saveSessionToken,
 } from '@/lib/account-storage';
-import { getSettingSync } from '@/lib/settings';
+import { useSettingsStore } from '@/store/settings';
+import { getInternalSetting } from '@/lib/settings-internal';
 import { fetchSecureBlob, storeSecureBlob } from '@/lib/native/security';
 import { identityBlobKey } from '@/utils/crypto/identity';
 
@@ -39,6 +40,12 @@ export async function migrateSingleAccountToIndex() {
   const refreshToken = await loadRefreshToken().catch(() => null);
   const accountId = profile?.id || crypto.randomUUID();
 
+  // Boot mounts after a bounded wait, so the settings store may still be
+  // hydrating. Await its load before reading the install-level server URL or a
+  // slow load would persist the default over the user's chosen server.
+  const settings = useSettingsStore();
+  await settings.load();
+
   await saveIndex({
     accounts: [
       {
@@ -47,11 +54,12 @@ export async function migrateSingleAccountToIndex() {
         // The server and the cached plan limits lived in install settings; carry
         // them so the migrated account does not fall back to the default server
         // or lose its known history window.
-        serverUrl: getSettingSync('beaverAccountServerUrl') || null,
+        serverUrl: settings.values.beaverAccountServerUrl || null,
         profile: profile || null,
         subscription: null,
         organizations: [],
-        planLimits: getSettingSync('accountPlanLimits') || null,
+        planLimits:
+          (await getInternalSetting('accountPlanLimits').catch(() => null)) || null,
         activeOrgId: null,
         activeWorkspaceId: null,
         workspaces: [],

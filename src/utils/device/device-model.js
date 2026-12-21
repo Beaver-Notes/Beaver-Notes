@@ -28,7 +28,7 @@ export function getDeviceModel() {
   const ua = navigator.userAgent || '';
   const model = parseModel(ua);
   const os = parseOs(ua, navigator.platform || '');
-  if (model && os && model !== os) cached = `${model} · ${os}`;
+  if (model && os && model !== os) cached = `${model}, ${os}`;
   else cached = model || os || '';
   return cached;
 }

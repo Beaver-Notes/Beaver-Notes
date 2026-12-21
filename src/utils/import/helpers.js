@@ -288,7 +288,10 @@ export async function importMarkdownFile({
     assetDirs.length > 0
       ? await prepareMarkdownStaging(id, appDirectory, assetDirs)
       : directoryPath;
-  const { content } = await convertMarkdownToTiptap(body, id, stagingRoot);
+  const { content } = await convertMarkdownToTiptap(body, id, stagingRoot, {
+    sourceDirectory: directoryPath,
+    sourceRoot,
+  });
 
   addImportedNote(noteStore, {
     id,

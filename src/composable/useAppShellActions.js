@@ -4,7 +4,7 @@ import emitter from 'tiny-emitter/instance';
 import { useTranslations } from '@/composable/useTranslations';
 import { useNoteStore } from '@/store/note';
 import { useFolderStore } from '@/store/folder';
-import { useAppStore } from '@/store/app';
+import { useSettingsStore } from '@/store/settings';
 import { useNoteSharing } from '@/composable/useNoteSharing';
 import { useUndoStore } from '@/store/undo';
 import { isEditableTarget } from '@/utils/ui/globalShortcuts';
@@ -13,7 +13,7 @@ import { logger } from '@/utils/logger';
 export function useAppShellActions({ includeSettingsNav = false } = {}) {
   const route = useRoute();
   const router = useRouter();
-  const appStore = useAppStore();
+  const settingsStore = useSettingsStore();
   const noteStore = useNoteStore();
   const folderStore = useFolderStore();
   const { translations } = useTranslations();
@@ -82,7 +82,7 @@ export function useAppShellActions({ includeSettingsNav = false } = {}) {
         .catch((err) => {
           logger.warn('[app-shell] note key provisioning failed:', err?.message || err);
         });
-      if (appStore.setting.openAfterCreation) {
+      if (settingsStore.values.openAfterCreation) {
         const target = `/note/${id}`;
         if (router.currentRoute.value.path !== target) {
           router.push(target);

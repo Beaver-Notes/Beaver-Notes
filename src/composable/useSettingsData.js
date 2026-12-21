@@ -1,6 +1,5 @@
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive } from 'vue';
 import { hexToBuf, base64ToBuf } from '@/utils/crypto/codec.js';
-import { getSettingSync, setSetting } from '@/lib/settings';
 import { setSyncPath, getSyncPath } from '@/utils/sync/path.js';
 import { logger } from '@/utils/logger';
 import { localNoteCount } from '@/utils/notes/local-note-count.js';
@@ -10,7 +9,6 @@ import {
   getAppDirectory,
   getHelperPath,
   relaunchApp,
-  setSpellcheck,
 } from '@/lib/native/app';
 import { exportBackup, importBackup } from '@/lib/native/backup';
 import {
@@ -24,8 +22,9 @@ import {
   readJson,
   removePath,
 } from '@/lib/native/fs';
-import { useAppStore } from '@/store/app';
-import { useI18nStore } from '@/store/i18n';
+import { useSettingsStore } from '@/store/settings';
+import { policyState } from '@/store/policy';
+import { getEffectivePolicyValue, policyRestrictionHint } from '@/lib/policy-cache';
 import { bindGlobalShortcuts } from '@/utils/ui/globalShortcuts.js';
 
 import {
@@ -71,15 +70,7 @@ export function useSettingsData({
   const storage = _storage;
   let _unregSettingsShortcuts;
 
-  const appStore = useAppStore();
-  const advancedSettings = ref(getSettingSync('advancedSettings'));
-  const spellcheckEnabled = ref(getSettingSync('spellcheckEnabled'));
-  const selectedFont = ref(getSettingSync('selectedFont'));
-  const selectedLanguage = ref(getSettingSync('selectedLanguage'));
-  const directionPreference = ref(
-    getSettingSync('directionPreference') ||
-      getLanguageDirection(selectedLanguage.value)
-  );
+  const settingsStore = useSettingsStore();
   const languages = Object.entries(ONBOARDING_LANGUAGE_CONFIG).map(
     ([code, { name }]) => ({
       code,
@@ -87,63 +78,78 @@ export function useSettingsData({
     })
   );
 
+  // No copies: values stay reactive on the Pinia store; syncPath is a store
+  // value read through getSyncPath and written only through setSyncPath.
   const state = reactive({
-    syncPath: '',
+    get syncPath() {
+      return settingsStore.values.syncPath;
+    },
     lastUpdated: null,
-    zoomLevel: (+getSettingSync('zoomLevel') || 1).toFixed(1),
   });
 
-  const defaultPath = ref('');
+  const defaultPath = computed(() => settingsStore.values.syncPath);
+
+  const persistedSetting = (key) => (value) => {
+    void settingsStore.set(key, value).catch((err) =>
+      console.warn('[settings] write failed:', err?.message || err),
+    );
+  };
+
+  const storeSetting = (key) =>
+    computed({
+      get() {
+        return settingsStore.values[key];
+      },
+      set: persistedSetting(key),
+    });
+
+  const advancedSettings = storeSetting('advancedSettings');
+  const spellcheckEnabled = storeSetting('spellcheckEnabled');
+  const selectedFont = storeSetting('selectedFont');
+  const selectedLanguage = storeSetting('selectedLanguage');
+  // Direction is derived from the language; `directionPreference` is ignored
+  // and never written to disk.
+  const directionPreference = computed(() =>
+    getLanguageDirection(settingsStore.values.selectedLanguage),
+  );
 
   const collapsibleHeading = computed({
     get() {
-      return appStore.setting.collapsibleHeading;
+      return settingsStore.values.collapsibleHeading;
     },
-    set(value) {
-      appStore.setSettingStorage('collapsibleHeading', value);
-    },
+    set: persistedSetting('collapsibleHeading'),
   });
 
   const openLastEdited = computed({
     get() {
-      return appStore.setting.openLastEdited;
+      return settingsStore.values.openLastEdited;
     },
-    set(value) {
-      appStore.setSettingStorage('openLastEdited', value);
-    },
+    set: persistedSetting('openLastEdited'),
   });
 
   const soundsEnabled = computed({
     get() {
-      return appStore.setting.soundsEnabled;
+      return settingsStore.values.soundsEnabled;
     },
-    set(value) {
-      appStore.setting.soundsEnabled = value;
-      appStore.setSettingStorage('soundsEnabled', value);
-    },
+    set: persistedSetting('soundsEnabled'),
   });
 
   const spotlightEnabled = computed({
     get() {
-      return appStore.setting.spotlightEnabled;
+      return settingsStore.values.spotlightEnabled;
     },
-    set(value) {
-      appStore.setting.spotlightEnabled = value;
-      appStore.setSettingStorage('spotlightEnabled', value);
-    },
+    set: persistedSetting('spotlightEnabled'),
   });
 
   const openAfterCreation = computed({
     get() {
-      return appStore.setting.openAfterCreation;
+      return settingsStore.values.openAfterCreation;
     },
-    set(value) {
-      appStore.setSettingStorage('openAfterCreation', value);
-    },
+    set: persistedSetting('openAfterCreation'),
   });
 
-  const todayDateFormat = ref(getSettingSync('todayDateFormat'));
-  const timeFormat = ref(getSettingSync('timeFormat'));
+  const todayDateFormat = storeSetting('todayDateFormat');
+  const timeFormat = storeSetting('timeFormat');
   const hasSyncFolder = computed(() => Boolean(state.syncPath?.trim()));
 
   const dateFormats = [
@@ -251,6 +257,12 @@ export function useSettingsData({
   }
 
   async function exportData(selectedWorkspaces) {
+    if (getEffectivePolicyValue(policyState.effective, 'security.allowExport') === false) {
+      showAlert(
+        policyRestrictionHint(policyState.effective, 'security.allowExport', 'export is disabled.')
+      );
+      return;
+    }
     try {
       const workspaces =
         selectedWorkspaces ?? (await exportWorkspaceChoices());
@@ -552,20 +564,28 @@ export function useSettingsData({
         useScopedStorage: true,
       });
 
-      if (canceled) return;
-      defaultPath.value = await setSyncPath(dir);
-      state.syncPath = defaultPath.value;
+      if (canceled || !dir) return;
+      try {
+        // Native path approval happens in the store's storage_set adapter; a
+        // refusal rejects here and leaves the stored path unchanged.
+        await setSyncPath(dir);
+      } catch (error) {
+        console.error(error);
+        showAlert(errorMessage(error));
+        return;
+      }
 
       try {
         const { startRustSync } = await import('@/utils/sync/rust-shim.js');
         await startRustSync();
       } catch {}
 
-      detectVaultAndSync(defaultPath.value).catch((error) => {
+      detectVaultAndSync(dir).catch((error) => {
         console.error(error);
       });
     } catch (error) {
       console.error(error);
+      showAlert(errorMessage(error));
     }
   }
 
@@ -627,9 +647,12 @@ export function useSettingsData({
   }
 
   async function clearPath() {
-    defaultPath.value = '';
-    state.syncPath = '';
-    await setSyncPath('');
+    try {
+      await setSyncPath('');
+    } catch (error) {
+      console.error(error);
+      showAlert(errorMessage(error));
+    }
   }
 
   async function nukeAppDebugOnly() {
@@ -679,66 +702,34 @@ export function useSettingsData({
     });
   }
 
-  const toggleAdvancedSettings = () => {
-    void setSetting('advancedSettings', advancedSettings.value).catch((err) =>
-      logger.warn('[settings] write failed:', err?.message || err),
-    );
-  };
+  // v-model's store-backed computed setter persists the value; the store's
+  // `spellcheckEnabled` effect applies DOM spellcheck only after SQLite succeeds.
+  const toggleAdvancedSettings = () => {};
 
-  const toggleSpellcheck = () => {
-    void setSetting('spellcheckEnabled', spellcheckEnabled.value).catch((err) =>
-      logger.warn('[settings] write failed:', err?.message || err),
-    );
-    applySpellcheckAttribute();
-  };
-
-  const applySpellcheckAttribute = () => {
-    const inputElements = document.querySelectorAll(
-      'input, textarea, [contenteditable="true"]'
-    );
-    inputElements.forEach((element) => {
-      element.setAttribute('spellcheck', spellcheckEnabled.value);
-      setSpellcheck(spellcheckEnabled.value);
-    });
-  };
-
-  const updateLanguage = () => {
-    const languageCode = selectedLanguage.value;
-    const dir = getLanguageDirection(languageCode);
-    directionPreference.value = dir;
-    document.documentElement.setAttribute('dir', dir);
-    document.documentElement.setAttribute('lang', languageCode);
-    const i18n = useI18nStore();
-    void Promise.all([
-      i18n.setLanguage(languageCode),
-      setSetting('directionPreference', dir),
-    ]).catch((err) =>
+  const updateLanguage = (languageCode = settingsStore.values.selectedLanguage) => {
+    // The store's selectedLanguage effect applies DOM lang/dir, dayjs and the
+    // native menu. No directionPreference row is written.
+    return settingsStore.set('selectedLanguage', languageCode).catch((err) =>
       logger.warn('[settings] language write failed:', err?.message || err),
     );
   };
 
-  const saveTodayDateFormat = () => {
-    if (todayDateFormat.value.trim() === '') {
+  const saveTodayDateFormat = (value = todayDateFormat.value) => {
+    if (String(value ?? '').trim() === '') {
       todayDateFormat.value = 'DD-MM-YYYY';
     }
-    void setSetting('todayDateFormat', todayDateFormat.value).catch((err) =>
-      logger.warn('[settings] write failed:', err?.message || err),
-    );
   };
 
-  const saveTimeFormat = () => {
-    if (timeFormat.value.trim() === '') {
+  const saveTimeFormat = (value = timeFormat.value) => {
+    if (String(value ?? '').trim() === '') {
       timeFormat.value = 'HH:mm';
     }
-    void setSetting('timeFormat', timeFormat.value).catch((err) =>
-      logger.warn('[settings] write failed:', err?.message || err),
-    );
   };
 
   onMounted(() => {
     void (async () => {
-      defaultPath.value = await getSyncPath();
-      state.syncPath = defaultPath.value;
+      // Warm the store-backed path; state.syncPath reads live store values.
+      await getSyncPath();
     })().catch((err) =>
       logger.warn('[settings] sync path read failed:', err?.message || err),
     );
@@ -778,8 +769,6 @@ export function useSettingsData({
     nukeAppDebugOnly,
 
     toggleAdvancedSettings,
-    toggleSpellcheck,
-    applySpellcheckAttribute,
     updateLanguage,
     saveTodayDateFormat,
     saveTimeFormat,

@@ -10,24 +10,20 @@ import {
 import { useRoute, useRouter } from 'vue-router';
 
 const AUTO_UPDATE_CHECK_DELAY_MS = 1000;
-import { useTheme } from './theme';
-import { useStorage } from '@/lib/storage';
 import {
-  getSetting,
-  getSettingSync,
-  hasCompletedOnboarding,
-  hydrateSettingsStore,
-  setSetting,
-} from '@/lib/settings';
+  getInternalSetting,
+  setInternalSetting,
+} from '@/lib/settings-internal';
 import { useUiState } from '@/composable/useUiState';
-import { foldState } from '@/lib/foldable';
+import { isFoldableRailDevice } from '@/lib/foldable';
 import { useTranslations } from '@/composable/useTranslations';
 import Mousetrap from '@/lib/mousetrap';
 import emitter from 'tiny-emitter/instance';
 import { useAppStore } from '@/store/app';
-import { useI18nStore } from '@/store/i18n';
+import { useSettingsStore } from '@/store/settings';
 import { useAccountStore } from '@/store/account';
 import { repairAccountKeyParams } from '@/lib/sync/repair-account-key-params.js';
+import { createDeepLinkDeduper } from '@/lib/deep-link-dedupe';
 import { useStore } from '@/store';
 
 import { importBEA } from '@/utils/share/BEA';
@@ -42,8 +38,6 @@ import {
   getMigrationStatus,
   initNotificationClicks,
   readLegacyData,
-  setMenuVisibility,
-  setZoomLevel,
 } from '@/lib/native/app';
 import {
   checkForUpdates,
@@ -51,11 +45,11 @@ import {
   installUpdate,
   isUpdateManaged,
 } from '@/lib/native/updates';
+import { clampZoomLevel } from '@/utils/ui/zoom';
 import {
-  getStoredZoomLevel,
-  setStoredZoomLevel,
-  wasZoomAppliedAtBoot,
-} from '@/utils/ui/zoom';
+  hasExistingWorkspaceData,
+  hasOnboardingProof,
+} from '@/lib/settings-boot';
 import {
   encryptionNeedsGate,
   isKeyLoaded,
@@ -69,6 +63,7 @@ import {
   backfillNotePreviews,
   repairStrandedNotes,
   repairLegacyTimestamps,
+  repairTruncatedNoteTimestamps,
   repairImportedTimestamps,
   repairUndatedTimestamps,
   hasImplausibleNoteTimestamps,
@@ -124,63 +119,6 @@ function logStartupTiming() {
   }
 }
 
-// Accent classes the document may carry; `dark` is the dark-mode class and
-// `light`/`dark` were once accent names, so they are never applied here.
-const ACCENT_COLOR_CLASSES = [
-  'red',
-  'amber',
-  'green',
-  'blue',
-  'purple',
-  'pink',
-  'neutral',
-];
-
-function applyDocumentSettings() {
-  document.documentElement.style.setProperty(
-    '--selected-font',
-    getSettingSync('selectedFont'),
-  );
-  document.documentElement.style.setProperty(
-    '--selected-font-code',
-    getSettingSync('selectedCodeFont'),
-  );
-  document.documentElement.style.setProperty(
-    '--selected-dark-text',
-    getSettingSync('selectedDarkText'),
-  );
-  for (const cls of ACCENT_COLOR_CLASSES) {
-    document.documentElement.classList.remove(cls);
-  }
-  const accent = getSettingSync('colorScheme');
-  document.documentElement.classList.add(
-    ACCENT_COLOR_CLASSES.includes(accent) ? accent : 'amber',
-  );
-}
-
-// Everything the shell reads synchronously happens before the settings
-// namespace resolves, so those reads can only see the defaults (or a
-// pre-namespace leftover) and the user's choice looks lost on every restart.
-// Hydration is authoritative, so re-apply it to the state that already
-// captured the early values.
-function applyHydratedSettings(appStore, theme, hydrated) {
-  for (const key of Object.keys(appStore.setting)) {
-    if (key in hydrated) appStore.setting[key] = hydrated[key];
-  }
-  applyDocumentSettings();
-  theme.loadTheme();
-  // The language has the same boot-read problem as the theme and the zoom: the
-  // i18n store is created before the settings namespace resolves, so it starts
-  // from the mirror's default. Apply the hydrated value (never write it).
-  if (hydrated.selectedLanguage) {
-    void useI18nStore()
-      .applyLanguage(hydrated.selectedLanguage)
-      .catch((err) =>
-        logger.warn('[i18n] re-apply failed:', err?.message || err),
-      );
-  }
-}
-
 // App.vue mounts one shell; it owns the live workspace init (the encryption
 // gate's callback and the listener disposer). An account switch re-runs that
 // same closure rather than building a second shell.
@@ -199,6 +137,31 @@ export function runWorkspaceInit() {
 // module scope (and is exported) so the org heal stays unit-testable without
 // mounting the whole shell.
 let lastPlanRefresh = 0;
+let lastPolicyRefresh = 0;
+
+// Effective policy drives managed-setting hints across the app. Non-critical:
+// failures stay quiet and the next boot/foreground retries. Lives at module
+// scope so boot, workspace switch and foreground share one throttle.
+export function refreshPolicyQuietly({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && now - lastPolicyRefresh < 60000) return;
+  const store = useAccountStore();
+  if (!store.isAuthenticated || !store.activeAccountId) return;
+  lastPolicyRefresh = now;
+  const accountId = store.activeAccountId;
+  const baseUrl = store.serverUrl;
+  const orgId = store.activeOrg?.id ?? store.activeOrgId ?? null;
+  const workspaceId = store.activeWorkspaceId ?? null;
+  return (async () => {
+    try {
+      const { loadEffectivePolicy } = await import('@/store/policy');
+      await loadEffectivePolicy({ accountId, orgId, workspaceId, baseUrl });
+    } catch {
+      /* non-critical: the next foreground retries. */
+    }
+  })();
+}
+
 export function refreshPlanQuietly() {
   const now = Date.now();
   if (now - lastPlanRefresh < 60000) return;
@@ -206,6 +169,10 @@ export function refreshPlanQuietly() {
   if (!store.isAuthenticated || !store.activeAccountId) return;
   lastPlanRefresh = now;
   const previousPlan = store.plan;
+  const accountId = store.activeAccountId;
+  const baseUrl = store.serverUrl;
+  const orgId = store.activeOrg?.id ?? store.activeOrgId ?? null;
+  const workspaceId = store.activeWorkspaceId;
   return (async () => {
     try {
       const [{ getAccount }, { getPlans }] = await Promise.all([
@@ -213,12 +180,13 @@ export function refreshPlanQuietly() {
         import('@/lib/api/plans'),
       ]);
       const [data, plans] = await Promise.all([
-        getAccount({ baseUrl: store.serverUrl }),
-        getPlans({ baseUrl: store.serverUrl }),
+        getAccount({ baseUrl }),
+        getPlans({ baseUrl, orgId, workspaceId }),
       ]);
-      const patch = { id: store.activeAccountId };
+      if (store.activeAccountId !== accountId) return;
+      const patch = { id: accountId };
       if (plans) {
-        store.setPlanLimits(plans);
+        store.setPlanLimits(plans, accountId);
         patch.planLimits = plans;
       }
       if (data?.subscription) {
@@ -238,7 +206,19 @@ export function refreshPlanQuietly() {
         // so the selection has to ride in the patch.
         patch.activeOrgId = store.activeOrgId;
       }
-      await store.persistActiveAccount(patch);
+      await store.persistActiveAccount(patch, { onlyIfActive: true });
+      if (store.activeAccountId !== accountId) return;
+      if (
+        data?.organizations?.some((org) =>
+          ['owner', 'admin'].includes(String(org?.role || '').toLowerCase()),
+        )
+      ) {
+        void import('@/lib/org-key-auto-wrap')
+          .then(({ autoWrapOrganizationKeysForActiveAccount }) =>
+            autoWrapOrganizationKeysForActiveAccount(),
+          )
+          .catch(() => {});
+      }
       // A free account that upgrades mid-session has a new workspace awaiting
       // it (server ensurePaidProvisioning), with no key envelope on this device
       // yet. Nothing pushes that to a running app, so re-fetch workspaces when
@@ -255,11 +235,10 @@ export function refreshPlanQuietly() {
 
 export function useAppShell(onboardingCompleted = true) {
   const { translations } = useTranslations();
-  const theme = useTheme();
   const store = useStore();
   const route = useRoute();
   const router = useRouter();
-  const settingsStorage = useStorage('settings');
+  const settings = useSettingsStore();
   const appStore = useAppStore();
 
   useSoundActions();
@@ -272,16 +251,13 @@ export function useAppShell(onboardingCompleted = true) {
   const importNoteTitle = ref('');
   const importFileType = ref(''); // 'bea' | 'md' | 'mdx' | 'txt' | 'html'
   const importFileContent = ref('');
-  const state = reactive({
-    zoomLevel: getStoredZoomLevel().toFixed(1),
-  });
   const keyboardVisible = ref(false);
   const pluginKeyboardVisible = ref(false);
   const isMobileRuntime = computed(() => backend.isMobileRuntime());
   const isPhoneRuntime = computed(() => backend.isPhoneRuntime());
   const isTabletRuntime = computed(() => backend.isTabletRuntime?.() ?? false);
   // Hardware, not size: a folded Duo must keep the same chrome as an open one.
-  const isFoldableDevice = computed(() => foldState.isFoldable);
+  const isFoldableDevice = computed(() => isFoldableRailDevice());
   const showSidebar = computed(
     () => !uiState.inReaderMode && route.name !== ONBOARDING_ROUTE_NAME,
   );
@@ -302,8 +278,9 @@ export function useAppShell(onboardingCompleted = true) {
     return {
       paddingTop: 'var(--app-safe-area-top)',
       // The rail owns that edge when there is one; it already includes the inset.
+      // Folded adds one button of breathing room between page cards and the rail.
       paddingRight: isFoldableDevice.value
-        ? 'var(--app-rail-width)'
+        ? 'var(--app-fold-content-right, var(--app-rail-width))'
         : 'var(--app-safe-area-right)',
       paddingBottom: useMobileBottomDockSpacing.value
         ? 'var(--app-mobile-content-offset)'
@@ -614,85 +591,23 @@ export function useAppShell(onboardingCompleted = true) {
     router.push(SETTINGS_ROUTE_PREFIX);
   };
 
-  const checkAppEncryptionMigration = (migrationStatus) => {
-    if (!migrationStatus) return;
-    const { status, error } = migrationStatus;
-    if (status === 'in_progress' || status === 'error') {
-      appEncryptionMigrationBanner.status = status;
-      appEncryptionMigrationBanner.error = error || null;
-      if (!appEncryptionMigrationBanner.dismissed) {
-        appEncryptionMigrationBanner.show = true;
-      }
-    }
-  };
-
   let removeRouteGuard = null;
   let removeBeforeRouteGuard = null;
   const unlistenFns = [];
 
-  applyDocumentSettings();
-
   const getTopLevelRouteKey = (viewRoute) =>
     viewRoute?.fullPath || viewRoute?.path || route.fullPath;
 
-  // Await the write: state.zoomLevel must only ever hold the formatted string
-  // setStoredZoomLevel resolves to (a stored Promise parses to NaN on the next
-  // zoom step and would persist "NaN"). Rejections surface at the non-Vue
-  // call sites below, which attach their own catch.
+  // Zoom is a numeric store value; the store persists it, clamps/validates,
+  // and applies the single desktop native command or phone CSS fallback.
   const setZoom = async (newZoomLevel) => {
-    state.zoomLevel = await setStoredZoomLevel(newZoomLevel);
+    await settings.set('zoomLevel', clampZoomLevel(newZoomLevel));
   };
 
   const updateZoomBy = (delta) => {
-    const currentZoomLevel = parseFloat(state.zoomLevel);
-    const nextZoomLevel = Math.min(Math.max(currentZoomLevel + delta, 0.5), 3);
+    const currentZoomLevel = Number(settings.values.zoomLevel);
+    const nextZoomLevel = clampZoomLevel(currentZoomLevel + delta);
     return setZoom(nextZoomLevel);
-  };
-
-  const hasExistingWorkspaceData = async () => {
-    const isLocked = (e) => {
-      const msg = String(e?.message || e || '');
-      return (
-        msg.includes('EncryptionLocked') ||
-        msg.includes('App encryption is locked')
-      );
-    };
-    // Yjs workspace doc is the source for notes/folders (KV `notes`/`folders`
-    // are legacy, never written post-migration); KV is only a fallback for
-    // not-yet-migrated users.
-    try {
-      // `yjs:getSnapshot` answers base64(gzip(yjs bytes)) — a string, with no
-      // `.data`. Reading `snap.data.length` off it was always undefined, so a
-      // vault holding Yjs data but no legacy KV read as "no data" and a user
-      // whose `onboardingCompleted` was lost would be sent to onboarding over
-      // an existing vault (C-49). Go through the inflating helper and test the
-      // decoded byte length.
-      const { getSnapshot } = await import('@/lib/native/yjs.js');
-      const snap = await withTimeout(
-        getSnapshot('meta'),
-        2000,
-        'yjs:getSnapshot',
-      );
-      if (snap?.length) return true;
-    } catch (e) {
-      if (isLocked(e)) return true;
-    }
-    try {
-      const { useStorage: _useStorage } = await import('@/lib/storage');
-      const legacy = _useStorage('data');
-      const [notesData, foldersData] = await withTimeout(
-        Promise.all([legacy.get('notes', {}), legacy.get('folders', {})]),
-        2000,
-        'legacy storage',
-      );
-      return (
-        Object.keys(notesData || {}).length > 0 ||
-        Object.keys(foldersData || {}).length > 0
-      );
-    } catch (e) {
-      if (isLocked(e)) return true;
-      return false;
-    }
   };
 
   const initializeWorkspace = async () => {
@@ -718,23 +633,14 @@ export function useAppShell(onboardingCompleted = true) {
       console.warn('[app] account migration failed:', err);
     }
 
-    const hydratedSettings = await hydrateSettingsStore();
-    applyHydratedSettings(appStore, theme, hydratedSettings);
-    void setSetting(
-      'spellcheckEnabled',
-      getSettingSync('spellcheckEnabled'),
-    ).catch((err) =>
-      logger.warn('[app] settings write failed:', err?.message || err),
-    );
     performance.mark('init:settings');
 
     // A corrupt settings store or a lost marker must not open the wizard over
-    // an existing vault (C-65, C-49): `hasCompletedOnboarding` also accepts a
-    // configured vault as proof that setup already ran.
-    const [hasData, onboardingCompleted] = await Promise.all([
-      hasExistingWorkspaceData(),
-      hasCompletedOnboarding(),
-    ]);
+    // an existing vault (C-65, C-49): existing vault/workspace data is also
+    // proof that setup already ran.
+    const hasData = await hasExistingWorkspaceData();
+    const onboardingCompleted =
+      hasData || (await hasOnboardingProof({ includeWorkspaceData: false }));
 
     if (!hasData && !onboardingCompleted) {
       // Start the sync scheduler before onboarding so post-onboarding sync
@@ -777,6 +683,7 @@ export function useAppShell(onboardingCompleted = true) {
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('focus', refreshSharedNotesQuietly);
     window.removeEventListener('focus', refreshPlanQuietly);
+    window.removeEventListener('focus', refreshPolicyQuietly);
   };
 
   // A settings store the backend cannot open rejects every read (AP-10/C-65), and
@@ -823,13 +730,11 @@ export function useAppShell(onboardingCompleted = true) {
     }
   };
 
-  // A one-time repair's marker goes through the typed settings path: a read
-  // falls back to the mirror when the store refuses, and the write is validated.
-  // Written raw, a marker a corrupt store had lost read back as "not done" and
-  // the repair repeated on every launch (C-83).
+  // One-time repair markers are typed internal rows, never Pinia user state.
+  // A failed read returns false so the idempotent repair retries next launch.
   const readOneTimeFlag = async (key) => {
     try {
-      return (await getSetting(key)) === true;
+      return (await getInternalSetting(key)) === true;
     } catch (err) {
       console.warn('[app] one-time flag unreadable:', err?.message || err);
       return false;
@@ -838,18 +743,9 @@ export function useAppShell(onboardingCompleted = true) {
 
   const writeOneTimeFlag = async (key) => {
     try {
-      await setSetting(key, true);
+      await setInternalSetting(key, true);
     } catch (err) {
       console.warn('[app] one-time flag write failed:', err?.message || err);
-    }
-  };
-
-  const readSettingOrUndefined = async (key, def) => {
-    try {
-      return await settingsStorage.get(key, def);
-    } catch (err) {
-      logger.warn('[app] settings unavailable:', err?.message || err);
-      return undefined;
     }
   };
 
@@ -874,14 +770,6 @@ export function useAppShell(onboardingCompleted = true) {
   };
 
   const finishWorkspaceInit = async () => {
-    const migrationStatus = await readSettingOrUndefined(
-      'app_encryption_migration',
-      null,
-    );
-    if (migrationStatus) {
-      checkAppEncryptionMigration(migrationStatus);
-    }
-
     // Load unified workspace Y.Doc: single truth for note/folder/label metadata, seeded during onboarding.
     await loadWorkspaceDoc();
     performance.mark('init:workspace-doc');
@@ -889,11 +777,11 @@ export function useAppShell(onboardingCompleted = true) {
     // One-time repair for legacy imports that seeded meta without a Yjs doc
     // (unopenable, undeletable cards): titled notes get empty docs, untitled
     // and id-less notes are dropped. Awaited so drops land before hydration.
-    if ((await readOneTimeFlag('stranded_repair_done')) === false) {
+    if ((await readOneTimeFlag('strandedRepairDone')) === false) {
       try {
         const result = await repairStrandedNotes();
         if (!result.failed) {
-          await writeOneTimeFlag('stranded_repair_done');
+          await writeOneTimeFlag('strandedRepairDone');
         }
       } catch (err) {
         console.warn('[app] stranded repair failed:', err?.message || err);
@@ -904,15 +792,24 @@ export function useAppShell(onboardingCompleted = true) {
     // normalized anyway (C-63), but only a write-back fixes the stored value
     // for every other build and device. Runs before the projection below, so
     // the store's first paint already has the corrected dates.
-    if ((await readOneTimeFlag('legacy_timestamps_repair_done')) === false) {
+    if ((await readOneTimeFlag('legacyTimestampsRepairDone')) === false) {
       try {
         const result = await repairLegacyTimestamps();
         if (!result.failed) {
-          await writeOneTimeFlag('legacy_timestamps_repair_done');
+          await writeOneTimeFlag('legacyTimestampsRepairDone');
         }
       } catch (err) {
         console.warn('[app] timestamp repair failed:', err?.message || err);
       }
+    }
+
+    // Dates whose millisecond epoch lost its high 32 bits in transit read as
+    // 2037 ("in 11 years"). Readers recover the value in memory; this writes
+    // the real date back, idempotently on every boot, before the projection.
+    try {
+      await repairTruncatedNoteTimestamps();
+    } catch (err) {
+      console.warn('[app] truncated timestamp repair failed:', err?.message || err);
     }
 
     // C-76: the version 4 → 5 import wrote dates that are not a unit mistake
@@ -997,21 +894,47 @@ export function useAppShell(onboardingCompleted = true) {
       );
     });
     // One-time repair: rows sealed while settings were incorrectly encrypted
-    // become plaintext after the fix; decrypt with the now-loaded key.
-    backend.invoke('storage:repairSettings').catch((err) => {
+    // become plaintext after the fix; decrypt with the now-loaded key. Await
+    // it before reloading settings so it cannot rewrite rows mid-load, then
+    // reload from whichever workspace is active now (boot, switch, unlock).
+    try {
+      await backend.invoke('storage:repairSettings');
+    } catch (err) {
       console.warn('[app] settings repair failed:', err?.message || err);
-    });
+    }
+    await settings.reload();
+
+    // First boot after the sync storage change: copy a legacy folder path into
+    // the account/device preference only for a Free personal workspace. Cloud
+    // plans ignore a legacy folder row and never get a folder path written.
+    // Idempotent: the preference/marker makes every later boot a no-op.
+    try {
+      const [{ activeSyncMode }, { runLegacySyncMigration }] = await Promise.all([
+        import('@/lib/sync-mode'),
+        import('@/lib/sync-preference'),
+      ]);
+      await runLegacySyncMigration({
+        mode: activeSyncMode(useAccountStore()),
+        legacyTransport: settings.values.syncTransport,
+        legacyPath: settings.values.syncPath,
+      });
+    } catch (err) {
+      console.warn(
+        '[app] sync preference migration failed:',
+        err?.message || err,
+      );
+    }
 
     // One-time backfill of previews for notes predating persisted `cardPreview`.
     // Retries until every missing preview has its snapshot: a device that ran the
     // first pass before its pull finished would otherwise keep empty cards forever.
-    if ((await readOneTimeFlag('preview_backfill_done')) === false) {
+    if ((await readOneTimeFlag('previewBackfillDone')) === false) {
       let backfillTries = 0;
       const runBackfill = () => {
         backfillNotePreviews()
           .then((state) => {
             if (state === 'complete') {
-              writeOneTimeFlag('preview_backfill_done');
+              writeOneTimeFlag('previewBackfillDone');
               return;
             }
             if (backfillTries++ < 20) setTimeout(runBackfill, 60 * 1000);
@@ -1044,8 +967,10 @@ export function useAppShell(onboardingCompleted = true) {
         // so initAppSync() runs with full auth state.
         try {
           const { getAccount } = await import('@/lib/api/account');
-          const data = await getAccount({ baseUrl: accountStore.serverUrl });
-          if (data) {
+          const accountId = accountStore.activeAccountId;
+          const baseUrl = accountStore.serverUrl;
+          const data = await getAccount({ baseUrl });
+          if (data && accountStore.activeAccountId === accountId) {
             accountStore.setProfile(data.profile);
             accountStore.setSubscription(data.subscription);
             accountStore.setDevices(data.devices || []);
@@ -1053,8 +978,13 @@ export function useAppShell(onboardingCompleted = true) {
           // Effective plan limits (history window, storage quota). Separate call
           // because /account does not carry them; non-critical, same catch.
           const { getPlans } = await import('@/lib/api/plans');
-          const plans = await getPlans({ baseUrl: accountStore.serverUrl });
-          accountStore.setPlanLimits(plans);
+          const plansAccountId = accountStore.activeAccountId;
+          const plans = await getPlans({
+            baseUrl: accountStore.serverUrl,
+            orgId: accountStore.activeOrg?.id ?? accountStore.activeOrgId ?? null,
+            workspaceId: accountStore.activeWorkspaceId ?? null,
+          });
+          accountStore.setPlanLimits(plans, plansAccountId);
         } catch {
           // non-critical: sync retries next cycle.
         }
@@ -1097,6 +1027,7 @@ export function useAppShell(onboardingCompleted = true) {
         );
         const { ensureMetaRoomKey } = await import('@/lib/yjs/workspace-doc');
         const wsId = useWorkspaceStore().activeId;
+        void refreshPolicyQuietly({ force: true });
         if (wsId) {
           await ensureMetaRoomKey(wsId).catch(() => {});
           fireAndLog(
@@ -1118,7 +1049,7 @@ export function useAppShell(onboardingCompleted = true) {
     // sit outside the auth branch above so local-only users get their note back.
     // Only from the landing route: init can finish long after the user opened a
     // page, and a restore that ran anyway would navigate away from it (C-42).
-    if (appStore.setting.openLastEdited && route.name === HOME_ROUTE_NAME) {
+    if (settings.values.openLastEdited && route.name === HOME_ROUTE_NAME) {
       try {
         const { useWorkspaceStore: wsStore } = await import('@/store/workspace.ts');
         const lastNoteEdit = localStorage.getItem('lastNoteEdit');
@@ -1144,6 +1075,7 @@ export function useAppShell(onboardingCompleted = true) {
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('focus', refreshSharedNotesQuietly);
     window.addEventListener('focus', refreshPlanQuietly);
+    window.addEventListener('focus', refreshPolicyQuietly);
 
     uiState.workspaceReady = true;
     performance.mark('init:done');
@@ -1167,12 +1099,15 @@ export function useAppShell(onboardingCompleted = true) {
     handleEncryptionUnlocked,
   } = encryptionGate;
 
+  const shouldHandleDeepLink = createDeepLinkDeduper();
+
   const handleDeepLink = async (payload) => {
     try {
       const raw =
         typeof payload === 'string'
           ? payload
           : payload?.url || payload?.path || '';
+      if (!shouldHandleDeepLink(raw)) return;
       const path = raw.replace(/^beaver-notes:\/\//, '');
       if (path.startsWith('note/')) {
         const noteId = path.slice('note/'.length);
@@ -1230,16 +1165,25 @@ export function useAppShell(onboardingCompleted = true) {
           router.push(`/note/${result.noteId}`);
         }
       }
+      if (path.startsWith('sso-complete?')) {
+        const code = new URL(`beaver-notes://${path}`).searchParams.get('code');
+        const accountStore = useAccountStore();
+        const { completeSsoSignIn } = await import('@/lib/api/sso');
+        const { useAccountAuth } = await import('@/composable/useAccountAuth');
+        await completeSsoSignIn(code, {
+          baseUrl: accountStore.serverUrl,
+          performSignIn: useAccountAuth().performSignIn,
+        });
+        await router.isReady();
+        await router.replace('/');
+        return;
+      }
     } catch (err) {
       console.error('[deep-link] Failed to handle deep link:', err);
     }
   };
 
   onMounted(async () => {
-    if (Number(state.zoomLevel) !== 1) {
-      document.body.style.zoom = state.zoomLevel;
-    }
-
     unlistenFns.push(
       backend.listen('menu-new-note', () => emitter.emit('new-note')),
       backend.listen('menu-zoom-in', () =>
@@ -1249,6 +1193,11 @@ export function useAppShell(onboardingCompleted = true) {
       ),
       backend.listen('menu-zoom-out', () =>
         void updateZoomBy(-0.1).catch((err) =>
+          logger.warn('[app] zoom failed:', err?.message || err),
+        ),
+      ),
+      backend.listen('menu-zoom-reset', () =>
+        void setZoom(1.0).catch((err) =>
           logger.warn('[app] zoom failed:', err?.message || err),
         ),
       ),
@@ -1374,7 +1323,7 @@ export function useAppShell(onboardingCompleted = true) {
             'hasExistingWorkspaceData',
           ).catch(() => false),
           withTimeout(
-            hasCompletedOnboarding(),
+            hasOnboardingProof({ includeWorkspaceData: false }),
             2500,
             'onboardingCompleted',
           ).catch(() => false),
@@ -1428,6 +1377,7 @@ export function useAppShell(onboardingCompleted = true) {
         .catch(() => {});
       refreshSharedNotesQuietly();
       refreshPlanQuietly();
+      refreshPolicyQuietly();
     }
   }
 
@@ -1442,8 +1392,6 @@ export function useAppShell(onboardingCompleted = true) {
         .catch(() => {});
     });
   });
-
-  theme.loadTheme();
 
   onFileOpened(async (path) => {
     await router.isReady();
@@ -1541,11 +1489,6 @@ export function useAppShell(onboardingCompleted = true) {
     showImportDialog.value = false;
   }
 
-  if (!wasZoomAppliedAtBoot()) {
-    setZoomLevel(getStoredZoomLevel());
-  }
-  setMenuVisibility(!getSettingSync('visibilityMenubar'));
-
   return {
     animateRouteChange,
     appStore,
@@ -1566,7 +1509,6 @@ export function useAppShell(onboardingCompleted = true) {
     retrieved,
     showMobileNavbar,
     showSidebar,
-    state,
     store,
     appEncryptionGate,
     refreshEncryptionGate,

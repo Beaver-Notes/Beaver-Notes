@@ -2,6 +2,7 @@ import {
   loadSessionToken,
   clearSessionToken,
 } from '@/lib/account-storage';
+import { createRequestCoalescer } from './single-flight';
 import { getActiveAccountId } from '@/lib/accounts-index';
 import {
   isOfficialServer,
@@ -169,6 +170,7 @@ export function createApiClient({
   }
 
   const base = resolveBaseUrl(baseUrl);
+  const accountVaultKeyParamsCoalesce = createRequestCoalescer();
 
   async function request(method, path, options = {}) {
     const {
@@ -193,8 +195,12 @@ export function createApiClient({
         body instanceof Blob
       ) {
         payload = body;
+        if (contentType && !(body instanceof FormData)) {
+          finalHeaders['Content-Type'] = contentType;
+        }
       } else if (body instanceof Uint8Array) {
         payload = body;
+        if (contentType) finalHeaders['Content-Type'] = contentType;
       } else {
         finalHeaders['Content-Type'] = contentType || 'application/json';
         payload = JSON.stringify(body);
@@ -294,7 +300,7 @@ export function createApiClient({
             // account from still rendering "Pro / Manage billing" (which now
             // 401s). Mirrors the plain signOut() teardown.
             store.setSubscription(null);
-            store.setPlanLimits(null);
+            store.setPlanLimits(null, requestAccountId);
           }
         } catch (err) {
           console.warn('[api] could not reset the account store after a dead session:', err);
@@ -377,11 +383,14 @@ export function createApiClient({
       }),
     delete: (path, options) =>
       request('DELETE', path, { ...options, auth: options?.auth !== false }),
-    getAccountVaultKeyParams: (options) =>
-      request('GET', '/vault/account/key-params', {
-        ...options,
-        auth: options?.auth !== false,
-      }),
+    getAccountVaultKeyParams: (options = {}) => {
+      const run = () =>
+        request('GET', '/vault/account/key-params', {
+          ...options,
+          auth: options?.auth !== false,
+        });
+      return options?.signal ? run() : accountVaultKeyParamsCoalesce('', run);
+    },
     publishAccountVaultKeyParams: (body, options) =>
       request('PUT', '/vault/account/key-params', {
         ...options,

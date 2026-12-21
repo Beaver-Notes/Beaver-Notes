@@ -256,6 +256,7 @@ onBeforeUnmount(() => {});
 </script>
 
 <style scoped>
+@reference '../../../../assets/css/tailwind.css';
 /* app tokens: --color-bg/--color-text flip with the app theme, dark-mode free */
 .markup-editor {
   @apply fixed inset-0 z-50 flex flex-col;

@@ -47,14 +47,14 @@
         <div v-else class="flex items-center gap-2">
           <button
             v-if="isPdfFile && devMode"
-            class="bg-input p-1 px-3 rounded-lg outline-none"
+            class="bg-input p-1 px-3 rounded-lg outline-hidden"
             title="Convert to PDF markup"
             @click="convertToPdfBlock"
           >
             <v-remixicon name="riFilePdfLine" class="w-6 h-6" />
           </button>
           <button
-            class="bg-input p-1 px-3 rounded-lg outline-none"
+            class="bg-input p-1 px-3 rounded-lg outline-hidden"
             :disabled="downloadBusy"
             @click="downloadFile"
           >
@@ -62,7 +62,7 @@
             <v-remixicon v-else name="riDownloadLine" class="w-6 h-6" />
           </button>
           <button
-            class="bg-input p-1 px-3 rounded-lg outline-none"
+            class="bg-input p-1 px-3 rounded-lg outline-hidden"
             @click="openDocument"
           >
             <v-remixicon name="riEyeLine" class="w-6 h-6" />

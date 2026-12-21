@@ -3,6 +3,7 @@ import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
+import tailwindcss from '@tailwindcss/vite';
 import { loadAndSetEnv } from './scripts/loadAndSetEnv.mjs';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('.', import.meta.url));
@@ -17,7 +18,7 @@ export default defineConfig({
       'prosemirror-view': join(PACKAGE_ROOT, 'node_modules') + '/beaver-pm-view/src/index.js',
     },
   },
-  plugins: [vue()],
+  plugins: [vue(), tailwindcss()],
   optimizeDeps: {
     exclude: ['prosemirror-view'],
   },
@@ -43,7 +44,7 @@ export default defineConfig({
   },
   build: {
     sourcemap: false,
-    target: ['es2021', 'chrome100', 'safari13'],
+    target: ['es2021', 'chrome111', 'safari16.4', 'firefox128'],
     outDir: 'dist',
     chunkSizeWarningLimit: 1600,
     assetsDir: '.',

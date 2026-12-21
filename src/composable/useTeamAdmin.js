@@ -3,7 +3,6 @@ import { useAccountStore } from '@/store/account';
 import {
   getAdminMembers,
   getAdminDevices,
-  getAdminAudit,
   revokeSession,
   memberLookup,
   changeMemberRole,
@@ -14,6 +13,10 @@ import {
   listAllWorkspaceJoinRequests,
   approveWorkspaceJoinRequest,
   denyWorkspaceJoinRequest,
+  getWorkspaceActivity,
+  listWorkspaceInvites,
+  resendWorkspaceInvite,
+  revokeWorkspaceInvite,
 } from '@/lib/api/workspaces';
 import {
   listAllNoteJoinRequests,
@@ -38,6 +41,8 @@ export function useTeamAdmin(workspaceId) {
   const devices = ref([]);
   const sessions = ref([]);
   const auditLogs = ref([]);
+  const activityLogs = auditLogs;
+  const workspaceInvites = ref([]);
   // Pending require-approval join requests the caller can act on, from both
   // workspace links (`type: 'workspace'`) and note links (`type: 'note'`).
   const joinRequests = ref([]);
@@ -83,17 +88,55 @@ export function useTeamAdmin(workspaceId) {
     loading.value = true;
     error.value = '';
     try {
-      const res = await getAdminAudit(id, { baseUrl: activeBaseUrl() });
-      auditLogs.value = res?.logs ?? [];
+      const res = await getWorkspaceActivity(id, { baseUrl: activeBaseUrl() });
+      auditLogs.value = Array.isArray(res?.activity) ? res.activity : [];
     } catch (err) {
-      error.value = err?.message || 'Failed to load audit logs';
+      error.value = err?.message || 'Failed to load activity';
       throw err;
     } finally {
       loading.value = false;
     }
   }
 
-  async function addMemberByEmail(usernameOrEmail, role = 'editor') {
+  async function loadInvites() {
+    const id = resolveWorkspaceId();
+    if (!id) return;
+    error.value = '';
+    try {
+      workspaceInvites.value = await listWorkspaceInvites(id, { baseUrl: activeBaseUrl() });
+    } catch (err) {
+      error.value = err?.message || 'Failed to load invites';
+      throw err;
+    }
+  }
+
+  async function resendInvite(inviteId) {
+    const id = resolveWorkspaceId();
+    if (!id || !inviteId) return;
+    error.value = '';
+    try {
+      await resendWorkspaceInvite(id, inviteId, { baseUrl: activeBaseUrl() });
+      await loadInvites();
+    } catch (err) {
+      error.value = err?.message || 'Failed to resend invite';
+      throw err;
+    }
+  }
+
+  async function revokeInvite(inviteId) {
+    const id = resolveWorkspaceId();
+    if (!id || !inviteId) return;
+    error.value = '';
+    try {
+      await revokeWorkspaceInvite(id, inviteId, { baseUrl: activeBaseUrl() });
+      await loadInvites();
+    } catch (err) {
+      error.value = err?.message || 'Failed to revoke invite';
+      throw err;
+    }
+  }
+
+  async function addMemberByEmail(usernameOrEmail, role = 'editor', { requireApproval = false } = {}) {
     const identifier = (usernameOrEmail ?? '').trim();
     if (!identifier) {
       throw new Error('Enter an email or username.');
@@ -117,25 +160,27 @@ export function useTeamAdmin(workspaceId) {
     // is no target device set yet. Once the invitee joins, a key-holding member's
     // next workspace fetch re-wraps for every device `/workspaces/:id/public-keys`
     // reports `hasEnvelope: false` (see autoProvisionPendingKeys).
-    return apiAddMember(resolveWorkspaceId(), identifier, role, { baseUrl: activeBaseUrl() });
+    const options = { baseUrl: activeBaseUrl() };
+    if (requireApproval) options.requireApproval = true;
+    return apiAddMember(resolveWorkspaceId(), identifier, role, options);
   }
 
-  async function generateInviteLink(usernameOrEmail, role = 'editor') {
+  async function generateInviteLink(usernameOrEmail, role = 'editor', { requireApproval = false } = {}) {
     const identifier = (usernameOrEmail ?? '').trim();
     if (!identifier) {
       throw new Error('Enter an email or username.');
     }
-    const res = await apiAddMember(resolveWorkspaceId(), identifier, role, {
-      baseUrl: activeBaseUrl(),
-    });
+    const options = { baseUrl: activeBaseUrl() };
+    if (requireApproval) options.requireApproval = true;
+    const res = await apiAddMember(resolveWorkspaceId(), identifier, role, options);
     // Workspace invites use the `join-ws/` discriminator so the deep-link
     // handler routes them to the workspace-join endpoint; note invites keep
     // `join/`. Without the discriminator a workspace token was misrouted to
     // `POST /collaboration/join/:token` and failed.
-    return {
-      inviteUrl: res?.token ? `beaver-notes://join-ws/${res.token}` : null,
-      ...res,
-    };
+    const base = String(activeBaseUrl() || '').replace(/\/+$/, '');
+    const inviteUrl = res?.inviteUrl
+      || (res?.token ? `${base}/join-ws/${encodeURIComponent(res.token)}` : null);
+    return { ...res, inviteUrl };
   }
 
   async function changeRole(userId, role) {
@@ -225,12 +270,18 @@ export function useTeamAdmin(workspaceId) {
     devices,
     sessions,
     auditLogs,
+    activityLogs,
+    workspaceInvites,
     joinRequests,
     loading,
     error,
     loadMembers,
     loadDevices,
     loadAudit,
+    loadActivity: loadAudit,
+    loadInvites,
+    resendInvite,
+    revokeInvite,
     loadJoinRequests,
     approveJoinRequest,
     denyJoinRequest,

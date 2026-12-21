@@ -12,9 +12,47 @@
  * hydration without importing the import machinery (and its cycle back into
  * `note/serializer.js`).
  */
+const U32_PERIOD = 0x1_0000_0000;
+const FUTURE_SKEW_MS = 5 * 60 * 1000;
+
+/**
+ * Recover a millisecond timestamp whose high 32 bits were dropped.
+ *
+ * A 13-digit millisecond epoch kept in an unsigned 32-bit integer becomes its
+ * low 32 bits (for 2026-12-16: 1797428581421 -> 2132251693). That is in the
+ * seconds range, so the normalizer multiplied it by 1000 again and the note read
+ * as 2037 ("in 11 years") while the iPhone, holding the untruncated value, read
+ * "34 minutes ago". Milliseconds after the truncation are below 2^32 and the
+ * genuine seconds reading is in the future: only that shape is recovered.
+ *
+ * The high bits are reconstructed from the current clock (2^32 ms = 49.7 days),
+ * so this recovers a note from the last 49.7 days exactly. `null` means the
+ * value is not this shape and must be left to the normal seconds/ms/us rules.
+ */
+export function recoverTruncatedEpoch(value, now = Date.now()) {
+  const numeric = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(numeric) || numeric <= 0 || numeric > 0xffff_ffff) {
+    return null;
+  }
+  // A genuine seconds value for a recent note is not in the future. Leave past
+  // values alone: they can be real seconds from imports, not truncated ms.
+  if (numeric * 1000 <= now + FUTURE_SKEW_MS) return null;
+  const candidate =
+    numeric + Math.floor((now - numeric) / U32_PERIOD) * U32_PERIOD;
+  if (
+    candidate <= Date.UTC(2020, 0, 1) ||
+    candidate > now + FUTURE_SKEW_MS
+  ) {
+    return null;
+  }
+  return candidate;
+}
+
 export function normalizeTimestamp(value) {
   const numeric = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(numeric)) return NaN;
+  const recovered = recoverTruncatedEpoch(numeric);
+  if (recovered !== null) return recovered;
   const magnitude = Math.abs(numeric);
   if (magnitude < 1e11) return numeric * 1000;
   if (magnitude >= 1e14) return Math.round(numeric / 1000);

@@ -16,7 +16,7 @@
         <div class="flex items-start w-full">
           <!-- Icon container with border -->
           <div
-            class="flex items-center justify-center rounded-lg border flex-shrink-0 bg-white dark:bg-neutral-900 p-1.5"
+            class="flex items-center justify-center rounded-lg border shrink-0 bg-white dark:bg-neutral-900 p-1.5"
           >
             <v-remixicon
               :name="item.icon"
@@ -49,7 +49,7 @@
 <script>
 import { ref, computed, getCurrentInstance, watch, nextTick } from 'vue';
 import dayjs from '@/lib/dayjs';
-import { getSettingSync } from '@/lib/settings';
+import { useSettingsStore } from '@/store/settings';
 import { useTranslations } from '@/composable/useTranslations';
 import { useEditorImage } from '@/utils/assets/editor-image';
 import { useAudioRecorder } from '@/composable/useAudioRecorder';
@@ -83,6 +83,7 @@ export default {
   setup(props) {
     const instance = getCurrentInstance();
     const editorImage = useEditorImage(props.editor);
+    const settings = useSettingsStore();
     const recorder = useAudioRecorder();
     const selectedIndex = ref(0);
     const listRef = ref(null);
@@ -397,7 +398,7 @@ export default {
         name: 'todayDate',
         description: 'todayDateDescription',
         action: (chain) => {
-          const customFormat = getSettingSync('todayDateFormat');
+          const customFormat = settings.values.todayDateFormat;
           return chain.insertContent(dayjs().format(customFormat));
         },
       },
@@ -406,7 +407,7 @@ export default {
         name: 'currentTime',
         description: 'currentTimeDescription',
         action: (chain) => {
-          const customFormat = getSettingSync('timeFormat');
+          const customFormat = settings.values.timeFormat;
           return chain.insertContent(dayjs().format(customFormat));
         },
       },

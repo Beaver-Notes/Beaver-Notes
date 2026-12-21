@@ -7,7 +7,7 @@ use tauri::{
 };
 use tauri_plugin_opener::OpenerExt;
 
-use crate::shared::{to_error, AppError, HELP_URL, MAIN_WINDOW_LABEL};
+use crate::shared::{to_error, AppError, AppState, HELP_URL, MAIN_WINDOW_LABEL};
 
 #[derive(Clone, Default)]
 pub(crate) struct MenuContext {
@@ -103,19 +103,11 @@ fn menu_text(lang: &str, key: &str, fallback: &str) -> String {
 pub(crate) fn rebuild_menu(app: &AppHandle, ctx: &MenuContext) -> Result<(), AppError> {
     remember_context(ctx);
     let menu = build_app_menu_for(app, ctx)?;
-    // set_menu() re-shows the native menu; reapply the user's hidden preference.
-    let was_visible = app
-        .get_webview_window(MAIN_WINDOW_LABEL)
-        .and_then(|window| window.is_menu_visible().ok())
-        .unwrap_or(true);
-    let _ = app.set_menu(menu).map_err(to_error)?;
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        if was_visible {
-            window.show_menu().map_err(to_error)?;
-        } else {
-            window.hide_menu().map_err(to_error)?;
-        }
-    }
+    app.set_menu(menu).map_err(to_error)?;
+    // set_menu() re-shows the native menu; reapply stored menu and zoom
+    // preferences instead of trusting the window's current visibility.
+    let state = app.state::<AppState>();
+    crate::settings_boot::apply_stored_ui_settings(app, state.inner());
     Ok(())
 }
 
@@ -467,6 +459,19 @@ pub(crate) fn build_app_menu_for(
         .map_err(|e| AppError::Other(e.to_string()))
 }
 
+/// Maps a View zoom menu item to the renderer event that owns zoom state.
+/// Reset goes through the settings store like zoom in/out, never directly to
+/// `window.set_zoom`, so the reset is persisted once.
+pub(crate) fn dispatch_zoom_menu_event(id: &str, mut emit: impl FnMut(&'static str)) {
+    let event = match id {
+        "reset-zoom" => "menu-zoom-reset",
+        "zoom-in" => "menu-zoom-in",
+        "zoom-out" => "menu-zoom-out",
+        _ => return,
+    };
+    emit(event);
+}
+
 pub(crate) fn handle_menu_event(app: &AppHandle, event: MenuEvent) {
     let id = event.id().0.as_str();
     let maybe_window = app.get_webview_window(MAIN_WINDOW_LABEL);
@@ -489,16 +494,10 @@ pub(crate) fn handle_menu_event(app: &AppHandle, event: MenuEvent) {
                 window.open_devtools();
             }
         }
-        "reset-zoom" => {
-            if let Some(window) = maybe_window {
-                let _ = window.set_zoom(1.0);
-            }
-        }
-        "zoom-in" => {
-            let _ = app.emit_to(MAIN_WINDOW_LABEL, "menu-zoom-in", json!({}));
-        }
-        "zoom-out" => {
-            let _ = app.emit_to(MAIN_WINDOW_LABEL, "menu-zoom-out", json!({}));
+        "reset-zoom" | "zoom-in" | "zoom-out" => {
+            dispatch_zoom_menu_event(id, |event| {
+                let _ = app.emit_to(MAIN_WINDOW_LABEL, event, json!({}));
+            });
         }
         "toggle-fullscreen" => {
             if let Some(window) = maybe_window {

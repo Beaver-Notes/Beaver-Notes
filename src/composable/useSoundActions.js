@@ -4,10 +4,10 @@
  * Mobile feedback uses haptics; desktop uses synthesised Web Audio tones.
  */
 
-import { watch } from 'vue';
+import { onUnmounted } from 'vue';
 import { useNoteStore } from '@/store/note';
 import { useFolderStore } from '@/store/folder';
-import { useAppStore } from '@/store/app';
+import { useSettingsStore } from '@/store/settings';
 import { useSounds } from './useSounds';
 import { triggerInteractionHaptic } from '@/lib/native/haptics';
 import { isMobileRuntime } from '@/lib/tauri/runtime';
@@ -24,8 +24,8 @@ function throttledPlay(name, play) {
 }
 
 export function useSoundActions() {
-  const { play, enabled } = useSounds();
-  const appStore = useAppStore();
+  const { play } = useSounds();
+  const settings = useSettingsStore();
 
   const _isMobile = isMobileRuntime();
   const _feedback = _isMobile
@@ -36,22 +36,15 @@ export function useSoundActions() {
         play(name);
       };
 
-  watch(
-    () => appStore.setting.soundsEnabled,
-    (val) => {
-      enabled.value = val ?? true;
-    },
-    { immediate: true }
-  );
-
   const feedback = (name) => {
-    if (!enabled.value) return;
+    if (!settings.values.soundsEnabled) return;
     throttledPlay(name, _feedback);
   };
 
 
   const noteStore = useNoteStore();
-  noteStore.$onAction(({ name, args, after, onError }) => {
+  const disposers = [];
+  disposers.push(noteStore.$onAction(({ name, args, after, onError }) => {
     const soundMap = {
       add: 'noteCreate',
       delete: 'delete',
@@ -87,10 +80,10 @@ export function useSoundActions() {
     onError(() => {
       feedback('error');
     });
-  });
+  }));
 
   const folderStore = useFolderStore();
-  folderStore.$onAction(({ name, after, onError }) => {
+  disposers.push(folderStore.$onAction(({ name, after, onError }) => {
     const soundMap = {
       add: 'folderCreate',
       delete: 'delete',
@@ -106,5 +99,10 @@ export function useSoundActions() {
     onError(() => {
       feedback('error');
     });
+  }));
+  onUnmounted(() => {
+    for (const dispose of disposers) {
+      if (typeof dispose === 'function') dispose();
+    }
   });
 }

@@ -59,15 +59,84 @@ function getMarkRenderers() {
   return renderers;
 }
 
-async function copyLocalAsset(fileName, directoryPath, id, subDir) {
-  // Check new canonical dir first, then legacy subdirectories
-  const candidates = subDir === 'assets'
-    ? ['assets', 'notes-assets', 'file-assets']
-    : [subDir, 'assets'];
-  for (const dir of candidates) {
-    const fullSource = path.join(directoryPath, dir, fileName);
-    const assetsDir = path.join(await getAppDirectory(), 'assets', id);
-    const dest = path.join(assetsDir, fileName);
+function decodeLocalAssetPath(value) {
+  const pathPart = String(value || '').trim().split(/[?#]/)[0];
+  if (!pathPart) return '';
+  return pathPart
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((segment) => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    })
+    .join('/');
+}
+
+function isInsideDirectory(root, target) {
+  if (!root || !target) return true;
+  const normalize = (value) =>
+    String(value).replace(/\\/g, '/').replace(/\/+$/, '');
+  const normalizedRoot = normalize(root);
+  const normalizedTarget = normalize(target);
+  return (
+    normalizedTarget === normalizedRoot ||
+    normalizedTarget.startsWith(`${normalizedRoot}/`)
+  );
+}
+
+async function copyLocalAsset(sourceRef, directoryPath, id, subDir, options = {}) {
+  const fileName = localAssetFileName(sourceRef);
+  if (
+    !fileName ||
+    fileName === '.' ||
+    fileName === '..' ||
+    /[\\/]/.test(fileName)
+  ) {
+    return null;
+  }
+  const relativePath = decodeLocalAssetPath(sourceRef);
+  const sourceDirectory = options.sourceDirectory || directoryPath;
+  const sourceRoot = options.sourceRoot || '';
+  const candidates = [];
+  const seen = new Set();
+  const addCandidate = (candidate) => {
+    if (!candidate || seen.has(candidate)) return;
+    seen.add(candidate);
+    candidates.push(candidate);
+  };
+
+  if (relativePath) {
+    if (sourceDirectory) {
+      const direct = path.join(sourceDirectory, relativePath);
+      if (!sourceRoot || isInsideDirectory(sourceRoot, direct)) {
+        addCandidate(direct);
+      }
+    }
+    // Staged imports copy the note's asset folder under the staging root.
+    if (directoryPath && directoryPath !== sourceDirectory) {
+      addCandidate(path.join(directoryPath, relativePath));
+    }
+  }
+
+  // Check new canonical dir first, then legacy subdirectories.
+  const dirs =
+    subDir === 'assets'
+      ? ['assets', 'notes-assets', 'file-assets']
+      : [subDir, 'assets'];
+  for (const root of [directoryPath, sourceDirectory]) {
+    if (!root) continue;
+    for (const dir of dirs) {
+      addCandidate(path.join(root, dir, fileName));
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  const assetsDir = path.join(await getAppDirectory(), 'assets', id);
+  const dest = path.join(assetsDir, fileName);
+  for (const fullSource of candidates) {
     try {
       await backend.invoke('fs:copy', { path: fullSource, dest });
       return `assets://${id}/${fileName}`;
@@ -155,7 +224,7 @@ registerMarkdownHandler({
 registerMarkdownHandler({
   name: 'image-assets',
   async postprocess(json, context) {
-    const { id, directoryPath } = context;
+    const { id, directoryPath, sourceDirectory, sourceRoot } = context;
     const ops = [];
     function walk(node) {
       if (!node || typeof node !== 'object') return;
@@ -165,13 +234,14 @@ registerMarkdownHandler({
         !node.attrs.src.startsWith('assets://') &&
         !node.attrs.src.startsWith('file-assets://')
       ) {
-        const fileName = localAssetFileName(node.attrs.src);
+        const sourceRef = node.attrs.src;
         ops.push(async () => {
           const newSrc = await copyLocalAsset(
-            fileName,
+            sourceRef,
             directoryPath,
             id,
-            'assets'
+            'assets',
+            { sourceDirectory, sourceRoot }
           );
           if (newSrc) {
             node.attrs.src = newSrc;
@@ -199,7 +269,7 @@ registerMarkdownHandler({
 registerMarkdownHandler({
   name: 'file-links',
   async postprocess(json, context) {
-    const { id, directoryPath } = context;
+    const { id, directoryPath, sourceDirectory, sourceRoot } = context;
     const ops = [];
     function convert(node) {
       if (!node || typeof node !== 'object') return node;
@@ -229,10 +299,11 @@ registerMarkdownHandler({
             };
             ops.push(async () => {
               const newSrc = await copyLocalAsset(
-                fileName,
+                href,
                 directoryPath,
                 id,
-                'assets'
+                'assets',
+                { sourceDirectory, sourceRoot }
               );
               if (newSrc) newNode.attrs.src = newSrc;
             });
@@ -256,11 +327,12 @@ registerMarkdownHandler({
 // image node is dropped before the asset postprocessor can copy it: rewrite each
 // local ref to `assets://<noteId>/<file>` and copy the file first. Remote,
 // inline and app-scheme refs are left for the gate to keep as they are.
-async function localizeRelativeAssetSrcs(html, id, directoryPath) {
+async function localizeRelativeAssetSrcs(html, id, context) {
   // Bulk imports run this per note: skip the DOM round-trip when the HTML has
   // no image at all.
   if (!/<img/i.test(String(html || ''))) return html;
 
+  const { directoryPath, sourceDirectory, sourceRoot } = context;
   const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
   const ops = [];
   doc.querySelectorAll('img[src]').forEach((img) => {
@@ -269,7 +341,13 @@ async function localizeRelativeAssetSrcs(html, id, directoryPath) {
     const fileName = localAssetFileName(src);
     if (!fileName) return;
     ops.push(async () => {
-      const newSrc = await copyLocalAsset(fileName, directoryPath, id, 'assets');
+      const newSrc = await copyLocalAsset(
+        src,
+        directoryPath,
+        id,
+        'assets',
+        { sourceDirectory, sourceRoot }
+      );
       if (newSrc) img.setAttribute('src', newSrc);
     });
   });
@@ -277,10 +355,12 @@ async function localizeRelativeAssetSrcs(html, id, directoryPath) {
   return doc.body.innerHTML;
 }
 
-export const convertMarkdownToTiptap = async (markdown, id, directoryPath) => {
+export const convertMarkdownToTiptap = async (markdown, id, directoryPath, options = {}) => {
   const context = {
     id,
     directoryPath,
+    sourceDirectory: options.sourceDirectory || directoryPath,
+    sourceRoot: options.sourceRoot || '',
     referenceNumberToId: {},
     footnoteDefinitions: [],
   };
@@ -288,7 +368,7 @@ export const convertMarkdownToTiptap = async (markdown, id, directoryPath) => {
   const html = await localizeRelativeAssetSrcs(
     marked(processedMarkdown),
     id,
-    directoryPath
+    context
   );
   const json = generateJSON(html, [...extensions, CollapseHeading, heading]);
   await applyPostprocessors(json, context);

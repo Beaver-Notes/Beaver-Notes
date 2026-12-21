@@ -5,13 +5,13 @@
     <div class="container pt-5">
       <div class="flex flex-col gap-2 mb-6">
         <div class="flex items-center gap-3 min-w-0">
-          <span v-if="folder.icon" class="text-2xl select-none flex-shrink-0">
+          <span v-if="folder.icon" class="text-2xl select-none shrink-0">
             {{ folder.icon }}
           </span>
           <v-remixicon
             v-else
             name="riFolder5Fill"
-            class="w-6 h-6 flex-shrink-0"
+            class="w-6 h-6 shrink-0"
             :style="{ color: folder.color || '#6B7280' }"
           />
           <h1
@@ -24,7 +24,18 @@
         <nav aria-label="Breadcrumb" class="text-sm">
           <ol class="flex flex-wrap items-center gap-1">
             <li>
-              <router-link to="/" class="hover:text-primary font-medium">
+              <router-link
+                to="/"
+                class="font-medium px-2 py-1 rounded-lg shrink-0 transition-colors"
+                :class="
+                  dragOverBreadcrumb === null
+                    ? 'bg-primary/10 text-primary ring-1 ring-primary/30'
+                    : 'bg-input hover:text-primary'
+                "
+                @dragover="handleBreadcrumbDragOver($event, null)"
+                @dragleave="handleBreadcrumbDragLeave($event, null)"
+                @drop="handleBreadcrumbDrop($event, null)"
+              >
                 {{ translations.index.home }}
               </router-link>
             </li>
@@ -41,8 +52,16 @@
               >
                 <router-link
                   :to="`/folder/${pathFolder.id}`"
-                  class="hover:text-primary inline-block align-middle max-w-[10rem] md:max-w-[14rem] lg:max-w-[18rem]"
+                  class="font-medium px-2 py-1 rounded-lg shrink-0 inline-block align-middle max-w-[10rem] md:max-w-[14rem] lg:max-w-[18rem] transition-colors"
+                  :class="
+                    dragOverBreadcrumb === pathFolder.id
+                      ? 'bg-primary/10 text-primary ring-1 ring-primary/30'
+                      : 'bg-input hover:text-primary'
+                  "
                   :title="pathFolder?.name || translations.index.untitledFolder"
+                  @dragover="handleBreadcrumbDragOver($event, pathFolder.id)"
+                  @dragleave="handleBreadcrumbDragLeave($event, pathFolder.id)"
+                  @drop="handleBreadcrumbDrop($event, pathFolder.id)"
                 >
                   <span class="truncate">
                     {{ pathFolder?.name || translations.index.untitledFolder }}
@@ -52,8 +71,13 @@
 
               <li v-else class="font-medium min-w-0">
                 <span
-                  class="inline-block align-middle max-w-[10rem] md:max-w-[14rem] lg:max-w-[18rem] truncate"
+                  class="text-primary font-medium bg-input px-2 py-1 rounded-lg shrink-0 inline-block align-middle max-w-[10rem] md:max-w-[14rem] lg:max-w-[18rem] truncate"
                   :title="pathFolder?.name || translations.index.untitledFolder"
+                  aria-current="page"
+                  @dragover="
+                    handleBreadcrumbDragOver($event, currentFolderId)
+                  "
+                  @drop="handleBreadcrumbDrop($event, currentFolderId)"
                 >
                   {{ pathFolder?.name || translations.index.untitledFolder }}
                 </span>
@@ -78,7 +102,7 @@
       <Teleport to="body">
         <div
           v-if="isSelecting"
-          class="fixed border-2 border-primary bg-primary bg-opacity-30 pointer-events-none z-50"
+          class="fixed border-2 border-primary bg-primary/30 pointer-events-none z-50"
           :style="selectionBoxStyle"
         />
       </Teleport>
@@ -246,6 +270,7 @@ import { useSelectionBar } from '@/composable/useSelectionBar';
 import EmptyState from '@/components/app/EmptyState.vue';
 import MobileSyncStrip from '@/components/app/MobileSyncStrip.vue';
 import { isMobileRuntime } from '@/lib/tauri/runtime';
+import { noteDateEpoch } from '@/utils/note/timestamps.js';
 import { useUiState } from '@/composable/useUiState';
 
 export default {
@@ -276,6 +301,7 @@ export default {
       sortOrder: 'asc',
     });
     const currentFolderId = computed(() => route.params.id);
+    const dragOverBreadcrumb = ref(undefined);
 
     const { results: searchResults } = useSearchResults(
       toRef(state, 'query'),
@@ -415,13 +441,54 @@ export default {
       return noteStore
         .getByFolder(currentFolderId.value)
         .filter((note) => note && typeof note === 'object' && note.id)
-        .sort((a, b) => b.updatedAt - a.updatedAt);
+        .sort(
+          (a, b) =>
+            (noteDateEpoch(b.updatedAt) ?? 0) -
+            (noteDateEpoch(a.updatedAt) ?? 0),
+        );
     });
 
     const folderPath = computed(() => {
       if (!currentFolderId.value) return [];
       return folderStore.getFolderPath(currentFolderId.value) || [];
     });
+
+    function handleBreadcrumbDragOver(event, targetFolderId) {
+      if (!event.dataTransfer?.types?.includes('application/json')) return;
+      event.preventDefault();
+
+      if (targetFolderId === currentFolderId.value) {
+        dragOverBreadcrumb.value = undefined;
+        event.dataTransfer.dropEffect = 'none';
+        return;
+      }
+
+      event.dataTransfer.dropEffect = 'move';
+      dragOverBreadcrumb.value = targetFolderId;
+    }
+
+    function handleBreadcrumbDragLeave(event, targetFolderId) {
+      if (
+        !event.currentTarget.contains(event.relatedTarget) &&
+        dragOverBreadcrumb.value === targetFolderId
+      ) {
+        dragOverBreadcrumb.value = undefined;
+      }
+    }
+
+    function handleBreadcrumbDrop(event, targetFolderId) {
+      dragOverBreadcrumb.value = undefined;
+      if (targetFolderId === currentFolderId.value) {
+        event.preventDefault();
+        return;
+      }
+      pageController.handleDrop(event, targetFolderId);
+    }
+
+    function handleDragEnd() {
+      dragOverBreadcrumb.value = undefined;
+      return pageController.handleDragEnd();
+    }
 
     return {
       notes,
@@ -442,6 +509,12 @@ export default {
       ...noteMove,
       resolveMoveModalParams,
       ...pageController,
+      currentFolderId,
+      dragOverBreadcrumb,
+      handleDragEnd,
+      handleBreadcrumbDragOver,
+      handleBreadcrumbDragLeave,
+      handleBreadcrumbDrop,
     };
   },
 };

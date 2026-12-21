@@ -190,23 +190,23 @@ export default {
   min-width: 20px;
   min-height: 20px;
   border-radius: 4px;
-  border: 1px solid theme('colors.neutral.200');
-  background: theme('colors.white');
-  color: theme('colors.neutral.400');
+  border: 1px solid var(--color-neutral-200);
+  background: var(--color-white);
+  color: var(--color-neutral-400);
   cursor: pointer;
   transition: color 0.1s ease;
   pointer-events: auto;
   font-size: 0;
 }
 :root.dark .text-extend-btn {
-  border-color: theme('colors.neutral.700');
-  background: theme('colors.neutral.800');
-  color: theme('colors.neutral.500');
+  border-color: var(--color-neutral-700);
+  background: var(--color-neutral-800);
+  color: var(--color-neutral-500);
 }
 .text-extend-btn:hover {
-  color: hsl(var(--twc-primary));
-  border-color: hsl(var(--twc-primary) / 0.3);
-  background: hsl(var(--twc-primary) / 0.08);
+  color: var(--color-primary);
+  border-color: color-mix(in oklab, var(--color-primary) 30%, transparent);
+  background: color-mix(in oklab, var(--color-primary) 8%, transparent);
 }
 .extend-icon { width: 14px; height: 14px; }
 </style>

@@ -31,10 +31,10 @@ export function planLabel(plan) {
 // labels so the copy stays in one place; the limits themselves live server-side.
 export const PLAN_FEATURES = Object.freeze({
   [PLAN_NAMES.FREE]: 'Local notes',
-  [PLAN_NAMES.STARTER]: 'Cloud sync · Basic history',
-  [PLAN_NAMES.PRO]: 'Cloud sync · Extended history',
-  [PLAN_NAMES.TEAM]: 'Team dashboard · Pooled storage · Unlimited history',
-  [PLAN_NAMES.ENTERPRISE]: 'Team dashboard · Unlimited history · SSO & audit',
+  [PLAN_NAMES.STARTER]: 'Cloud sync, Basic history',
+  [PLAN_NAMES.PRO]: 'Cloud sync, Extended history',
+  [PLAN_NAMES.TEAM]: 'Team dashboard, Pooled storage, Unlimited history',
+  [PLAN_NAMES.ENTERPRISE]: 'Team dashboard, Unlimited history, SSO & audit',
 });
 
 export function planFeatures(plan) {
@@ -51,7 +51,7 @@ export function formatBytes(bytes) {
   return `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB`;
 }
 
-// Concrete limits from GET /plans, e.g. "10 GB · 30 days of history".
+// Concrete limits from GET /plans, e.g. "10 GB, 30 days of history".
 // Returns '' when the plan carries no limits (free) so the caller can show
 // nothing rather than a misleading zero.
 export function planLimitsText(limits) {
@@ -63,7 +63,7 @@ export function planLimitsText(limits) {
     const d = limits.historyDays;
     parts.push(d >= 365 ? '1 year of history' : `${d} days of history`);
   }
-  return parts.join(' · ');
+  return parts.join(', ');
 }
 
 export const SYNC_TRANSPORT = Object.freeze({
@@ -147,16 +147,25 @@ export function normalizeDevice(raw) {
 export function normalizeAccountResponse(raw) {
   if (!isObject(raw)) return null;
   const organizations = Array.isArray(raw.organizations)
-    ? raw.organizations.map((org) => ({
-        id: org.id,
-        name: org.name || org.nameEncrypted,
-        slug: org.slug,
-        role: org.role || 'owner',
-        subscription: org.subscription ? normalizeSubscription(org.subscription) : null,
-        workspaces: Array.isArray(org.workspaces)
-          ? org.workspaces.map(normalizeWorkspace).filter(Boolean)
-          : [],
-      }))
+    ? raw.organizations.map((org) => {
+        const nameEncrypted =
+          typeof org.nameEncrypted === 'string' ? org.nameEncrypted : null;
+        const rawName = typeof org.name === 'string' ? org.name : '';
+        return {
+          id: org.id,
+          // `/account` mirrors the sealed name into `name`; never keep that as
+          // a display label. A readable plaintext name survives; otherwise the
+          // UI falls back to slug/neutral label until the org key resolves it.
+          name: rawName && rawName !== nameEncrypted ? rawName : null,
+          nameEncrypted,
+          slug: org.slug,
+          role: org.role || 'owner',
+          subscription: org.subscription ? normalizeSubscription(org.subscription) : null,
+          workspaces: Array.isArray(org.workspaces)
+            ? org.workspaces.map(normalizeWorkspace).filter(Boolean)
+            : [],
+        };
+      })
     : [];
   return {
     profile: normalizeProfile(raw.user || raw.profile),
@@ -185,6 +194,10 @@ export function normalizeWorkspace(raw) {
     emoji: raw.emoji || null,
     color: raw.color || null,
     memberCount: Number(raw.memberCount) || 1,
+    isDefault: raw.isDefault === true,
+    // A member was removed (or lost their envelopes): a key-holding client
+    // must rotate the workspace key and re-wrap it for the current members.
+    keyRotationNeeded: raw.keyRotationNeeded === true,
   };
 }
 

@@ -135,7 +135,7 @@ function snapArrow(pts, splitIdx) {
 /**
  * recognizeShape(points) -> null | { shape, snapped }.
  * Precedence: line → arrow → circle → rect → triangle → ellipse → null.
- * `snapped` encodes: line/arrow as vertex list; circle as [center, center+r·x̂];
+ * `snapped` encodes: line/arrow as vertex list; circle as [center, center + r x̂];
  * rect/ellipse as bbox corners; triangle as 3 vertices.
  */
 export function recognizeShape(rawPoints) {

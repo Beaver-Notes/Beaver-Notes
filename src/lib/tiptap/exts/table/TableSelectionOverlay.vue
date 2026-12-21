@@ -5,7 +5,7 @@
         :style="{
           width: selectionRect.width + 'px',
           height: selectionRect.height + 'px',
-          border: '2px solid hsl(var(--twc-primary) / 0.5)',
+          border: '2px solid color-mix(in oklab, var(--color-primary) 50%, transparent)',
           borderRadius: '3px',
           position: 'relative',
           pointerEvents: 'none',
@@ -123,10 +123,10 @@ export default {
       const size = 12;
       const half = size / 2;
       return [
-        { id: 'tl', style: { position: 'absolute', left: r.width < 16 ? '0px' : `-${half}px`, top: r.height < 16 ? '0px' : `-${half}px`, width: size + 'px', height: size + 'px', cursor: 'nwse-resize', zIndex: 10, pointerEvents: 'auto', borderRadius: '50%', background: 'white', border: '2px solid hsl(var(--twc-primary) / 0.6)' } },
-        { id: 'tr', style: { position: 'absolute', right: r.width < 16 ? '0px' : `-${half}px`, top: r.height < 16 ? '0px' : `-${half}px`, width: size + 'px', height: size + 'px', cursor: 'nesw-resize', zIndex: 10, pointerEvents: 'auto', borderRadius: '50%', background: 'white', border: '2px solid hsl(var(--twc-primary) / 0.6)' } },
-        { id: 'bl', style: { position: 'absolute', left: r.width < 16 ? '0px' : `-${half}px`, bottom: r.height < 16 ? '0px' : `-${half}px`, width: size + 'px', height: size + 'px', cursor: 'nesw-resize', zIndex: 10, pointerEvents: 'auto', borderRadius: '50%', background: 'white', border: '2px solid hsl(var(--twc-primary) / 0.6)' } },
-        { id: 'br', style: { position: 'absolute', right: r.width < 16 ? '0px' : `-${half}px`, bottom: r.height < 16 ? '0px' : `-${half}px`, width: size + 'px', height: size + 'px', cursor: 'nwse-resize', zIndex: 10, pointerEvents: 'auto', borderRadius: '50%', background: 'white', border: '2px solid hsl(var(--twc-primary) / 0.6)' } },
+        { id: 'tl', style: { position: 'absolute', left: r.width < 16 ? '0px' : `-${half}px`, top: r.height < 16 ? '0px' : `-${half}px`, width: size + 'px', height: size + 'px', cursor: 'nwse-resize', zIndex: 10, pointerEvents: 'auto', borderRadius: '50%', background: 'white', border: '2px solid color-mix(in oklab, var(--color-primary) 60%, transparent)' } },
+        { id: 'tr', style: { position: 'absolute', right: r.width < 16 ? '0px' : `-${half}px`, top: r.height < 16 ? '0px' : `-${half}px`, width: size + 'px', height: size + 'px', cursor: 'nesw-resize', zIndex: 10, pointerEvents: 'auto', borderRadius: '50%', background: 'white', border: '2px solid color-mix(in oklab, var(--color-primary) 60%, transparent)' } },
+        { id: 'bl', style: { position: 'absolute', left: r.width < 16 ? '0px' : `-${half}px`, bottom: r.height < 16 ? '0px' : `-${half}px`, width: size + 'px', height: size + 'px', cursor: 'nesw-resize', zIndex: 10, pointerEvents: 'auto', borderRadius: '50%', background: 'white', border: '2px solid color-mix(in oklab, var(--color-primary) 60%, transparent)' } },
+        { id: 'br', style: { position: 'absolute', right: r.width < 16 ? '0px' : `-${half}px`, bottom: r.height < 16 ? '0px' : `-${half}px`, width: size + 'px', height: size + 'px', cursor: 'nwse-resize', zIndex: 10, pointerEvents: 'auto', borderRadius: '50%', background: 'white', border: '2px solid color-mix(in oklab, var(--color-primary) 60%, transparent)' } },
       ];
     });
 
