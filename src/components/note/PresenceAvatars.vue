@@ -8,7 +8,7 @@
       <template #trigger="{ isShow }">
         <button
           type="button"
-          class="flex items-center -space-x-2 rounded-full p-0.5 cursor-pointer transition-transform duration-200 ease-[var(--ease-standard)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-neutral-900"
+          class="flex items-center -space-x-2 rounded-full p-0.5 cursor-pointer transition-transform duration-200 ease-[var(--ease-standard)] motion-reduce:transition-none focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-neutral-900"
           :class="[
             { 'scale-[1.03]': isShow },
             variant === 'card'
@@ -44,7 +44,7 @@
             v-if="overflowCount > 0"
             data-testid="presence-overflow"
             :title="overflowNames"
-            class="relative rounded-full flex items-center justify-center font-medium tabular-nums select-none text-neutral-500 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-800 ring-2 ring-white dark:ring-neutral-900 transition-[transform,box-shadow] duration-200 ease-[var(--ease-standard)] motion-reduce:transition-none hover:z-20 hover:-translate-y-0.5"
+            class="relative rounded-full flex items-center justify-center font-medium tabular-nums select-none text-neutral-500 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-800 ring-2 ring-white dark:ring-neutral-900 transition-[transform,translate,box-shadow] duration-200 ease-[var(--ease-standard)] motion-reduce:transition-none hover:z-20 hover:-translate-y-0.5"
             :class="{ 'peer-pulse': isPulsing, 'w-6 h-6 text-[10px]': variant === 'card', 'w-7 h-7 text-[11px]': variant !== 'card' }"
           >
             +{{ overflowCount }}
@@ -83,7 +83,7 @@
             type="search"
             placeholder="Search people"
             aria-label="Search people"
-            class="mt-2 w-full h-8 px-2.5 text-[13px] rounded-md outline-none bg-neutral-100 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-100 placeholder:text-neutral-400 focus-visible:ring-2 focus-visible:ring-primary-500"
+            class="mt-2 w-full h-8 px-2.5 text-[13px] rounded-md outline-hidden bg-neutral-100 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-100 placeholder:text-neutral-400 focus-visible:ring-2 focus-visible:ring-primary-500"
           />
         </div>
 

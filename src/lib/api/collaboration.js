@@ -1,4 +1,7 @@
 import { getApiClient } from './client';
+import { createRequestCoalescer } from './single-flight';
+
+const sharedWithMeCoalesce = createRequestCoalescer();
 
 function getClient(baseUrl) {
   return getApiClient(baseUrl ? { baseUrl } : undefined);
@@ -126,9 +129,12 @@ export async function listAllNoteJoinRequests({ baseUrl, signal } = {}) {
 // owning workspace. Each row carries the owning workspace id so the note can be
 // synced and joined against the id it actually lives in.
 export async function listSharedWithMe({ baseUrl, signal } = {}) {
-  const client = getClient(baseUrl);
-  const res = await client.get('/collaboration/shared-with-me', { signal });
-  return res?.shared ?? [];
+  const run = async () => {
+    const client = getClient(baseUrl);
+    const res = await client.get('/collaboration/shared-with-me', { signal });
+    return res?.shared ?? [];
+  };
+  return signal ? run() : sharedWithMeCoalesce(baseUrl || '', run);
 }
 
 export async function approveNoteJoinRequest(requestId, { baseUrl, signal } = {}) {

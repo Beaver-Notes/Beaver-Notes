@@ -9,10 +9,15 @@ import { getDeviceId, objToYMap, toUint8Array } from '@/lib/yjs/helpers.js';
 import { getWorkspaceDoc, META_DOC_ID, onWorkspaceDocCreate } from './meta-doc.js';
 import { getWsSync, setRoomKey, buildMetaRoomName, fireAndLog } from '@/lib/sync/ws-sync';
 import { useWorkspaceStore } from '@/store/workspace';
-import { getCachedWorkspaceKey, recoverWorkspaceKeyHex } from '@/lib/api/workspaces';
+import {
+  getCachedWorkspaceKey,
+  getCachedWorkspacePreviousKeys,
+  recoverWorkspaceKeyHex,
+} from '@/lib/api/workspaces';
 import { logger } from '@/utils/logger';
 import { loadOrCreateIdentity } from '@/utils/crypto/identity';
 import { registerSharedSyncKey, registerWsKeyForNotes, setActiveWsKey } from '@/utils/sync/shared-keys';
+import { normalizeEpochTimestamp } from '@/utils/note/timestamps.js';
 
 // Re-export store hydration so consumers keep a single import path
 export {
@@ -20,6 +25,7 @@ export {
   backfillNotePreviews,
   repairStrandedNotes,
   repairLegacyTimestamps,
+  repairTruncatedNoteTimestamps,
   repairImportedTimestamps,
   repairUndatedTimestamps,
   hasImplausibleNoteTimestamps,
@@ -277,12 +283,17 @@ export async function ensureMetaRoomKey(wsId) {
   // depend on the realtime relay: a failed room-key join used to abort here and
   // leave the Rust session sealing every row with the account items key, which
   // no peer (and no later session) can open.
+  const previousKeys = getCachedWorkspacePreviousKeys?.(wsId) || [];
   setActiveWsKey(workspaceKeyHex);
-  await registerSharedSyncKey(META_DOC_ID, workspaceKeyHex);
+  await registerSharedSyncKey(META_DOC_ID, workspaceKeyHex, previousKeys);
   // O7 Fix A: workspace note bodies seal under the workspace key too, so every
   // member can read each other's content. Registered per existing note id now;
   // new notes are covered by the meta-doc observer via registerWsKeyForNotes.
-  await registerWsKeyForNotes(getWorkspaceDoc().getMap('notes').keys(), workspaceKeyHex);
+  await registerWsKeyForNotes(
+    getWorkspaceDoc().getMap('notes').keys(),
+    workspaceKeyHex,
+    previousKeys
+  );
   try {
     await setRoomKey(buildMetaRoomName(wsId), workspaceKeyHex);
   } catch (err) {
@@ -468,6 +479,10 @@ export function syncNoteMeta(note) {
         if (note.cardPreview && typeof note.cardPreview === 'object') {
           meta.cardPreview = note.cardPreview;
         }
+      } else if (field === 'createdAt' || field === 'updatedAt') {
+        if (note[field] === undefined) continue;
+        const normalized = normalizeEpochTimestamp(note[field]);
+        if (Number.isFinite(normalized)) meta[field] = normalized;
       } else if (note[field] !== undefined) {
         meta[field] = note[field];
       }

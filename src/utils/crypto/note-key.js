@@ -107,6 +107,16 @@ export async function unwrapNoteKey(privateKeyHex, envelopeStr) {
  * pre-verification behavior (e.g. a note with no commits yet).
  */
 export async function recoverNoteKeyFromEnvelopes(envelopes, identity, noteId, _log = console, verify = null) {
+  const ring = await recoverNoteKeyringFromEnvelopes(envelopes, identity, noteId, _log, verify);
+  return ring?.current ?? null;
+}
+
+/**
+ * Keyring-aware variant: returns `{ current, previous }` (or null) so callers
+ * that keep their own ring cache (workspace keys) get the previous generations
+ * too, while `recoverNoteKeyFromEnvelopes` stays the single-key API.
+ */
+export async function recoverNoteKeyringFromEnvelopes(envelopes, identity, noteId, _log = console, verify = null) {
   for (const env of envelopes || []) {
     const wrappedKey = env?.wrappedKey ?? env;
     if (!wrappedKey) continue;
@@ -130,7 +140,7 @@ export async function recoverNoteKeyFromEnvelopes(envelopes, identity, noteId, _
           }
         }
         if (noteId) rememberNoteKeyring(noteId, parsed.current, parsed.previous);
-        return parsed.current;
+        return parsed;
       }
     } catch {
       // Envelope not for this device: try next.

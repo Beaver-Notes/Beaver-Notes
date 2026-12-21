@@ -68,6 +68,7 @@ vi.mock('@/store/note/index', () => ({
 vi.mock('@/lib/api/workspaces', () => ({
   getWorkspaceKey: vi.fn(),
   getCachedWorkspaceKey: vi.fn(() => null),
+  getCachedWorkspacePreviousKeys: vi.fn(() => []),
   recoverWorkspaceKeyHex: vi.fn(),
 }));
 vi.mock('@/utils/sync/shared-keys', () => ({

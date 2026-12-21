@@ -1,10 +1,10 @@
 <template>
   <div
-    class="fixed inset-x-0 z-40 flex justify-center pointer-events-none bottom-4 search-overlay"
+    class="fixed inset-x-0 z-40 flex justify-center pointer-events-none bottom-4 search-overlay px-3"
     :style="wrapperStyle"
   >
     <div
-      class="pointer-events-auto w-full max-w-4xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-2xl shadow-lg p-2 search-card"
+      class="pointer-events-auto w-full max-w-4xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 rounded-2xl shadow-lg p-2 search-card"
     >
       <div class="search-surface">
         <div class="desktop-bar flex items-center gap-2 search-row">
@@ -12,10 +12,10 @@
             v-keep-focus
             v-tooltip="translations.search.useRegex"
             icon
-            :color="state.useRegex ? toggleOn : toggleOff"
             :aria-label="translations.search.useRegex"
             :aria-pressed="state.useRegex"
             class="shrink-0"
+            :class="{ 'is-active': state.useRegex }"
             @click="toggleRegex"
           >
             <v-remixicon name="mdiRegex" class="size-5" />
@@ -43,7 +43,7 @@
           <ui-input
             v-model="state.replaceWith"
             :placeholder="translations.search.replacePlaceholder"
-            class="replace-field min-w-0"
+            class="editor-search replace-field min-w-0"
           />
 
           <ui-button
@@ -78,10 +78,10 @@
             v-keep-focus
             v-tooltip="translations.search.caseSensitive || 'Match case'"
             icon
-            :color="state.caseSensitive ? toggleOn : toggleOff"
             :aria-label="translations.search.caseSensitive || 'Match case'"
             :aria-pressed="state.caseSensitive"
             class="shrink-0"
+            :class="{ 'is-active': state.caseSensitive }"
             @click="toggleCaseSensitive"
           >
             <v-remixicon name="riFontSize" class="size-5" />
@@ -183,19 +183,19 @@
           </div>
 
           <div
-            class="replace-row overflow-hidden transition-all duration-200 ease-in-out"
+            class="replace-row overflow-hidden transition-[max-height,opacity] duration-200 ease-[var(--ease-standard)]"
             :class="[
-              state.showReplace ? 'max-h-20 opacity-100' : 'max-h-0 opacity-0',
+              state.showReplace ? 'max-h-40 opacity-100' : 'max-h-0 opacity-0',
               { 'replace-expanded': state.showReplace },
             ]"
             :inert="state.showReplace ? null : ''"
           >
             <div class="border-t mt-2 border-neutral-200 dark:border-neutral-700 p-2">
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <ui-input
                   v-model="state.replaceWith"
                   :placeholder="translations.search.replacePlaceholder"
-                  class="min-w-0 flex-1"
+                  class="editor-search w-full min-w-0"
                 />
                 <ui-button
                   v-keep-focus
@@ -213,30 +213,32 @@
                 >
                   {{ translations.search.replaceAll || 'All' }}
                 </ui-button>
-                <ui-button
-                  v-keep-focus
-                  v-tooltip="translations.search.caseSensitive || 'Match case'"
-                  icon
-                  :color="state.caseSensitive ? toggleOn : toggleOff"
-                  :aria-label="translations.search.caseSensitive || 'Match case'"
-                  :aria-pressed="state.caseSensitive"
-                  class="shrink-0"
-                  @click="toggleCaseSensitive"
-                >
-                  <v-remixicon name="riFontSize" class="size-5" />
-                </ui-button>
-                <ui-button
-                  v-keep-focus
-                  v-tooltip="translations.search.useRegex"
-                  icon
-                  :color="state.useRegex ? toggleOn : toggleOff"
-                  :aria-label="translations.search.useRegex"
-                  :aria-pressed="state.useRegex"
-                  class="shrink-0"
-                  @click="toggleRegex"
-                >
-                  <v-remixicon name="mdiRegex" class="size-5" />
-                </ui-button>
+                <div class="ml-auto flex shrink-0 items-center gap-1">
+                  <ui-button
+                    v-keep-focus
+                    v-tooltip="translations.search.caseSensitive || 'Match case'"
+                    icon
+                    :aria-label="translations.search.caseSensitive || 'Match case'"
+                    :aria-pressed="state.caseSensitive"
+                    class="shrink-0"
+                    :class="{ 'is-active': state.caseSensitive }"
+                    @click="toggleCaseSensitive"
+                  >
+                    <v-remixicon name="riFontSize" class="size-5" />
+                  </ui-button>
+                  <ui-button
+                    v-keep-focus
+                    v-tooltip="translations.search.useRegex"
+                    icon
+                    :aria-label="translations.search.useRegex"
+                    :aria-pressed="state.useRegex"
+                    class="shrink-0"
+                    :class="{ 'is-active': state.useRegex }"
+                    @click="toggleRegex"
+                  >
+                    <v-remixicon name="mdiRegex" class="size-5" />
+                  </ui-button>
+                </div>
               </div>
             </div>
           </div>
@@ -262,14 +264,8 @@ import { useTranslations } from '@/composable/useTranslations';
 import { useSidebarAwareOverlay } from '@/composable/useSidebarAwareOverlay';
 import { useUiState } from '@/composable/useUiState';
 import { backend } from '@/lib/tauri-bridge';
-import { foldState } from '@/lib/foldable';
 import Mousetrap from '@/lib/mousetrap';
 
-// Shared class strings so the template stays readable.
-const toggleOn =
-  'bg-primary/15 text-primary dark:bg-secondary/20 dark:text-secondary';
-const toggleOff =
-  'text-neutral-500 hover:bg-neutral-200 dark:text-neutral-400 dark:hover:bg-neutral-700';
 export default {
   props: {
     context: {
@@ -290,8 +286,9 @@ export default {
     const desktopSearchInput = ref(null);
     const mobileSearchInput = ref(null);
 
-    // Presentation, not user agent: the unfolded Duo is a regular-width canvas.
-    const isMobile = backend.isMobileRuntime() && !foldState.isFoldable;
+    // The keyboard overlay offset applies to every phone-class runtime, folded
+    // or unfolded; the unfolded canvas only changes the bar layout via CSS.
+    const isMobile = backend.isMobileRuntime();
 
     const wrapperStyle = computed(() => {
       return {
@@ -496,8 +493,6 @@ export default {
       isMobile,
       desktopSearchInput,
       mobileSearchInput,
-      toggleOn,
-      toggleOff,
       noResults,
       resultLabel,
       startSearch,
@@ -513,6 +508,58 @@ export default {
 };
 </script>
 <style scoped>
+/* A single floating surface: quiet controls that only fill on hover or when on. */
+.search-card :deep(.ui-button) {
+  background-color: transparent;
+  color: var(--color-neutral-600);
+}
+
+.search-card :deep(.ui-button:hover:not(:disabled)) {
+  background-color: color-mix(in srgb, var(--color-neutral-900) 6%, transparent);
+  color: var(--color-neutral-900);
+}
+
+.search-card :deep(.ui-button:disabled) {
+  opacity: 0.38;
+}
+
+.search-card :deep(.ui-button.is-active) {
+  background-color: color-mix(in srgb, var(--color-primary) 22%, transparent);
+  color: var(--color-neutral-900);
+}
+
+.dark .search-card :deep(.ui-button) {
+  color: var(--color-neutral-300);
+}
+
+.dark .search-card :deep(.ui-button:hover:not(:disabled)) {
+  background-color: color-mix(in srgb, var(--color-white) 8%, transparent);
+  color: var(--color-white);
+}
+
+.dark .search-card :deep(.ui-button.is-active) {
+  background-color: color-mix(in srgb, var(--color-secondary) 24%, transparent);
+  color: var(--color-secondary);
+}
+
+.search-card :deep(.editor-search label > div) {
+  border: 1px solid color-mix(in srgb, var(--color-neutral-900) 7%, transparent);
+  background-color: color-mix(in srgb, var(--color-neutral-900) 3.5%, transparent);
+}
+
+.dark .search-card :deep(.editor-search label > div) {
+  border-color: color-mix(in srgb, var(--color-white) 10%, transparent);
+  background-color: color-mix(in srgb, var(--color-white) 5%, transparent);
+}
+
+.search-card :deep(.editor-search label > div:focus-within) {
+  border-color: color-mix(in srgb, var(--color-primary) 55%, transparent);
+}
+
+.search-card :deep(.find-field input) {
+  padding-right: 4.25rem;
+}
+
 .search-overlay {
   container-type: inline-size;
   container-name: search;
@@ -536,7 +583,9 @@ export default {
 }
 
 .replace-row {
-  transition: all 200ms ease-in-out;
+  transition:
+    max-height 220ms var(--ease-standard),
+    opacity 180ms var(--ease-standard);
 }
 
 @container search (min-width: 56rem) {

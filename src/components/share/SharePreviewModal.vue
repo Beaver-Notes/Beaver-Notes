@@ -29,7 +29,7 @@
         <select
           v-if="workspaces.length > 1"
           v-model="share.workspaceId"
-          class="h-11 rounded-xl bg-input px-3 text-sm outline-none focus:ring-1 ring-secondary sm:w-48"
+          class="h-11 rounded-xl bg-input px-3 text-sm outline-hidden focus:ring-1 ring-secondary sm:w-48"
         >
           <option v-for="ws in workspaces" :key="ws.id" :value="ws.id">
             {{ ws.name }}
@@ -114,7 +114,7 @@ export default {
     const isAppend = computed(() => !share.notice && !!targetId.value && share.items.every((i) => i.targetNoteId === targetId.value));
     const targetTitle = computed(() => (targetId.value && noteStore.data[targetId.value]?.title) || 'New note');
     const destinationSummary = computed(() =>
-      `${isAppend.value ? `Appending to ${targetTitle.value}` : 'New note'} · ${share.items.length} items`);
+      `${isAppend.value ? `Appending to ${targetTitle.value}` : 'New note'}, ${share.items.length} items`);
 
     const itemChips = computed(() =>
       share.items

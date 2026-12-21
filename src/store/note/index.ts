@@ -5,6 +5,7 @@ import { getAppDirectory } from '@/lib/native/app';
 import { removePath } from '@/lib/native/fs';
 import { deleteUpdates } from '@/lib/native/yjs.js';
 import { hydrateNote, extractTextFromContent } from '@/utils/note/serializer.js';
+import { noteDateEpoch } from '@/utils/note/timestamps.js';
 import { buildNotePreview } from '@/utils/note/cardPreview.js';
 import { isEncryptedContent, ensureKeyReadyForWrite } from '@/utils/crypto/encryption.js';
 import { useFolderStore } from '../folder';
@@ -322,7 +323,10 @@ export function getFolderContents(state: NoteState) {
   return (folderId: string | null = null) => {
     const notes = Object.values(state.data)
       .filter((note) => note.folderId === folderId)
-      .sort((a, b) => b.updatedAt - a.updatedAt);
+      .sort(
+        (a, b) =>
+          (noteDateEpoch(b.updatedAt) ?? 0) - (noteDateEpoch(a.updatedAt) ?? 0),
+      );
 
     const folders = useFolderStore()
       .getByParent(folderId)
@@ -381,7 +385,9 @@ export async function retrieve(this: NoteStoreThis): Promise<Record<string, Note
             indexChanged = true;
             continue;
           }
-          if (!signatures[note.id] || note.updatedAt > signatures[note.id]) {
+          const noteUpdatedAt = noteDateEpoch(note.updatedAt) ?? 0;
+          const signatureUpdatedAt = noteDateEpoch(signatures[note.id]) ?? 0;
+          if (!signatureUpdatedAt || noteUpdatedAt > signatureUpdatedAt) {
             // Only touch the indexes when the note carries its content (or a
             // full extracted searchText) in memory. Notes whose content lives
             // only in their Yjs doc would otherwise overwrite their complete
@@ -398,7 +404,7 @@ export async function retrieve(this: NoteStoreThis): Promise<Record<string, Note
                 }
               }
             }
-            signatures[note.id] = note.updatedAt;
+            signatures[note.id] = noteUpdatedAt;
             indexChanged = true;
           }
         }

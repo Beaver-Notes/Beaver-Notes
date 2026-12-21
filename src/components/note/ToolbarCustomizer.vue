@@ -26,9 +26,9 @@
           <p class="text-xs text-neutral-500 leading-none mt-1">
             <span class="hidden sm:inline">{{
               translations.toolbarCustomizer?.subtitle ||
-              'Drag to reorder · toggle visibility'
+              'Drag to reorder, toggle visibility'
             }}</span
-            ><span class="sm:hidden">Hold to reorder · toggle visibility</span>
+            ><span class="sm:hidden">Hold to reorder, toggle visibility</span>
           </p>
         </div>
       </div>
@@ -56,7 +56,7 @@
             :data-row-index="index"
             :draggable="true"
             :class="[
-              'flex items-center gap-2 px-3 rounded-xl mb-1 cursor-grab active:cursor-grabbing select-none transition-[background-color,box-shadow,opacity,transform] duration-100 min-h-[48px]',
+              'flex items-center gap-2 px-3 rounded-xl mb-1 cursor-grab active:cursor-grabbing select-none transition-[background-color,box-shadow,opacity,transform,scale] duration-100 min-h-[48px]',
               dragIndex !== null ? 'touch-none' : 'touch-manipulation',
               item.meta?.isDivider ? 'py-1' : 'py-2',
               dragOverIndex === index
@@ -94,7 +94,7 @@
             <template v-else>
               <div
                 :class="[
-                  'h-8 w-8 rounded-lg flex items-center justify-center flex-shrink-0',
+                  'h-8 w-8 rounded-lg flex items-center justify-center shrink-0',
                   GROUP_STYLES[item.meta?.group]?.bg ??
                     'bg-neutral-100 dark:bg-neutral-900',
                 ]"

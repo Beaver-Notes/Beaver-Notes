@@ -6,7 +6,7 @@
           v-model="searchQuery"
           type="text"
           clearable
-          class="flex-1 bg-transparent text-sm outline-none text-neutral-800 dark:text-white placeholder:text-neutral-400"
+          class="flex-1 bg-transparent text-sm outline-hidden text-neutral-800 dark:text-white placeholder:text-neutral-400"
           :placeholder="translations.menu.searchBlocks || 'Search blocks'"
           prependIcon="riSearchLine"
           @keydown.stop
@@ -48,7 +48,7 @@
 <script>
 import { computed, ref } from 'vue';
 import dayjs from '@/lib/dayjs';
-import { getSettingSync } from '@/lib/settings';
+import { useSettingsStore } from '@/store/settings';
 import { useTranslations } from '@/composable/useTranslations';
 import { useEditorImage } from '@/utils/assets/editor-image';
 import { assetFileName } from '@/utils/assets/storage.js';
@@ -64,6 +64,7 @@ export default {
   emits: ['update:modelValue'],
   setup(props, { emit }) {
     const { translations } = useTranslations();
+    const settings = useSettingsStore();
     const editorImage = useEditorImage(props.editor);
     const searchQuery = ref('');
 
@@ -327,7 +328,7 @@ export default {
         icon: 'riCalendarLine',
         name: 'todayDate',
         action: () => {
-          const customFormat = getSettingSync('todayDateFormat');
+          const customFormat = settings.values.todayDateFormat;
           props.editor
             .chain()
             .focus()
@@ -339,7 +340,7 @@ export default {
         icon: 'riTimerLine',
         name: 'currentTime',
         action: () => {
-          const customFormat = getSettingSync('timeFormat');
+          const customFormat = settings.values.timeFormat;
           props.editor
             .chain()
             .focus()

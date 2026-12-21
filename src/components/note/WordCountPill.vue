@@ -1,7 +1,74 @@
 <template>
-  <teleport to="#pill-dock" :disabled="!dockTarget">
-    <ui-pill :fixed="false" :aria-label="ariaLabel">
-      <div class="flex items-center py-1 pl-1.5 pr-1.5">
+  <template>
+    <div
+      v-if="isCompact"
+      class="relative"
+      role="region"
+      :aria-label="ariaLabel"
+    >
+      <button
+        type="button"
+        class="flex size-12 shrink-0 items-center justify-center rounded-full border border-neutral-200/80 bg-white/95 shadow-[var(--shadow-md)] backdrop-blur-xl transition-transform active:scale-95 dark:border-neutral-800 dark:bg-neutral-900/95"
+        :aria-expanded="isExpanded ? 'true' : 'false'"
+        :aria-label="ariaLabel"
+        @click="onTriggerClick"
+      >
+        <svg v-if="limit" width="18" height="18" viewBox="0 0 16 16" class="-rotate-90" aria-hidden="true">
+          <circle cx="8" cy="8" r="6.5" fill="none" stroke-width="2.5" class="stroke-neutral-200 dark:stroke-neutral-700" />
+          <circle cx="8" cy="8" r="6.5" fill="none" stroke-width="2.5" stroke-linecap="round"
+            :stroke-dasharray="circumference" :stroke-dashoffset="dashOffset" :class="ringClass" />
+        </svg>
+        <span
+          v-else
+          class="text-xs font-mono font-medium tabular-nums text-neutral-500 dark:text-neutral-400"
+          >{{ words }}</span
+        >
+      </button>
+      <div
+        v-if="isExpanded"
+        class="absolute right-full top-1/2 z-10 mr-2 flex -translate-y-1/2 items-center gap-1 whitespace-nowrap rounded-full border border-neutral-200/80 bg-white/95 p-1 shadow-xl backdrop-blur-xl dark:border-neutral-800 dark:bg-neutral-900/95"
+      >
+        <template v-if="!isEditing">
+          <span
+            class="shrink-0 whitespace-nowrap pl-2 pr-1 text-sm font-medium font-mono tabular-nums tracking-tight text-neutral-900 dark:text-neutral-100"
+            >{{ countLabel }}</span
+          >
+          <button
+            type="button"
+            class="flex size-9 shrink-0 items-center justify-center rounded-full text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 transition-colors"
+            :aria-label="translations.noteActions?.setLimit || 'Set word limit'"
+            @click.stop="openEdit"
+          >
+            <v-remixicon name="riAddLine" class="size-4" />
+          </button>
+        </template>
+        <template v-else>
+          <span class="pl-2 text-xs font-medium text-neutral-400">Limit:</span>
+          <ui-input
+            v-model="limitInput"
+            type="number"
+            min="1"
+            placeholder="None"
+            :aria-label="translations.noteActions?.wordLimit || 'Word limit'"
+            class="w-16 px-1.5 py-0.5 text-xs font-mono tabular-nums"
+            @keydown.enter="applyLimit"
+          />
+          <button
+            type="button"
+            class="h-9 rounded-full px-3 text-xs font-medium text-primary hover:bg-primary/10 transition-colors"
+            @click="applyLimit"
+          >{{ translations.noteActions?.setLimit || 'Set' }}</button>
+        </template>
+      </div>
+    </div>
+
+    <DockSurface
+      v-else
+      role="region"
+      :aria-label="ariaLabel"
+      class="mobile:hidden tablet:hidden"
+    >
+      <div class="flex items-center">
         <button
           type="button"
           class="flex h-9 shrink-0 items-center rounded-full px-2 transition-transform duration-200 ease-[var(--ease-snappy)] active:scale-95 motion-reduce:transition-none"
@@ -68,12 +135,14 @@
           </Transition>
         </div>
       </div>
-    </ui-pill>
-  </teleport>
+    </DockSurface>
+  </template>
 </template>
 
 <script>
 import { ref, computed, onMounted, onUnmounted } from 'vue';
+import DockSurface from './dock/DockSurface.vue';
+import { isFoldableRailDevice } from '@/lib/foldable';
 import { debounce } from '@/utils/helpers/index.js';
 import { useNoteStore } from '@/store/note';
 import { useTranslations } from '@/composable/useTranslations';
@@ -86,6 +155,7 @@ const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 export default {
   name: 'WordCountPill',
+  components: { DockSurface },
   props: {
     editor: { type: Object, required: true },
     note: { type: Object, required: true },
@@ -96,19 +166,16 @@ export default {
     const recorder = useAudioRecorder();
     const { expandedPill, toggle } = usePillDock();
 
-    // Dock target renders before any pill mounts; fall back inline when absent (isolated tests).
-    const dockTarget =
-      typeof document !== 'undefined' &&
-      !!document.getElementById('pill-dock');
-
     // Solo means always expanded; otherwise docked while a recording is visible.
     const docked = computed(() => recorder.isRecording.value);
-    const isExpanded = computed(
-      () => !docked.value || (expandedPill.value ?? 'recording') === 'word-count'
-    );
+    const isCompact = computed(() => isFoldableRailDevice());
+    const isExpanded = computed(() => {
+      if (isCompact.value) return expandedPill.value === 'word-count';
+      return !docked.value || expandedPill.value === 'word-count';
+    });
 
     function onTriggerClick() {
-      if (docked.value) toggle('word-count');
+      if (isCompact.value || docked.value) toggle('word-count');
     }
 
     const words = ref(0);
@@ -178,7 +245,7 @@ export default {
       ringClass,
       countLabel,
       ariaLabel,
-      dockTarget,
+      isCompact,
       docked,
       isExpanded,
       isEditing,

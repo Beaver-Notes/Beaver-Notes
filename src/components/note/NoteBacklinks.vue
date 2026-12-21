@@ -20,7 +20,7 @@
           }"
           class="text-primary hover:underline truncate inline-flex items-center gap-1"
         >
-          <v-remixicon name="riLink" class="size-3.5 flex-shrink-0" />
+          <v-remixicon name="riLink" class="size-3.5 shrink-0" />
           <span class="truncate">
             {{
               source.title ||

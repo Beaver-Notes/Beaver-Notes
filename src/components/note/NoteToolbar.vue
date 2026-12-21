@@ -1,19 +1,14 @@
 <template>
-  <teleport to="body">
+  <div
+    v-if="!isPaperEditing"
+    class="pointer-events-auto relative flex w-full justify-center"
+  >
     <div
-      class="fixed inset-x-0 z-20 print:hidden hidden justify-center transition-opacity duration-300 pointer-events-none mobile:flex tablet:flex"
-      :class="
-        isPaperEditing
-          ? 'mobile:!hidden tablet:!hidden'
-          : store.inReaderMode
-          ? 'opacity-0 hover:opacity-100 mobile:hidden tablet:hidden'
-          : 'opacity-100'
-      "
-      :style="[boundsStyle, { bottom: 'var(--app-keyboard-inset-bottom)' }]"
+      :class="[
+        dockSurfaceClass,
+        'relative h-14 w-full max-w-full tablet:max-w-xl',
+      ]"
     >
-      <div
-        class="pointer-events-auto relative h-14 max-w-full tablet:max-w-xl overflow-hidden rounded-2xl border bg-white shadow-sm dark:bg-neutral-900 dark:shadow-2xl"
-      >
         <div
           ref="container"
           class="relative h-full overflow-x-auto overflow-y-hidden scrollbar-hide scroll-smooth overscroll-x-contain"
@@ -188,7 +183,6 @@
               <v-remixicon name="riArrowLeftLine" />
             </button>
             <span class="tb-divider" />
-            <span class="sub-label">{{ translations.menu.headings }}</span>
             <button
               v-keep-focus
               :class="tbChip(editor.isActive('paragraph'))"
@@ -234,13 +228,12 @@
               <v-remixicon name="riArrowLeftLine" />
             </button>
             <span class="tb-divider" />
-            <span class="sub-label">{{ translations.menu.fontSize }}</span>
             <div
-              class="flex items-center gap-0.5 border border-black/10 dark:border-white/10 rounded-xl px-1 h-[38px] shrink-0"
+              class="flex items-center gap-0.5 border border-black/10 dark:border-white/10 rounded-full px-1 h-9 shrink-0"
             >
               <button
                 v-keep-focus
-                class="w-7 h-7 flex items-center justify-center rounded-lg text-neutral-500 hover:bg-black/5 dark:hover:bg-white/10 hover:text-neutral-800 dark:hover:text-white transition-colors"
+                class="w-7 h-7 flex items-center justify-center rounded-full text-neutral-500 hover:bg-black/5 dark:hover:bg-white/10 hover:text-neutral-800 dark:hover:text-white transition-colors"
                 :aria-label="translations.toolbar?.decreaseFontSize || 'Decrease font size'"
                 @click="
                   fontSize = Math.max(1, fontSize - 1);
@@ -253,12 +246,12 @@
                 v-model.number="fontSize"
                 type="number"
                 min="1"
-                class="w-8 border-0 bg-transparent text-center text-sm font-medium text-neutral-800 outline-none dark:text-white no-spinner"
+                class="w-8 border-0 bg-transparent text-center text-sm font-medium text-neutral-800 outline-hidden dark:text-white no-spinner"
                 @change="updateFontSize"
               />
               <button
                 v-keep-focus
-                class="w-7 h-7 flex items-center justify-center rounded-lg text-neutral-500 hover:bg-black/5 dark:hover:bg-white/10 hover:text-neutral-800 dark:hover:text-white transition-colors"
+                class="w-7 h-7 flex items-center justify-center rounded-full text-neutral-500 hover:bg-black/5 dark:hover:bg-white/10 hover:text-neutral-800 dark:hover:text-white transition-colors"
                 :aria-label="translations.toolbar?.increaseFontSize || 'Increase font size'"
                 @click="
                   fontSize += 1;
@@ -269,36 +262,24 @@
               </button>
             </div>
             <span class="tb-divider" />
-            <button
-              v-for="size in [10, 12, 14, 16, 18, 20, 24, 28, 32, 36]"
-              :key="size"
-              v-keep-focus
-              :class="tbChip()"
-              :aria-label="'Font size ' + size + 'pt'"
-              @click="
-                editor
-                  .chain()
-                  .focus()
-                  .setFontSize(size + 'pt')
-                  .run();
-                fontSize = size;
-                closeSub();
-              "
+            <select
+              :value="fontPresetValue"
+              class="tb-select"
+              :aria-label="translations.menu.fontSize || 'Font size'"
+              @change="applyFontPreset($event.target.value)"
             >
-              {{ size }}
-            </button>
-            <button
-              v-keep-focus
-              :class="[tbChip(), 'opacity-60 !text-xs']"
-              :aria-label="translations.toolbar?.defaultFontSize || 'Default font size'"
-              @click="
-                editor.chain().focus().unsetFontSize().run();
-                fontSize = null;
-                closeSub();
-              "
-            >
-              {{ translations.toolbar?.default || 'Default' }}
-            </button>
+              <option v-if="fontPresetValue === ''" value="" disabled>—</option>
+              <option
+                v-for="size in fontSizePresets"
+                :key="size"
+                :value="String(size)"
+              >
+                {{ size }}
+              </option>
+              <option value="default">
+                {{ translations.toolbar?.default || 'Default' }}
+              </option>
+            </select>
           </div>
 
           <div
@@ -320,17 +301,17 @@
               <v-remixicon name="riArrowLeftLine" />
             </button>
             <span class="tb-divider" />
-            <span class="sub-label">{{ translations.menu.textColor }}</span>
             <button
               v-keep-focus
-              class="w-7 h-7 shrink-0 rounded-lg border border-black/10 dark:border-white/10 flex items-center justify-center text-neutral-500 hover:bg-black/5 dark:hover:bg-white/10 transition-colors bg-transparent"
+              v-tooltip.group="translations.toolbar?.removeTextColor || 'Remove text color'"
               :aria-label="translations.toolbar?.removeTextColor || 'Remove text color'"
+              class="w-8 h-8 shrink-0 rounded-full border border-black/10 dark:border-white/10 flex items-center justify-center text-neutral-500 hover:bg-black/5 dark:hover:bg-white/10 transition-colors bg-transparent"
               @click="
                 editor.chain().focus().unsetColor().run();
                 closeSub();
               "
             >
-              <v-remixicon name="riFontColor" class="w-3.5 h-3.5" />
+              <v-remixicon name="riFontColor" class="w-4 h-4" />
             </button>
             <button
               v-for="c in textColors"
@@ -351,12 +332,10 @@
               />
             </button>
             <span class="tb-divider" />
-            <span class="sub-label">{{
-              translations.menu.highlighterColor
-            }}</span>
             <button
               v-keep-focus
-              class="w-7 h-7 shrink-0 rounded-lg border border-black/10 dark:border-white/10 flex items-center justify-center text-[12px] text-neutral-500 hover:bg-black/5 dark:hover:bg-white/10 transition-colors bg-transparent"
+              v-tooltip.group="translations.toolbar?.removeHighlight || 'Remove highlight'"
+              class="w-8 h-8 shrink-0 rounded-full border border-black/10 dark:border-white/10 flex items-center justify-center text-[12px] text-neutral-500 hover:bg-black/5 dark:hover:bg-white/10 transition-colors bg-transparent"
               :aria-label="translations.toolbar?.removeHighlight || 'Remove highlight'"
               @click="
                 editor.chain().focus().unsetHighlight().run();
@@ -400,18 +379,19 @@
               <v-remixicon name="riArrowLeftLine" />
             </button>
             <span class="tb-divider" />
-            <span class="sub-label">{{ translations.menu.lists }}</span>
             <button
               v-for="l in lists"
               :key="l.name"
               v-keep-focus
-              :class="[tbChip(editor.isActive(l.state)), 'gap-1.5']"
+              v-tooltip.group="l.title"
+              :aria-label="l.title"
+              :class="tbBtn(editor.isActive(l.state))"
               @click="
                 l.run();
                 closeSub();
               "
             >
-              <v-remixicon :name="l.icon" class="w-4 h-4" />{{ l.title }}
+              <v-remixicon :name="l.icon" />
             </button>
           </div>
 
@@ -434,7 +414,6 @@
               <v-remixicon name="riArrowLeftLine" />
             </button>
             <span class="tb-divider" />
-            <span class="sub-label">{{ translations.menu.image }}</span>
             <button
               v-keep-focus
               :class="tbBtn()"
@@ -467,7 +446,6 @@
               <v-remixicon name="riArrowLeftLine" />
             </button>
             <span class="tb-divider" />
-            <span class="sub-label">{{ translations.menu.file }}</span>
             <button
               v-keep-focus
               :class="tbBtn()"
@@ -500,7 +478,6 @@
               <v-remixicon name="riArrowLeftLine" />
             </button>
             <span class="tb-divider" />
-            <span class="sub-label">{{ translations.menu.video }}</span>
             <button
               v-keep-focus
               :class="tbBtn()"
@@ -533,30 +510,29 @@
               <v-remixicon name="riArrowLeftLine" />
             </button>
             <span class="tb-divider" />
-            <span class="sub-label">{{ translations.menu.record }}</span>
             <button
               v-keep-focus
-              :class="[tbChip(), 'gap-1.5']"
+              v-tooltip.group="translations.menu.record || 'Record'"
+              :aria-label="translations.menu.record || 'Record'"
+              :class="tbBtn()"
               @click="
                 toggleRecording();
                 closeSub();
               "
             >
-              <v-remixicon name="riMicLine" class="w-4 h-4" />{{
-                translations.menu.record
-              }}
+              <v-remixicon name="riMicLine" />
             </button>
             <button
               v-keep-focus
-              :class="[tbChip(), 'gap-1.5']"
+              v-tooltip.group="translations.menu.upload || 'Upload'"
+              :aria-label="translations.menu.upload || 'Upload'"
+              :class="tbBtn()"
               @click="
                 triggerAudioInput();
                 closeSub();
               "
             >
-              <v-remixicon name="riFile2Line" class="w-4 h-4" />{{
-                translations.menu.upload
-              }}
+              <v-remixicon name="riFile2Line" />
             </button>
           </div>
 
@@ -579,11 +555,6 @@
               <v-remixicon name="riArrowLeftLine" />
             </button>
             <span class="tb-divider" />
-            <span class="sub-label">{{
-              translations.toolbar?.align ||
-              translations.menu?.paragraph ||
-              'Align'
-            }}</span>
             <button
               v-keep-focus
               :class="tbBtn()"
@@ -701,7 +672,6 @@
               <v-remixicon name="riArrowLeftLine" />
             </button>
             <span class="tb-divider" />
-            <span class="sub-label">{{ translations.menu.table || 'Table' }}</span>
             <button
               v-for="t in tableActions"
               :key="t.name"
@@ -721,11 +691,11 @@
         <!-- /scroll track -->
 
         <div
-          class="pointer-events-none absolute left-0 inset-y-0 w-8 bg-gradient-to-r from-white dark:from-neutral-900 to-transparent rounded-xl transition-opacity duration-150"
+          class="pointer-events-none absolute left-0 inset-y-0 w-10 bg-linear-to-r from-white dark:from-neutral-900 to-transparent rounded-2xl transition-opacity duration-150"
           :class="scrolledLeft ? 'opacity-0' : 'opacity-100'"
         />
         <div
-          class="pointer-events-none absolute right-0 inset-y-0 w-8 bg-gradient-to-l from-white dark:from-neutral-900 to-transparent rounded-xl transition-opacity duration-150"
+          class="pointer-events-none absolute right-0 inset-y-0 w-10 bg-linear-to-l from-white dark:from-neutral-900 to-transparent rounded-2xl transition-opacity duration-150"
           :class="scrolledRight ? 'opacity-0' : 'opacity-100'"
         />
       </div>
@@ -758,7 +728,7 @@
               ? 'bg-neutral-100 dark:bg-neutral-700'
               : 'hover:bg-neutral-100 dark:hover:bg-neutral-800'
           "
-          class="w-full text-left px-2 py-1.5 rounded-lg text-sm text-neutral-700 dark:text-neutral-300 transition-colors"
+          class="w-full text-left px-2 py-1.5 rounded-lg sc-concentric text-sm text-neutral-700 dark:text-neutral-300 transition-colors"
           @click="selectLinkNote(suggestion.id)"
         >
           {{
@@ -785,7 +755,6 @@
         </div>
       </div>
     </div>
-  </teleport>
 </template>
 
 <script>
@@ -812,7 +781,7 @@ import copyImage from '@/utils/assets/storage.js';
 import { assetFileName } from '@/utils/assets/storage.js';
 import { insertFileBlockOptimistic } from '@/lib/tiptap/exts/create-file-block.js';
 import { isPaperEditing } from '@/lib/tiptap/exts/paper-block/helpers/paperEditing.js';
-import { useSidebarAwareOverlay } from '@/composable/useSidebarAwareOverlay';
+import { DOCK_BUTTON_CLASS, DOCK_CHIP_CLASS } from './dock/dockClasses';
 
 export default {
   components: {
@@ -832,10 +801,9 @@ export default {
   setup(props) {
     const route = useRoute();
     const shared = useNoteMenu(props);
-    const { container } = shared;
+    const { container, fontSize } = shared;
 
     const showMobileBlockPicker = ref(false);
-    const { boundsStyle } = useSidebarAwareOverlay();
     const isMobile = backend.isMobileRuntime();
     const toolbarInsertRef = ref(null);
 
@@ -1174,40 +1142,46 @@ export default {
     });
 
     // Static class strings, hoisted out of the function body
-    const TB_BTN_BASE =
-      'shrink-0 w-11 h-11 rounded-xl border-0 bg-transparent cursor-pointer ' +
-      'flex items-center justify-center ' +
-      'text-neutral-500 dark:text-neutral-400 ' +
-      'hover:bg-black/[0.06] dark:hover:bg-white/[0.08] ' +
-      'hover:text-neutral-800 dark:hover:text-white ' +
-      'active:scale-[0.97] active:bg-black/[0.08] dark:active:bg-white/[0.10] ' +
-      'transition-[transform,background-color] duration-150 select-none touch-manipulation';
+    const FONT_SIZE_PRESETS = [10, 12, 14, 16, 18, 20, 24, 28, 32, 36];
+    const fontPresetValue = computed(() => {
+      const size = fontSize.value;
+      if (size === null || size === undefined || size === '') return 'default';
+      return FONT_SIZE_PRESETS.includes(Number(size)) ? String(size) : '';
+    });
 
-    const TB_CHIP_BASE =
-      'shrink-0 h-[38px] px-3 rounded-xl border-0 bg-transparent cursor-pointer ' +
-      'text-[13px] font-medium flex items-center ' +
-      'text-neutral-500 dark:text-neutral-400 ' +
-      'hover:bg-black/[0.06] dark:hover:bg-white/[0.08] ' +
-      'hover:text-neutral-800 dark:hover:text-white ' +
-      'active:scale-[0.97] active:bg-black/[0.08] ' +
-      'transition-[transform,background-color] duration-150 select-none touch-manipulation';
+    function applyFontPreset(value) {
+      if (value === 'default') {
+        props.editor.chain().focus().unsetFontSize().run();
+        fontSize.value = null;
+      } else {
+        const size = Number(value);
+        props.editor.chain().focus().setFontSize(size + 'pt').run();
+        fontSize.value = size;
+      }
+      closeSub();
+    }
 
     function tbBtn(active = false) {
-      return active ? TB_BTN_BASE + ' is-active' : TB_BTN_BASE;
+      return active ? DOCK_BUTTON_CLASS + ' is-active' : DOCK_BUTTON_CLASS;
     }
 
     function tbChip(active = false) {
-      return active ? TB_CHIP_BASE + ' is-active' : TB_CHIP_BASE;
+      return active ? DOCK_CHIP_CLASS + ' is-active' : DOCK_CHIP_CLASS;
     }
 
     return {
       ...shared,
+      dockSurfaceClass:
+        'overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-xl backdrop-blur-xl dark:border-neutral-800 dark:bg-neutral-900',
       activePanel,
       openSub,
       closeSub,
       panelClass,
       tbBtn,
       tbChip,
+      fontSizePresets: FONT_SIZE_PRESETS,
+      fontPresetValue,
+      applyFontPreset,
       scrolledLeft,
       scrolledRight,
       onSwipeStart,
@@ -1217,7 +1191,6 @@ export default {
       triggerVideoInput,
       triggerImageInput,
       showMobileBlockPicker,
-      boundsStyle,
       isPaperEditing,
       isMobile,
       // Link input
@@ -1237,6 +1210,7 @@ export default {
 </script>
 
 <style scoped>
+@reference '../../assets/css/tailwind.css';
 /* Hide scrollbar on all browsers while keeping scroll functionality */
 .scrollbar-hide {
   scrollbar-width: none; /* Firefox */
@@ -1286,13 +1260,13 @@ export default {
 }
 
 .tb-back {
-  @apply shrink-0 h-11 w-9 rounded-xl border-0 bg-transparent cursor-pointer
+  @apply shrink-0 h-11 w-9 rounded-full border-0 bg-transparent cursor-pointer
          flex items-center justify-center
          text-neutral-500 dark:text-neutral-400
          hover:bg-black/5 dark:hover:bg-white/10
          hover:text-neutral-800 dark:hover:text-white
          active:scale-[0.97]
-         transition-[transform,background-color] duration-150 select-none touch-manipulation;
+         transition-[transform,scale,background-color] duration-150 select-none touch-manipulation;
 }
 
 .tb-divider {
@@ -1300,15 +1274,42 @@ export default {
          bg-black/10 dark:bg-white/[0.12];
 }
 
-.sub-label {
-  @apply px-1 shrink-0 select-none text-xs font-semibold tracking-wider
-         text-neutral-500 dark:text-neutral-400;
+.tb-select {
+  height: 2.25rem;
+  min-width: 3.5rem;
+  appearance: none;
+  border: 0;
+  border-radius: 9999px;
+  padding: 0 1.75rem 0 0.75rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-neutral-600);
+  background-color: color-mix(in srgb, var(--color-black) 4%, transparent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23737373' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.55rem center;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 150ms;
+}
+
+.tb-select:hover {
+  background-color: color-mix(in srgb, var(--color-black) 7%, transparent);
+}
+
+.dark .tb-select {
+  color: var(--color-neutral-300);
+  background-color: color-mix(in srgb, var(--color-white) 6%, transparent);
+}
+
+.dark .tb-select:hover {
+  background-color: color-mix(in srgb, var(--color-white) 10%, transparent);
 }
 
 .tb-input {
   @apply h-10 min-w-[10rem] max-w-[14rem] px-3
          rounded-xl border border-black/10 dark:border-white/10
-         bg-transparent text-sm outline-none
+         bg-transparent text-sm outline-hidden
          text-neutral-800 dark:text-white
          placeholder:text-neutral-400 dark:placeholder:text-neutral-500
          focus:border-primary dark:focus:border-secondary

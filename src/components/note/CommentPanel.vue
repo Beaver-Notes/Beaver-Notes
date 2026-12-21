@@ -13,7 +13,7 @@
         </span>
         <button
           type="button"
-          class="ltr:ml-auto rtl:mr-auto ltr:-mr-2 rtl:-ml-2 shrink-0 grid place-items-center rounded-lg text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 dark:hover:text-neutral-100 dark:hover:bg-neutral-800 transition-colors focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none"
+          class="ltr:ml-auto rtl:mr-auto ltr:-mr-2 rtl:-ml-2 shrink-0 grid place-items-center rounded-lg text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 dark:hover:text-neutral-100 dark:hover:bg-neutral-800 transition-colors focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-hidden"
           :class="iconBtn"
           :aria-label="translationsComments.close"
           @click="requestClose"
@@ -39,7 +39,7 @@
         </span>
         <button
           type="button"
-          class="ltr:ml-auto rtl:mr-auto ltr:-mr-2 rtl:-ml-2 shrink-0 grid place-items-center rounded-lg text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 dark:hover:text-neutral-100 dark:hover:bg-neutral-800 transition-colors focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none"
+          class="ltr:ml-auto rtl:mr-auto ltr:-mr-2 rtl:-ml-2 shrink-0 grid place-items-center rounded-lg text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 dark:hover:text-neutral-100 dark:hover:bg-neutral-800 transition-colors focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-hidden"
           :class="iconBtn"
           :aria-label="translationsComments.close"
           @click="requestClose"
@@ -61,7 +61,7 @@
             type="button"
             role="tab"
             :aria-selected="activeFilter === f.id ? 'true' : 'false'"
-            class="flex-1 rounded-lg text-[13px] font-medium transition focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none"
+            class="flex-1 rounded-lg sc-concentric text-[13px] font-medium transition focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-hidden"
             :class="[
               isModal ? 'h-10' : 'h-8',
               activeFilter === f.id
@@ -133,7 +133,7 @@
               v-if="thread.anchorFrom !== null && thread.anchorFrom !== undefined"
               type="button"
               data-testid="comment-anchor"
-              class="mb-3 flex w-full items-center gap-1.5 rounded-lg bg-neutral-50 dark:bg-neutral-900 px-2.5 text-left text-xs text-neutral-500 dark:text-neutral-400 hover:text-primary dark:hover:text-primary transition-colors focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none"
+              class="mb-3 flex w-full items-center gap-1.5 rounded-lg bg-neutral-50 dark:bg-neutral-900 px-2.5 text-left text-xs text-neutral-500 dark:text-neutral-400 hover:text-primary dark:hover:text-primary transition-colors focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-hidden"
               :class="isModal ? 'min-h-11 py-3' : 'py-2'"
               @click="goToAnchor(thread)"
             >
@@ -190,7 +190,7 @@
                         v-if="canEdit(comment)"
                         type="button"
                         data-testid="comment-edit"
-                        class="grid place-items-center rounded-lg text-neutral-400 hover:text-neutral-900 hover:bg-neutral-100 dark:hover:text-neutral-100 dark:hover:bg-neutral-800 transition focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none"
+                        class="grid place-items-center rounded-lg text-neutral-400 hover:text-neutral-900 hover:bg-neutral-100 dark:hover:text-neutral-100 dark:hover:bg-neutral-800 transition focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-hidden"
                         :class="smallIconBtn"
                         :aria-label="translationsComments.edit"
                         @click="startEdit(comment)"
@@ -200,7 +200,7 @@
                       <button
                         type="button"
                         data-testid="comment-delete"
-                        class="grid place-items-center rounded-lg text-neutral-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 transition focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none"
+                        class="grid place-items-center rounded-lg text-neutral-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 transition focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-hidden"
                         :class="smallIconBtn"
                         :aria-label="translationsComments.delete"
                         @click="deleteComment(comment.id)"
@@ -215,7 +215,7 @@
                       v-model="editDraft"
                       data-testid="comment-edit-input"
                       rows="3"
-                      class="w-full resize-none text-base md:text-[13.5px] leading-5 px-3 py-2 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 outline-none focus:bg-white dark:focus:bg-neutral-900 focus:border-neutral-300 dark:focus:border-neutral-600 transition"
+                      class="w-full resize-none text-base md:text-[13.5px] leading-5 px-3 py-2 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 outline-hidden focus:bg-white dark:focus:bg-neutral-900 focus:border-neutral-300 dark:focus:border-neutral-600 transition"
                       @keydown="onEditKey"
                     />
                     <div class="flex gap-2 mt-2">
@@ -251,7 +251,7 @@
               <button
                 v-if="!isResolved(thread)"
                 type="button"
-                class="inline-flex items-center gap-1.5 text-[13px] font-medium px-2.5 rounded-lg text-neutral-500 dark:text-neutral-400 hover:text-primary hover:bg-primary/5 dark:hover:text-primary transition focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none"
+                class="inline-flex items-center gap-1.5 text-[13px] font-medium px-2.5 rounded-lg text-neutral-500 dark:text-neutral-400 hover:text-primary hover:bg-primary/5 dark:hover:text-primary transition focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-hidden"
                 :class="isModal ? 'min-h-11' : 'min-h-8'"
                 @click="toggleResolve(thread.id)"
               >
@@ -261,7 +261,7 @@
               <button
                 v-else
                 type="button"
-                class="inline-flex items-center gap-1.5 text-[13px] font-medium px-2.5 rounded-lg text-neutral-500 dark:text-neutral-400 hover:text-primary hover:bg-primary/5 dark:hover:text-primary transition focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none"
+                class="inline-flex items-center gap-1.5 text-[13px] font-medium px-2.5 rounded-lg text-neutral-500 dark:text-neutral-400 hover:text-primary hover:bg-primary/5 dark:hover:text-primary transition focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-hidden"
                 :class="isModal ? 'min-h-11' : 'min-h-8'"
                 @click="toggleResolve(thread.id)"
               >
@@ -270,7 +270,7 @@
               <button
                 v-if="!isResolved(thread)"
                 type="button"
-                class="inline-flex items-center gap-1.5 text-[13px] font-medium px-2.5 rounded-lg text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none"
+                class="inline-flex items-center gap-1.5 text-[13px] font-medium px-2.5 rounded-lg text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-hidden"
                 :class="isModal ? 'min-h-11' : 'min-h-8'"
                 :aria-expanded="replyOpenId === thread.id ? 'true' : 'false'"
                 @click="toggleReply(thread.id)"
@@ -296,14 +296,14 @@
                 enterkeyhint="send"
                 autocomplete="off"
                 :placeholder="translationsComments.replyPlaceholder"
-                class="flex-1 min-w-0 text-base md:text-[13.5px] px-3.5 rounded-full border border-transparent bg-neutral-100 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 outline-none focus:bg-white dark:focus:bg-neutral-900 focus:border-neutral-300 dark:focus:border-neutral-600 transition"
+                class="flex-1 min-w-0 text-base md:text-[13.5px] px-3.5 rounded-full border border-transparent bg-neutral-100 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 outline-hidden focus:bg-white dark:focus:bg-neutral-900 focus:border-neutral-300 dark:focus:border-neutral-600 transition"
                 :class="isModal ? 'h-11' : 'h-9'"
                 @keydown="onReplyKey($event, thread.id)"
               />
               <button
                 type="button"
                 data-testid="comment-reply"
-                class="shrink-0 grid place-items-center rounded-full bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 hover:opacity-90 disabled:opacity-30 disabled:pointer-events-none transition focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none"
+                class="shrink-0 grid place-items-center rounded-full bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 hover:opacity-90 disabled:opacity-30 disabled:pointer-events-none transition focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-hidden"
                 :class="isModal ? 'w-11 h-11' : 'w-9 h-9'"
                 :disabled="!replyInputs[thread.id]?.trim()"
                 :aria-label="translationsComments.send"
@@ -362,7 +362,7 @@
             rows="1"
             enterkeyhint="enter"
             :placeholder="translationsComments.placeholder"
-            class="flex-1 min-w-0 resize-none min-h-[44px] max-h-[120px] text-base md:text-[13.5px] leading-5 px-3.5 py-3 md:py-2.5 rounded-2xl border border-transparent bg-neutral-100 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 outline-none focus:bg-white dark:focus:bg-neutral-900 focus:border-neutral-300 dark:focus:border-neutral-600 focus:ring-2 focus:ring-primary/15 transition"
+            class="flex-1 min-w-0 resize-none min-h-[44px] max-h-[120px] text-base md:text-[13.5px] leading-5 px-3.5 py-3 md:py-2.5 rounded-2xl border border-transparent bg-neutral-100 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 outline-hidden focus:bg-white dark:focus:bg-neutral-900 focus:border-neutral-300 dark:focus:border-neutral-600 focus:ring-2 focus:ring-primary/15 transition"
             @input="autosize($event.target)"
             @keydown="onComposerKey"
           />
@@ -538,7 +538,7 @@ export default {
         threadReopened: c.threadReopened || 'Thread re-opened',
         comment: c.comment || 'comment',
         comments: c.comments || 'comments',
-        keyboardHint: c.keyboardHint || '↵ to send · ⇧↵ for new line · @ to mention',
+        keyboardHint: c.keyboardHint || '↵ to send, ⇧↵ for new line, @ to mention',
       };
     });
 

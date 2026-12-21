@@ -19,7 +19,7 @@ import {
   denyNoteJoinRequest as apiDenyJoinRequest,
 } from '@/lib/api/collaboration';
 import { getWorkspaceMembers as apiGetWorkspaceMembers, getWorkspacePublicKeys as apiGetWorkspacePublicKeys } from '@/lib/api/workspaces';
-import { getSettingSync } from '@/lib/settings';
+import { useSettingsStore } from '@/store/settings';
 import { speed } from '@/utils/speed';
 import { logger } from '@/utils/logger';
 import { loadOrCreateIdentity } from '@/utils/crypto/identity';
@@ -402,8 +402,8 @@ export function useNoteSharing() {
     }
 
     // Per-note ML-KEM fan-out stays dormant on personal paths: it must never
-    // fire unless team collaboration is explicitly enabled (teams phase).
-    if (!getSettingSync('collaborationEnabled')) return null;
+    // fire unless team collaboration is explicitly enabled (team collab phase).
+    if (!useSettingsStore().values.collaborationEnabled) return null;
 
     // Same 403 self-invitation dance as fetchCollaboratorPublicKeys.
     const getKey = async () => {
@@ -775,7 +775,7 @@ async function wrapForNewCollaborators(noteId) {
   // collaborator device, publishes it via the rotation endpoint (which drops the
   // removed user's envelopes), and registers the new key with the Rust session
   // while keeping the previous one for decrypting older v6 rows.
-  async function rotateNoteKeyForRemaining(noteId, previousKeyHex) {
+  async function rotateNoteKeyForRemaining(noteId, previousKeyHex, { takeover = false } = {}) {
     const newKeyHex = await generateNoteKeyHex();
     const payload = buildNoteKeyPayload(newKeyHex, [previousKeyHex]);
 
@@ -795,7 +795,13 @@ async function wrapForNewCollaborators(noteId) {
     await apiRotateNoteKey(noteId, recipients, { baseUrl: activeBaseUrl() });
     rememberNoteKeyring(noteId, newKeyHex, [previousKeyHex]);
     key.value = newKeyHex;
-    await registerSharedSyncKey(noteId, newKeyHex, [previousKeyHex]);
+    // `takeover` keeps a note that serves external readers locked to its own
+    // key; without it the registration is a no-op once the note is locked.
+    if (takeover) {
+      await registerSharedSyncKey(noteId, newKeyHex, [previousKeyHex], { takeover: true });
+    } else {
+      await registerSharedSyncKey(noteId, newKeyHex, [previousKeyHex]);
+    }
     return newKeyHex;
   }
 
@@ -807,7 +813,7 @@ async function wrapForNewCollaborators(noteId) {
     // Resolve the note key BEFORE removal: the remaining members need it kept
     // readable (the keyring archives it) and Rust keeps it as the previous key.
     let previousKeyHex = getCachedNoteKey(noteId) || key.value || null;
-    if (!previousKeyHex && getSettingSync('collaborationEnabled')) {
+    if (!previousKeyHex && useSettingsStore().values.collaborationEnabled) {
       try {
         previousKeyHex = await ensureNoteKey(noteId);
       } catch (err) {
@@ -827,7 +833,7 @@ async function wrapForNewCollaborators(noteId) {
     // The membership change already landed server-side; rotation is what stops
     // the removed user from reading future content, so surface (don't swallow)
     // a failure but never roll the removal back.
-    if (previousKeyHex && getSettingSync('collaborationEnabled')) {
+    if (previousKeyHex && useSettingsStore().values.collaborationEnabled) {
       try {
         await rotateNoteKeyForRemaining(noteId, previousKeyHex);
       } catch (err) {
@@ -942,6 +948,7 @@ async function wrapForNewCollaborators(noteId) {
     ensureKey,
     getKey,
     ensureNoteKey,
+    rotateNoteKeyForRemaining,
     invite,
     remove,
     fetchLinks,

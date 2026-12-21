@@ -2,7 +2,7 @@ import * as Y from 'yjs';
 import { getSyncDeviceId } from '@/utils/sync/sync-repository.js';
 import { yjsExtensions, CollapseHeading, heading } from '@/lib/tiptap';
 import { base64ToBuf } from '@/utils/crypto/codec.js';
-import { useAppStore } from '@/store/app';
+import { useSettingsStore } from '@/store/settings';
 
 let cachedSchema = null;
 
@@ -133,8 +133,7 @@ export async function ensureSchema() {
   if (cachedSchema) return cachedSchema;
   const { Editor } = await import('@tiptap/core');
   // Must match live editor extensions (incl. collapsible heading): plain heading produced mismatched content.
-  const appStore = useAppStore();
-  const headingExt = appStore.setting?.collapsibleHeading
+  const headingExt = useSettingsStore().values.collapsibleHeading
     ? CollapseHeading
     : heading;
   const editor = new Editor({

@@ -2,8 +2,8 @@
   <div
     :class="
       docked
-        ? 'fixed inset-x-0 z-40 flex justify-center px-2 transition-all duration-300 ease-[var(--ease-standard)] bottom-4'
-        : 'w-full'
+        ? 'pointer-events-auto fixed inset-x-0 z-40 flex justify-center px-2 bottom-4'
+        : 'pointer-events-auto w-full'
     "
     :style="wrapperStyle"
   >
@@ -212,8 +212,6 @@
                 tr.current || 'Current'
               }}</span>
             </div>
-            <p class="snip">{{ snippet }}</p>
-
             <div class="acts" :class="{ on: selIdx > 0 }">
               <p v-if="selIdx === 0" class="hint mut">
                 {{
@@ -388,7 +386,7 @@ export default {
       if (!count) return '';
       return (
         tr.value.versionsCount?.replace('{n}', String(count)) ||
-        `${count} versions · `
+        `${count} versions, `
       );
     });
 
@@ -570,19 +568,10 @@ export default {
       return `${words} (${sign}${wordDiff.value.toLocaleString()})`;
     });
 
-    const snippet = computed(() => {
-      if (history.selectedCommit.value?.content) {
-        return history.selectedCommit.value.content
-          .replace(/<[^>]*>/g, '')
-          .slice(0, 120);
-      }
-      return filteredCommits.value[selIdx.value]?.snippet || '';
-    });
-
     const detAuthor = computed(() => {
       const commit = filteredCommits.value[selIdx.value];
       if (!commit) return '';
-      const who = commit.authorName ? `${commit.authorName} · ` : '';
+      const who = commit.authorName ? `${commit.authorName}, ` : '';
       return `${who}${formatDateTime(commit.createdAt)}`;
     });
 
@@ -984,7 +973,6 @@ export default {
       wordCount,
       sizeLabel,
       wordDiff,
-      snippet,
       previewActive,
       previewLoading,
       restoreBusy,
@@ -1027,8 +1015,8 @@ export default {
   --p-ink: #1c1917;
   --p-mut: #68625c;
   --p-ok: #15803d;
-  --p-ac: hsl(var(--twc-primary));
-  --p-acs: hsl(var(--twc-primary) / 0.2);
+  --p-ac: var(--color-primary);
+  --p-acs: color-mix(in oklab, var(--color-primary) 20%, transparent);
   --p-on: #ffffff;
   --p-sh: 0 1px 2px rgba(0, 0, 0, 0.06), 0 12px 28px -10px rgba(0, 0, 0, 0.16);
   --p-spring: var(--ease-spring);
@@ -1049,7 +1037,7 @@ export default {
   --p-ink: #f5f4f2;
   --p-mut: #a8a29c;
   --p-ok: #4ade80;
-  --p-acs: hsl(var(--twc-primary) / 0.3);
+  --p-acs: color-mix(in oklab, var(--color-primary) 30%, transparent);
   --p-sh: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 28px -10px rgba(0, 0, 0, 0.6);
 }
 
@@ -1312,24 +1300,12 @@ export default {
   align-items: center;
   gap: 6px;
 }
-.snip {
-  margin: 0;
-  color: var(--p-mut);
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
 .det-in .who,
-.det-in .chips,
-.det-in .snip {
+.det-in .chips {
   animation: det-in 0.32s var(--p-spring) backwards;
 }
 .det-in .chips {
   animation-delay: 40ms;
-}
-.det-in .snip {
-  animation-delay: 80ms;
 }
 @keyframes det-in {
   from {
@@ -1381,17 +1357,22 @@ export default {
   color: var(--p-ac);
 }
 
-/* actions live inside the inspector, below the snippet */
+/* actions live inside the inspector, below the details */
 .acts {
   margin-top: auto;
   padding-top: 4px;
+  min-width: 0;
 }
 .pv {
-  display: flex;
+  display: grid;
   gap: 8px;
+  min-width: 0;
 }
 .pv .btn {
+  width: 100%;
+  min-width: 0;
   white-space: nowrap;
+  justify-content: center;
 }
 .hint {
   margin: 0;

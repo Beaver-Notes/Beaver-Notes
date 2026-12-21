@@ -35,7 +35,7 @@
           :data-testid="`share-tab-${tab.id}`"
           role="tab"
           :aria-selected="mobileTab === tab.id"
-          class="h-9 flex-1 rounded-lg px-2 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none"
+          class="h-9 flex-1 rounded-lg px-2 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-hidden"
           :class="
             mobileTab === tab.id
               ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-900 dark:text-neutral-100'
@@ -64,6 +64,7 @@
               class="min-w-0 flex-1 [&_input]:!h-11"
               type="text"
               placeholder="email"
+              :disabled="guestsDisabled"
               @keydown.enter="handleInvite"
             />
             <ui-select
@@ -76,14 +77,31 @@
               variant="primary"
               class="motion-press !h-11 !w-11 shrink-0 !p-0"
               aria-label="Invite"
-              :disabled="!inviteInput.trim() || inviting"
+              :disabled="!inviteInput.trim() || inviting || guestsDisabled"
               :loading="inviting"
-              :title="!isEmailVerified ? verifyTooltip : 'Invite'"
+              :title="guestsDisabled ? guestsDisabledHint : (!isEmailVerified ? verifyTooltip : 'Invite')"
               @click="handleInvite"
             >
               <v-remixicon name="riUserAddLine" size="20" />
             </ui-button>
           </div>
+
+          <p
+            class="text-[11px] leading-snug text-neutral-500 dark:text-neutral-400"
+            data-testid="share-guest-hint"
+          >
+            {{
+              translations.share?.guestHint ||
+              'Guests can access the shared notes only, not the workspace or organisation.'
+            }}
+          </p>
+          <p
+            v-if="guestsDisabledHint"
+            data-testid="share-guests-disabled-policy-hint"
+            class="text-xs text-amber-700 dark:text-amber-300"
+          >
+            {{ guestsDisabledHint }}
+          </p>
 
           <p
             v-if="sharing.error.value"
@@ -125,10 +143,16 @@
                 <p
                   class="truncate text-xs text-neutral-500 dark:text-neutral-400"
                 >
-                  {{ translations.share?.pending || 'Pending' }} ·
+                  {{ translations.share?.pending || 'Pending' }},
                   {{ roleLabel(req.role, translations) }}
                 </p>
               </div>
+              <span
+                data-testid="share-pending-guest-badge"
+                class="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
+              >
+                {{ translations.share?.guest || 'Guest' }}
+              </span>
               <ui-button
                 variant="secondary"
                 class="motion-press !h-11 !w-11 shrink-0 !p-0"
@@ -194,6 +218,13 @@
                 </p>
               </div>
               <span
+                v-if="!collab.viaWorkspace"
+                data-testid="share-guest-badge"
+                class="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
+              >
+                {{ translations.share?.guest || 'Guest' }}
+              </span>
+              <span
                 class="shrink-0 rounded-full bg-neutral-100 px-2.5 py-1 text-xs font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300"
               >
                 {{ roleLabel(collab.role, translations) }}
@@ -201,7 +232,7 @@
               <button
                 v-if="!collab.viaWorkspace"
                 data-testid="share-collaborator-remove"
-                class="motion-press -mr-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-neutral-400 transition-colors hover:text-red-500 active:text-red-500 focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none dark:hover:text-red-400"
+                class="motion-press -mr-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-neutral-400 transition-colors hover:text-red-500 active:text-red-500 focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-hidden dark:hover:text-red-400"
                 :title="translations.share?.removeCollaborator || 'Remove collaborator'"
                 :aria-label="translations.share?.removeCollaborator || 'Remove collaborator'"
                 @click="handleRemove(collab)"
@@ -293,6 +324,7 @@
               <ui-select
                 v-model="linkAccess"
                 :options="linkAccessOptions"
+                :disabled="(publicLinksDisabled || guestsDisabled) && !activeLink"
                 class="min-w-0 flex-1 [&_select]:!h-11"
               />
               <ui-select
@@ -304,11 +336,13 @@
                 data-testid="share-link-reset"
                 variant="secondary"
                 class="motion-press !h-11 !w-11 shrink-0 !p-0"
-                :disabled="!activeLink"
+                :disabled="!activeLink || publicLinksDisabled || guestsDisabled"
                 :aria-label="translations.share?.resetLink || 'Reset link'"
                 :title="
-                  translations.share?.linkResetHint ||
-                  'Reset link. The old link stops working.'
+                  publicLinksDisabled
+                    ? publicLinksDisabledHint
+                    : translations.share?.linkResetHint ||
+                      'Reset link. The old link stops working.'
                 "
                 @click="handleResetLink"
               >
@@ -316,6 +350,21 @@
               </ui-button>
             </div>
           </div>
+
+          <p
+            v-if="publicLinksDisabledHint"
+            data-testid="share-public-links-policy-hint"
+            class="text-xs text-amber-700 dark:text-amber-300"
+          >
+            {{ publicLinksDisabledHint }}
+          </p>
+          <p
+            v-if="inviteApprovalHint"
+            data-testid="share-invite-approval-policy-hint"
+            class="text-xs text-amber-700 dark:text-amber-300"
+          >
+            {{ inviteApprovalHint }}
+          </p>
 
           <p v-if="linkError" role="alert" class="text-xs text-red-500">
             {{ linkError }}
@@ -333,14 +382,21 @@
         >
           Export
         </h3>
+        <p
+          v-if="exportDisabledHint"
+          data-testid="share-export-policy-hint"
+          class="text-xs text-amber-700 dark:text-amber-300"
+        >
+          {{ exportDisabledHint }}
+        </p>
         <div
           class="grid grid-cols-3 gap-2 overflow-y-auto no-scrollbar max-h-[50vh]"
         >
           <button
             v-for="s in shareActions"
             :key="s.name"
-            :disabled="s.busy"
-            class="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-xl border bg-white p-2 transition-colors hover:bg-neutral-50 active:bg-neutral-100 focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none disabled:opacity-50 dark:bg-neutral-900 dark:hover:bg-neutral-700 dark:active:bg-neutral-600"
+            :disabled="s.busy || exportDisabled"
+            class="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-xl border bg-white p-2 transition-colors hover:bg-neutral-50 active:bg-neutral-100 focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-hidden disabled:opacity-50 dark:bg-neutral-900 dark:hover:bg-neutral-700 dark:active:bg-neutral-600"
             @click="
               $emit('update:modelValue', false);
               s.handler();
@@ -381,6 +437,11 @@ import { triggerInteractionHaptic } from '@/lib/native/haptics';
 import { backend } from '@/lib/tauri-bridge';
 import { displayName } from '@/utils/displayName';
 import { roleLabel } from '@/utils/roleLabel';
+import { policyState } from '@/store/policy';
+import {
+  getEffectivePolicyValue,
+  policyRestrictionHint,
+} from '@/lib/policy-cache';
 
 export default {
   props: {
@@ -429,6 +490,68 @@ export default {
     const dialog = useDialog();
     const isAuthenticated = computed(() => accountStore.isAuthenticated);
     const isMobile = backend.isMobileRuntime();
+    const exportDisabled = computed(
+      () =>
+        getEffectivePolicyValue(policyState.effective, 'security.allowExport') ===
+        false
+    );
+    const exportDisabledHint = computed(() =>
+      exportDisabled.value
+        ? policyRestrictionHint(
+            policyState.effective,
+            'security.allowExport',
+            'Export is disabled.'
+          )
+        : ''
+    );
+    const publicLinksDisabled = computed(
+      () =>
+        getEffectivePolicyValue(
+          policyState.effective,
+          'collaboration.allowPublicLinks'
+        ) === false
+    );
+    const publicLinksDisabledHint = computed(() =>
+      publicLinksDisabled.value
+        ? policyRestrictionHint(
+            policyState.effective,
+            'collaboration.allowPublicLinks',
+            'Public links are disabled.'
+          )
+        : ''
+    );
+    const guestsDisabled = computed(
+      () =>
+        getEffectivePolicyValue(
+          policyState.effective,
+          'collaboration.allowGuests'
+        ) === false
+    );
+    const guestsDisabledHint = computed(() =>
+      guestsDisabled.value
+        ? policyRestrictionHint(
+            policyState.effective,
+            'collaboration.allowGuests',
+            'Guest invitations are disabled.'
+          )
+        : ''
+    );
+    const inviteApprovalRequired = computed(
+      () =>
+        getEffectivePolicyValue(
+          policyState.effective,
+          'collaboration.requireInviteApproval'
+        ) === true
+    );
+    const inviteApprovalHint = computed(() =>
+      inviteApprovalRequired.value
+        ? policyRestrictionHint(
+            policyState.effective,
+            'collaboration.requireInviteApproval',
+            'Invites require approval.'
+          )
+        : ''
+    );
     const inviteInput = ref('');
     const inviteRole = ref('editor');
     const inviting = ref(false);
@@ -493,7 +616,10 @@ export default {
     });
 
     function getInviteUrl(token) {
-      return `beaver-notes://join/${token}`;
+      const link = inviteLinks.value.find((l) => l.token === token);
+      if (link?.inviteUrl) return link.inviteUrl;
+      const base = String(accountStore.serverUrl || '').replace(/\/+$/, '');
+      return `${base}/join/${encodeURIComponent(token)}`;
     }
 
     function tpl(raw, params) {
@@ -504,6 +630,14 @@ export default {
     }
 
     async function createLink(roleOverride) {
+      if (publicLinksDisabled.value) {
+        linkError.value = publicLinksDisabledHint.value;
+        return;
+      }
+      if (guestsDisabled.value) {
+        linkError.value = guestsDisabledHint.value;
+        return;
+      }
       const role =
         roleOverride ||
         (linkAccess.value !== 'off' ? linkAccess.value : 'editor');
@@ -512,6 +646,7 @@ export default {
       try {
         await generateLink(props.noteId, {
           role,
+          requireApproval: inviteApprovalRequired.value,
           expiresIn:
             linkExpiry.value === 'never'
               ? null
@@ -536,6 +671,7 @@ export default {
       } catch {
         // Link fetch errors are non-critical
       }
+      if (publicLinksDisabled.value || guestsDisabled.value) return;
       const links = inviteLinks.value;
       if (links.some((l) => l.token)) return;
       if (!links.length) await createLink();
@@ -562,6 +698,14 @@ export default {
     }
 
     function handleResetLink() {
+      if (publicLinksDisabled.value) {
+        linkError.value = publicLinksDisabledHint.value;
+        return;
+      }
+      if (guestsDisabled.value) {
+        linkError.value = guestsDisabledHint.value;
+        return;
+      }
       const share = translations.value?.share;
       dialog.confirm({
         ...linkDialogOptions(
@@ -585,6 +729,14 @@ export default {
     }
 
     function onAccessChange(value) {
+      if (publicLinksDisabled.value && value !== 'off') {
+        linkError.value = publicLinksDisabledHint.value;
+        return;
+      }
+      if (guestsDisabled.value && value !== 'off') {
+        linkError.value = guestsDisabledHint.value;
+        return;
+      }
       const current = activeLink.value?.role || 'off';
       if (value === current) return;
       const share = translations.value?.share;
@@ -719,6 +871,10 @@ export default {
     }
 
     async function handleInvite() {
+      if (guestsDisabled.value) {
+        inviteMessage.value = guestsDisabledHint.value;
+        return;
+      }
       const identifier = inviteInput.value.trim();
       if (!identifier || inviting.value) return;
       inviting.value = true;
@@ -805,6 +961,14 @@ export default {
       verifyTooltip,
       mobileTab,
       mobileTabs,
+      exportDisabled,
+      exportDisabledHint,
+      publicLinksDisabled,
+      publicLinksDisabledHint,
+      guestsDisabled,
+      guestsDisabledHint,
+      inviteApprovalRequired,
+      inviteApprovalHint,
       createLink,
       copyLink,
       handleRevokeLink,

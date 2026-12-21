@@ -18,7 +18,7 @@
     </button>
     <button
       type="button"
-      class="inline-flex items-center justify-center h-7 w-7 rounded-full border border-dashed border-neutral-300 dark:border-neutral-600 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 transition opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 mobile:h-11 mobile:w-11 focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none"
+      class="inline-flex items-center justify-center h-7 w-7 rounded-full border border-dashed border-neutral-300 dark:border-neutral-600 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 transition opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 mobile:h-11 mobile:w-11 focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-hidden"
       :aria-label="ariaLabel"
       :aria-expanded="open ? 'true' : 'false'"
       @click="open = !open"
@@ -43,7 +43,7 @@
           :key="e"
           type="button"
           role="menuitem"
-          class="w-9 h-9 mobile:w-11 mobile:h-11 grid place-items-center rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 text-base hover:-translate-y-0.5 hover:scale-110 transition-[background-color,transform] duration-200 motion-reduce:transition-none motion-reduce:hover:transform-none focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none"
+          class="w-9 h-9 mobile:w-11 mobile:h-11 grid place-items-center rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 text-base motion-safe:hover:-translate-y-0.5 motion-safe:hover:scale-110 transition-[background-color,translate,scale] duration-200 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-hidden"
           @click="pick(e)"
         >
           {{ e }}

@@ -25,7 +25,7 @@
           {{ thread ? thread.comments.length : 0 }}
         </span>
         <button
-          class="ltr:ml-auto rtl:mr-auto shrink-0 w-6 h-6 grid place-items-center rounded-md text-neutral-400 hover:text-neutral-900 hover:bg-neutral-100 dark:hover:text-neutral-100 dark:hover:bg-neutral-800 transition-colors focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none"
+          class="ltr:ml-auto rtl:mr-auto shrink-0 w-6 h-6 grid place-items-center rounded-md text-neutral-400 hover:text-neutral-900 hover:bg-neutral-100 dark:hover:text-neutral-100 dark:hover:bg-neutral-800 transition-colors focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-hidden"
           aria-label="Close thread preview"
           @click="dismiss"
         >
@@ -75,12 +75,12 @@
           v-model="replyText"
           type="text"
           placeholder="Add a comment…"
-          class="flex-1 min-w-0 bg-transparent text-[13px] text-neutral-900 dark:text-neutral-100 placeholder-neutral-400 outline-none"
+          class="flex-1 min-w-0 bg-transparent text-[13px] text-neutral-900 dark:text-neutral-100 placeholder-neutral-400 outline-hidden"
           data-testid="inline-popover-input"
           @keydown="onReplyKey"
         />
         <button
-          class="shrink-0 grid place-items-center w-7 h-7 rounded-full bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 hover:opacity-90 disabled:opacity-30 disabled:pointer-events-none transition focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-none"
+          class="shrink-0 grid place-items-center w-7 h-7 rounded-full bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 hover:opacity-90 disabled:opacity-30 disabled:pointer-events-none transition focus-visible:ring-2 focus-visible:ring-secondary focus-visible:outline-hidden"
           :disabled="!replyText.trim()"
           data-testid="inline-popover-reply"
           aria-label="Reply"
@@ -152,7 +152,7 @@ export default {
     const threadTitle = computed(() => {
       if (!thread.value) return '';
       const first = thread.value.comments[0]?.authorName;
-      return thread.value.resolved ? `Resolved · ${first || 'Thread'}` : first || 'Thread';
+      return thread.value.resolved ? `Resolved, ${first || 'Thread'}` : first || 'Thread';
     });
 
     async function resolveAnchor() {

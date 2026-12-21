@@ -60,7 +60,11 @@ vi.mock('@/composable/useNoteSharing', async () => {
 let mockIsAuthenticated = true;
 let mockProfile = null;
 vi.mock('@/store/account', () => ({
-  useAccountStore: () => ({ isAuthenticated: mockIsAuthenticated, profile: mockProfile }),
+  useAccountStore: () => ({
+    isAuthenticated: mockIsAuthenticated,
+    profile: mockProfile,
+    serverUrl: 'https://api.test',
+  }),
 }));
 
 let mockIsMobile = true;
@@ -78,10 +82,12 @@ vi.mock('@/store/note', () => ({
 }));
 
 import ShareModal from '../ShareModal.vue';
+import { policyState, resetPolicyStore } from '@/store/policy';
 
 describe('ShareModal', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
+    resetPolicyStore();
     mockIsAuthenticated = true;
     mockIsMobile = true;
     mockProfile = null;
@@ -165,6 +171,72 @@ describe('ShareModal', () => {
     expect(wrapper.text()).toContain('People with access');
   });
 
+  it('does not create a public link when managed policy disables public links', async () => {
+    policyState.effective = {
+      'collaboration.allowPublicLinks': {
+        value: false,
+        locked: true,
+        source: 'organization',
+      },
+    };
+    const wrapper = mountModal();
+    await flushPromises();
+
+    expect(state.generateCalls).toHaveLength(0);
+    expect(
+      wrapper.get('[data-testid="share-public-links-policy-hint"]').text(),
+    ).toContain('Managed by organisation');
+    expect(
+      wrapper.get('[data-testid="share-link-reset"]').attributes('disabled'),
+    ).toBeDefined();
+
+    wrapper.vm.linkAccess = 'editor';
+    await flushPromises();
+    expect(state.generateCalls).toHaveLength(0);
+  });
+
+  it('forces invite approval when managed policy requires it', async () => {
+    policyState.effective = {
+      'collaboration.requireInviteApproval': {
+        value: true,
+        locked: false,
+        source: 'workspace',
+      },
+    };
+    const wrapper = mountModal();
+    await flushPromises();
+
+    expect(state.generateCalls).toHaveLength(1);
+    expect(state.generateCalls[0][1]).toMatchObject({ requireApproval: true });
+    expect(
+      wrapper.get('[data-testid="share-invite-approval-policy-hint"]').text(),
+    ).toContain('Managed by workspace');
+  });
+
+  it('disables and annotates export tiles when managed policy disables export', async () => {
+    policyState.effective = {
+      'security.allowExport': {
+        value: false,
+        locked: true,
+        source: 'organization',
+      },
+    };
+    const handler = vi.fn();
+    const wrapper = mountModal([
+      { name: 'bea', title: 'BEA', icon: 'riFileTextFill', handler },
+    ]);
+    await openMobileTab(wrapper, 'Export');
+
+    expect(
+      wrapper.get('[data-testid="share-export-policy-hint"]').text(),
+    ).toContain('Managed by organisation');
+    const tile = wrapper
+      .find('[data-testid="share-export-section"]')
+      .findAll('button')
+      .find((button) => button.text().includes('BEA'));
+    expect(tile.attributes('disabled')).toBeDefined();
+  });
+
   it('keeps invite-link creation enabled when the account email is unverified', async () => {
     mockProfile = { emailVerified: false };
     const wrapper = mountModal();
@@ -192,7 +264,25 @@ describe('ShareModal', () => {
 
     expect(state.generateCalls).toHaveLength(0);
     expect(wrapper.get('[data-testid="share-link-url"]').text()).toContain(
-      'beaver-notes://join/tok1',
+      'https://api.test/join/tok1',
+    );
+  });
+
+  it('uses the relay URL returned by the server for an invite link', async () => {
+    state.inviteLinks = [
+      {
+        id: 'l1',
+        token: 'tok1',
+        role: 'editor',
+        expiresAt: null,
+        inviteUrl: 'https://relay.test/join/servertok',
+      },
+    ];
+    const wrapper = mountModal();
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="share-link-url"]').text()).toContain(
+      'https://relay.test/join/servertok',
     );
   });
 

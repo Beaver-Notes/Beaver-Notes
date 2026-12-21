@@ -64,7 +64,7 @@ import { virtualizeTopLevelFor } from '@/lib/tiptap/virtualize';
 import LiveCollab from '@/lib/tiptap/exts/live-collab';
 import { NodeRangeSelection } from '@tiptap/extension-node-range';
 import { DragHandle } from '@tiptap/extension-drag-handle-vue-3';
-import { useAppStore } from '../../store/app';
+import { useSettingsStore } from '../../store/settings';
 import { offset } from '@floating-ui/dom';
 import Collaboration from '@tiptap/extension-collaboration';
 import CollaborationSeed from '@/lib/tiptap/exts/collaboration-seed';
@@ -112,7 +112,7 @@ export default {
   ],
   setup(props, { emit }) {
     const router = useRouter();
-    const appStore = useAppStore();
+    const settingsStore = useSettingsStore();
     const { translations } = useTranslations();
 
     const isYjs = computed(() => !!props.ydoc);
@@ -271,7 +271,7 @@ export default {
     // Always registered (mobile keeps its block picker as an extra affordance).
     exts.push(Commands.configure({ id: props.id }));
     exts.push(
-      appStore.setting.collapsibleHeading
+      settingsStore.values.collapsibleHeading
         ? CollapseHeading.configure({ levels: [1, 2, 3, 4, 5, 6] })
         : heading
     );
@@ -563,7 +563,7 @@ export default {
 <style>
 .comment-highlight {
   background: rgba(254, 240, 138, 0.42);
-  border-bottom: 1.5px solid hsl(var(--twc-primary));
+  border-bottom: 1.5px solid var(--color-primary);
   padding: 0 1px;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
@@ -582,7 +582,7 @@ export default {
 .comment-highlight[data-active='true'] {
   background: rgba(254, 249, 195, 0.95);
   border-bottom-color: #eab308;
-  outline: 2px solid hsl(var(--twc-primary) / 0.6);
+  outline: 2px solid color-mix(in oklab, var(--color-primary) 60%, transparent);
   outline-offset: 2px;
 }
 :root.dark .comment-highlight {
@@ -591,11 +591,11 @@ export default {
 }
 :root.dark .comment-highlight:hover {
   background: rgba(202, 138, 4, 0.32);
-  outline-color: hsl(var(--twc-primary) / 0.35);
+  outline-color: color-mix(in oklab, var(--color-primary) 35%, transparent);
 }
 :root.dark .comment-highlight.is-active,
 :root.dark .comment-highlight[data-active='true'] {
-  outline-color: hsl(var(--twc-primary) / 0.6);
+  outline-color: color-mix(in oklab, var(--color-primary) 60%, transparent);
 }
 
 /* Version preview marks: added tint, dashed attr outline, removed ghosts. */

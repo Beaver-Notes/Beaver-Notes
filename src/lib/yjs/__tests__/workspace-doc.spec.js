@@ -45,6 +45,7 @@ vi.mock('@/store/workspace', () => ({ useWorkspaceStore: () => ({ activeId: 'ws'
 vi.mock('@/lib/api/workspaces', () => ({
   getWorkspaceKey: vi.fn(),
   getCachedWorkspaceKey: vi.fn(() => null),
+  getCachedWorkspacePreviousKeys: vi.fn(() => []),
   recoverWorkspaceKeyHex: vi.fn(),
 }));
 vi.mock('@/utils/sync/shared-keys', () => ({
@@ -141,6 +142,6 @@ describe('ensureMetaRoomKey', () => {
       expect.objectContaining({ privateKeyHex: 'sk' })
     );
     expect(setRoomKey).toHaveBeenCalled();
-    expect(registerSharedSyncKey).toHaveBeenCalledWith('meta', 'ab'.repeat(32));
+    expect(registerSharedSyncKey).toHaveBeenCalledWith('meta', 'ab'.repeat(32), []);
   });
 });

@@ -1,6 +1,6 @@
 <template>
   <select
-    class="bg-input rounded-lg h-9 px-2 text-sm w-full outline-none focus:ring-1 ring-secondary"
+    class="bg-input rounded-lg h-9 px-2 text-sm w-full outline-hidden focus:ring-1 ring-secondary"
     :value="modelValue || ''"
     @change="$emit('update:modelValue', $event.target.value || null)"
   >

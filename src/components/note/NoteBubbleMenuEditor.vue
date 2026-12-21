@@ -1,7 +1,7 @@
 <template>
   <div
     v-if="editor"
-    class="bg-white dark:bg-neutral-900 border overflow-x-auto z-20 w-fit mx-auto p-1.5 rounded-xl shadow-md no-print no-scrollbar mobile:hidden tablet:hidden"
+    class="note-bubble-menu-editor bg-white dark:bg-neutral-900 border overflow-x-auto z-20 w-fit mx-auto p-1.5 rounded-xl shadow-md no-print no-scrollbar mobile:hidden tablet:hidden foldable:!block foldable:!rounded-2xl foldable:!max-w-[calc(100vw-var(--app-rail-width)-1rem)] foldable:shadow-xl"
   >
     <div class="flex items-center justify-start w-max h-full gap-1">
       <ui-popover>
@@ -44,12 +44,12 @@
       <ui-popover>
         <template #trigger>
           <div
-            class="flex items-center justify-between w-24 h-8 p-0.5 rounded-lg bg-neutral-50 dark:bg-neutral-900 overflow-hidden flex-shrink-0"
+            class="flex items-center justify-between w-24 h-8 p-0.5 rounded-lg bg-neutral-50 dark:bg-neutral-900 overflow-hidden shrink-0"
           >
             <button
               v-keep-focus
               type="button"
-              class="w-6 h-6 flex items-center justify-center hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-500 dark:text-neutral-400 focus:outline-none rounded-lg transition-colors"
+              class="w-6 h-6 flex items-center justify-center hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-500 dark:text-neutral-400 focus:outline-hidden rounded-lg transition-colors"
               @click.stop="
                 fontSize = Math.max(1, fontSize - 1);
                 updateFontSize();
@@ -63,14 +63,14 @@
               v-tooltip.group="translations.menu.fontSize"
               type="number"
               min="1"
-              class="w-8 bg-transparent text-center text-neutral-800 dark:text-white border-0 focus:outline-none text-xs font-medium [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+              class="w-8 bg-transparent text-center text-neutral-800 dark:text-white border-0 focus:outline-hidden text-xs font-medium [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
               @change="updateFontSize"
             />
 
             <button
               v-keep-focus
               type="button"
-              class="w-6 h-6 flex items-center justify-center hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-500 dark:text-neutral-400 focus:outline-none rounded-lg transition-colors"
+              class="w-6 h-6 flex items-center justify-center hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-500 dark:text-neutral-400 focus:outline-hidden rounded-lg transition-colors"
               @click.stop="
                 fontSize += 1;
                 updateFontSize();
@@ -209,7 +209,7 @@
               :placeholder="
                 translations.editor?.linkPlaceholder || 'Enter URL or @note'
               "
-              class="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-neutral-50 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 placeholder-neutral-400 dark:placeholder-neutral-500 text-sm outline-none border border-transparent focus:border-primary transition-colors"
+              class="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-neutral-50 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 placeholder-neutral-400 dark:placeholder-neutral-500 text-sm outline-hidden border border-transparent focus:border-primary transition-colors"
               @keydown="onLinkInputKeydown"
               @keydown.esc="closeLinkInput"
               @keyup.enter="saveLinkInput"
@@ -396,7 +396,7 @@
           v-model="commentInputValue"
           :placeholder="translations.comments?.placeholder || 'Add a comment…'"
           rows="2"
-          class="mt-2 w-full resize-none bg-transparent px-3 py-2 text-[14px] leading-relaxed text-neutral-900 dark:text-neutral-100 placeholder-neutral-400 dark:placeholder-neutral-500 outline-none"
+          class="mt-2 w-full resize-none bg-transparent px-3 py-2 text-[14px] leading-relaxed text-neutral-900 dark:text-neutral-100 placeholder-neutral-400 dark:placeholder-neutral-500 outline-hidden"
           @keydown.enter.exact.prevent="saveCommentInput"
         />
 

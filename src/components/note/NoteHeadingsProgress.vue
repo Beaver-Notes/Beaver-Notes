@@ -19,7 +19,7 @@
               if (el) setPillRef(i, el);
             }
           "
-          class="flex-shrink-0 rounded-full cursor-pointer transition-[width,height,background-color,box-shadow] duration-300 ease-[var(--ease-snappy)]"
+          class="shrink-0 rounded-full cursor-pointer transition-[width,height,background-color,box-shadow] duration-300 ease-[var(--ease-snappy)]"
           :class="
             item === activeHeading
               ? 'w-3 h-1.5 bg-primary ring-2 ring-white/60 dark:ring-neutral-900/60'

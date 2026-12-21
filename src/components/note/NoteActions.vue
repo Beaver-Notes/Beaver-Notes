@@ -6,8 +6,8 @@
       ref="container"
       :class="[
         rail
-          ? 'rail-actions no-print flex flex-col items-center gap-1 py-1'
-          : 'bg-white dark:bg-neutral-900 border overflow-x-auto w-fit p-1 rounded-xl shadow-sm no-print max-w-content mobile:hidden',
+          ? 'rail-actions no-print flex flex-col items-center gap-0.5 rounded-[1.75rem] border border-neutral-200/80 bg-white/95 p-1.5 shadow-[var(--shadow-md)] backdrop-blur-xl dark:border-neutral-800 dark:bg-neutral-900/95'
+          : 'pointer-events-auto bg-white dark:bg-neutral-900 border overflow-x-auto w-fit p-1 rounded-xl shadow-sm no-print max-w-content mobile:hidden',
         {
           'opacity-0 hover:opacity-100 focus-within:opacity-100 transition-opacity':
             store.inReaderMode && !rail,
@@ -19,15 +19,6 @@
         class="w-full h-full flex"
         :class="rail ? 'flex-col items-center gap-0.5' : 'items-center justify-between'"
       >
-        <button
-          v-if="rail"
-          v-tooltip.group="translations.editor?.backToNotes || 'Back to notes'"
-          :aria-label="translations.editor?.backToNotes || 'Back to notes'"
-          class="hoverable h-8 px-1 rounded-lg transition-colors flex items-center"
-          @click="goBack"
-        >
-          <v-remixicon name="riArrowLeftLine" />
-        </button>
         <button
           v-if="!rail"
           v-keep-focus
@@ -52,7 +43,7 @@
 
       <hr
         class="mx-1 h-6 border-r"
-        :class="rail ? 'h-0 w-6 border-r-0 border-t mx-0 my-1' : ''"
+        :class="rail ? 'hidden' : ''"
       />
 
       <!-- Rail: open the share dialog straight away, like the mobile shell does. -->
@@ -60,7 +51,7 @@
         v-if="rail"
         v-tooltip.group="translations.menu.share"
         :aria-label="translations.menu.share"
-        class="hoverable h-8 px-1 rounded-lg transition-colors flex items-center"
+        class="rail-inline-action hoverable h-8 px-1 rounded-lg transition-colors flex items-center"
         @click="showShareModal = true"
       >
         <v-remixicon name="riShare2Line" />
@@ -99,7 +90,8 @@
             :key="s.name"
             tag="button"
             class="gap-2 text-left"
-            :disabled="s.busy"
+            :disabled="s.busy || s.disabled"
+            :title="s.disabled ? s.policyHint : undefined"
             @click="s.handler"
           >
             <ui-spinner v-if="s.busy" size="16" class="shrink-0" />
@@ -110,6 +102,13 @@
               {{ s.title }}
             </span>
           </ui-list-item>
+          <p
+            v-if="exportRestrictedHint"
+            data-testid="note-export-policy-hint"
+            class="px-2 py-1 text-xs text-amber-700 dark:text-amber-300"
+          >
+            {{ exportRestrictedHint }}
+          </p>
         </ui-list>
       </ui-popover>
 
@@ -117,7 +116,7 @@
         v-if="canUseHistory"
         v-tooltip.group="'History'"
         :aria-label="'History'"
-        :class="{ 'is-active': showHistory }"
+        :class="{ 'is-active': showHistory, 'rail-inline-action': rail }"
         class="hoverable h-8 px-1 rounded-lg transition-colors flex items-center"
         @click="$emit('toggle-history')"
       >
@@ -131,6 +130,7 @@
         v-tooltip.group="translations.noteActions?.historyLocked || 'Note history is part of a paid plan'"
         :aria-label="translations.noteActions?.historyLocked || 'Note history is part of a paid plan'"
         data-testid="history-locked"
+        :class="{ 'rail-inline-action': rail }"
         class="hoverable h-8 px-1 rounded-lg transition-colors flex items-center text-neutral-500 dark:text-neutral-400"
         @click="paywallOpen('history')"
       >
@@ -141,7 +141,7 @@
         v-if="isAuthenticated"
         v-tooltip.group="translations.comments?.title || 'Comments'"
         :aria-label="translations.comments?.title || 'Comments'"
-        :class="{ 'is-active': showComments }"
+        :class="{ 'is-active': showComments, 'rail-inline-action': rail }"
         class="hoverable h-8 px-1 rounded-lg transition-colors flex items-center"
         @click="$emit('toggle-comments')"
       >
@@ -157,7 +157,7 @@
       <button
         v-tooltip.group="translations.menu.readerMode"
         :aria-label="translations.menu.readerMode"
-        :class="{ 'is-active': store.inReaderMode }"
+        :class="{ 'is-active': store.inReaderMode, 'rail-inline-action': rail }"
         class="hoverable h-8 px-1 rounded-lg transition-colors flex items-center"
         @click="toggleReaderMode"
       >
@@ -167,14 +167,14 @@
       <button
         v-tooltip.group="translations.noteActions?.search || 'Search'"
         :aria-label="translations.noteActions?.search || 'Search'"
-        :class="{ 'is-active': showSearch }"
+        :class="{ 'is-active': showSearch, 'rail-inline-action': rail }"
         class="hoverable h-8 px-1 rounded-lg transition-colors flex items-center"
         @click="$emit('toggle-search')"
       >
         <v-remixicon name="riSearchLine" />
       </button>
 
-      <ui-popover v-if="!rail">
+      <ui-popover :placement="rail ? 'left-start' : 'bottom'">
         <template #trigger>
           <button
             v-tooltip.group="
@@ -187,6 +187,51 @@
           >
             <v-remixicon name="riEqualizer3Line" />
           </button>
+        </template>
+
+        <template v-if="rail">
+          <button
+            type="button"
+            class="rail-quick-only w-full items-center gap-2 rounded-lg p-1.5 text-left hoverable transition-colors"
+            @click="showShareModal = true"
+          >
+            <v-remixicon name="riShare2Line" />
+            <span class="block text-sm font-medium dark:text-[color:var(--selected-dark-text)]">
+              {{ translations.menu?.share || 'Share' }}
+            </span>
+          </button>
+          <button
+            v-if="canUseHistory"
+            type="button"
+            class="rail-quick-only w-full items-center gap-2 rounded-lg p-1.5 text-left hoverable transition-colors"
+            @click="$emit('toggle-history')"
+          >
+            <v-remixicon name="riHistoryLine" />
+            <span class="block text-sm font-medium dark:text-[color:var(--selected-dark-text)]">History</span>
+          </button>
+          <button
+            type="button"
+            class="rail-quick-only w-full items-center gap-2 rounded-lg p-1.5 text-left hoverable transition-colors"
+            :class="{ 'text-primary': store.inReaderMode }"
+            @click="toggleReaderMode"
+          >
+            <v-remixicon name="riArticleLine" />
+            <span class="block text-sm font-medium dark:text-[color:var(--selected-dark-text)]">
+              {{ translations.menu?.readerMode || 'Reader mode' }}
+            </span>
+          </button>
+          <button
+            type="button"
+            class="rail-quick-only w-full items-center gap-2 rounded-lg p-1.5 text-left hoverable transition-colors"
+            :class="{ 'text-primary': showSearch }"
+            @click="$emit('toggle-search')"
+          >
+            <v-remixicon name="riSearchLine" />
+            <span class="block text-sm font-medium dark:text-[color:var(--selected-dark-text)]">
+              {{ translations.noteActions?.search || 'Search' }}
+            </span>
+          </button>
+          <hr class="rail-quick-only border-t my-1 border-neutral-200 dark:border-neutral-700" />
         </template>
 
         <button
@@ -333,7 +378,7 @@
   <div
     v-if="!rail"
     ref="shellRef"
-    class="editor-actions-mobile-shell sticky z-[160] no-print transition-opacity duration-150 w-full bg-white/90 dark:bg-neutral-900/90 top-0 mb-4 hidden mobile:flex"
+    class="editor-actions-mobile-shell pointer-events-auto sticky z-[160] no-print transition-opacity duration-150 w-full bg-white/90 dark:bg-neutral-900/90 top-0 mb-4 hidden mobile:flex"
     :style="shellStyle"
   >
     <div class="flex w-full items-center justify-between">
@@ -433,7 +478,7 @@
 <script>
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { isMobileRuntime } from '@/lib/tauri/runtime';
-import { foldState } from '@/lib/foldable';
+import { isFoldableRailDevice } from '@/lib/foldable';
 import { useNoteMenu } from '@/composable/useNoteMenu';
 import { useNoteStore } from '@/store/note';
 import { useClipboard } from '@/composable/clipboard';
@@ -483,7 +528,7 @@ export default {
     const mobile = isMobileRuntime();
     // Foldable: the same action set renders stacked in the app rail instead of
     // the horizontal top row.
-    const rail = computed(() => foldState.isFoldable);
+    const rail = computed(() => isFoldableRailDevice());
     // Two-way binding onto the parent's showHistory ref; closing the sheet
     // (swipe, overlay, Escape) must also drop any editor preview.
     const showHistoryModel = computed({
@@ -642,6 +687,7 @@ export default {
 </script>
 
 <style scoped>
+@reference '../../assets/css/tailwind.css';
 @media print {
   .no-print {
     visibility: hidden;
@@ -668,13 +714,40 @@ input[type='number'] {
     background-color var(--motion-fast) var(--ease-standard);
 }
 
-/* Rail: same square touch target as the nav buttons below it, so the column
-   reads as one control strip rather than two mismatched lists. */
+/* The docked history panel slides up from the bottom dock. The transition
+   lives here because this component owns the v-if that mounts the panel. */
+.slide-up-enter-active,
+.slide-up-leave-active {
+  transition:
+    opacity var(--motion-base) var(--ease-standard),
+    transform var(--motion-base) var(--ease-standard);
+}
+.slide-up-enter-from,
+.slide-up-leave-to {
+  opacity: 0;
+  transform: translate3d(0, 16px, 0);
+}
+
+/* Rail: circular 44px targets inside a 3.5rem capsule, matching the navbar
+   capsule directly below it. */
 .rail-actions button {
   justify-content: center;
-  width: 3rem;
-  height: 3rem;
+  width: 2.75rem;
+  height: 2.75rem;
   padding: 0;
-  border-radius: 0.75rem;
+  border-radius: 9999px;
+}
+.rail-quick-only {
+  display: none;
+}
+/* Short landscape canvases cannot fit the action capsule and tab rail at
+   once; collapse the inline actions into the existing overflow popover. */
+@media (max-height: 560px) {
+  .rail-actions .rail-inline-action {
+    display: none;
+  }
+  .rail-actions .rail-quick-only {
+    display: flex;
+  }
 }
 </style>
