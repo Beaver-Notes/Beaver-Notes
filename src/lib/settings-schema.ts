@@ -40,7 +40,7 @@ export interface SettingsValues {
   legacyTimestampsRepairDone: boolean;
   previewBackfillDone: boolean;
   syncPreferenceMigrated: boolean;
-  legacyImportRecoveryDismissed: boolean;
+  legacyImportRecoveryDismissed: string;
 }
 
 export type InternalSettingKey =
@@ -620,9 +620,16 @@ export const SETTINGS_SCHEMA: {
     kind: 'internal',
     scope: 'device',
     syncable: false,
-    defaultValue: false,
-    parse: (raw) => parseBoolean(raw, false),
-    validate: validateBoolean,
+    defaultValue: '',
+    // Legacy rows stored `true` to mean "never ask again"; keep that meaning
+    // as '*' while new dismissals store the exact missing-id fingerprint.
+    parse: (raw) =>
+      raw === true || raw === 'true'
+        ? '*'
+        : typeof raw === 'string'
+          ? raw
+          : '',
+    validate: (value) => typeof value === 'string',
   },
 };
 

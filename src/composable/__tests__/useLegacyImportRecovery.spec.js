@@ -3,13 +3,14 @@ import { ref } from 'vue';
 import * as Y from 'yjs';
 
 const ctl = vi.hoisted(() => ({
-  dismissed: false,
+  dismissed: '',
   setCalls: [],
   status: { legacyDir: '/legacy', alreadyMigrated: true },
   legacyRaw: null,
   manifestRaw: null,
   workspace: null,
   importCalls: [],
+  deletedIds: [],
 }));
 
 vi.mock('@/composable/useTranslations', () => ({
@@ -31,6 +32,14 @@ vi.mock('@/lib/native/app', () => ({
 
 vi.mock('@/lib/native/fs', () => ({
   readFile: vi.fn(async () => ctl.manifestRaw),
+}));
+
+vi.mock('@/lib/native/workspaces', () => ({
+  getDeletedNoteIds: vi.fn(async () => ctl.deletedIds),
+}));
+
+vi.mock('@/store/workspace', () => ({
+  useWorkspaceStore: () => ({ activeId: 'ws-1' }),
 }));
 
 vi.mock('@/lib/yjs/meta-doc.js', () => ({
@@ -71,9 +80,10 @@ function seedWorkspace(ids) {
 }
 
 beforeEach(() => {
-  ctl.dismissed = false;
+  ctl.dismissed = '';
   ctl.setCalls = [];
   ctl.importCalls = [];
+  ctl.deletedIds = [];
   ctl.status = { legacyDir: '/legacy', alreadyMigrated: true };
   ctl.manifestRaw = null;
   ctl.legacyRaw = JSON.stringify({
@@ -129,13 +139,42 @@ describe('useLegacyImportRecovery', () => {
     await recovery.dismiss();
 
     expect(recovery.banner.show).toBe(false);
-    expect(ctl.setCalls).toEqual([[LEGACY_RECOVERY_DISMISSED_KEY, true]]);
+    expect(ctl.setCalls).toEqual([[LEGACY_RECOVERY_DISMISSED_KEY, 'n2']]);
 
-    // Next launch: the stored flag suppresses the banner.
-    ctl.dismissed = true;
+    // Next launch: the same gap stays dismissed.
+    ctl.dismissed = 'n2';
     const next = useLegacyImportRecovery();
     await next.detect();
     expect(next.banner.show).toBe(false);
+  });
+
+  it('surfaces a different gap after an earlier dismissal', async () => {
+    const recovery = useLegacyImportRecovery();
+    await recovery.detect();
+    await recovery.dismiss();
+
+    ctl.dismissed = 'n2';
+    ctl.legacyRaw = JSON.stringify({
+      notes: {
+        n1: { id: 'n1' },
+        n2: { id: 'n2' },
+        n4: { id: 'n4' },
+      },
+      deletedIds: {},
+    });
+    const next = useLegacyImportRecovery();
+    await next.detect();
+    expect(next.banner.show).toBe(true);
+  });
+
+  it('never offers or imports a note tombstoned in this app', async () => {
+    ctl.deletedIds = ['n2'];
+    const recovery = useLegacyImportRecovery();
+    await recovery.detect();
+    expect(recovery.banner.show).toBe(false);
+
+    await recovery.repair();
+    expect(ctl.importCalls).toHaveLength(0);
   });
 
   it('repairs only missing notes and keeps existing meta untouched', async () => {

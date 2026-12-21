@@ -60,7 +60,7 @@ const EXPECTED_DEFAULTS: SettingsValues = {
   legacyTimestampsRepairDone: false,
   previewBackfillDone: false,
   syncPreferenceMigrated: false,
-  legacyImportRecoveryDismissed: false,
+  legacyImportRecoveryDismissed: '',
 };
 
 const EXPECTED_ROWS: Array<

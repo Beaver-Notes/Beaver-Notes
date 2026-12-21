@@ -12,6 +12,8 @@ import {
   readLegacyData,
 } from '@/lib/native/app';
 import { readFile } from '@/lib/native/fs';
+import { getDeletedNoteIds } from '@/lib/native/workspaces';
+import { useWorkspaceStore } from '@/store/workspace';
 import { getWorkspaceDoc } from '@/lib/yjs/meta-doc.js';
 import { unwrapLegacyData } from '@/utils/platform/legacyLock';
 import { useTranslations } from '@/composable/useTranslations';
@@ -61,7 +63,7 @@ async function readSettledIds() {
 
 export function useLegacyImportRecovery() {
   const { translations } = useTranslations();
-  const banner = reactive({ show: false, busy: false, missing: 0, error: '' });
+  const banner = reactive({ show: false, busy: false, missing: 0, error: '', fingerprint: '' });
 
   const copy = computed(() => {
     const t = translations.value?.app || {};
@@ -84,21 +86,44 @@ export function useLegacyImportRecovery() {
     };
   });
 
-  const knownNoteIds = async () =>
-    new Set([
+  const knownNoteIds = async () => {
+    const ids = new Set([
       ...getWorkspaceDoc().getMap('notes').keys(),
       ...(await readSettledIds()),
     ]);
+    // A note deleted in this app still has its legacy copy; its tombstone is
+    // the only way to tell that apart from a note that was never imported.
+    try {
+      const workspaceId = useWorkspaceStore().activeId;
+      if (workspaceId) {
+        for (const id of await getDeletedNoteIds(workspaceId)) ids.add(id);
+      }
+    } catch (err) {
+      logger.warn(
+        '[app] legacy recovery tombstone read failed:',
+        err?.message || err,
+      );
+    }
+    return ids;
+  };
 
   const detect = async () => {
     banner.error = '';
     try {
-      if (await getInternalSetting(LEGACY_RECOVERY_DISMISSED_KEY)) return;
+      const dismissed = await getInternalSetting(LEGACY_RECOVERY_DISMISSED_KEY);
+      if (dismissed === '*') return;
       const legacyData = await readLegacyStore();
-      if (!legacyData) return;
+      if (!legacyData) {
+        banner.show = false;
+        return;
+      }
       const missing = missingLegacyNoteIds(legacyData, await knownNoteIds());
+      const fingerprint = [...missing].sort().join(',');
       banner.missing = missing.length;
-      banner.show = missing.length > 0;
+      banner.fingerprint = fingerprint;
+      // A later, different gap is a new decision: only this exact set (or the
+      // legacy 'never ask again') stays dismissed.
+      banner.show = missing.length > 0 && dismissed !== fingerprint;
     } catch (err) {
       logger.warn(
         '[app] legacy import recovery check failed:',
@@ -110,7 +135,10 @@ export function useLegacyImportRecovery() {
   const dismiss = async () => {
     banner.show = false;
     try {
-      await setInternalSetting(LEGACY_RECOVERY_DISMISSED_KEY, true);
+      await setInternalSetting(
+        LEGACY_RECOVERY_DISMISSED_KEY,
+        banner.fingerprint || '*',
+      );
     } catch (err) {
       logger.warn(
         '[app] legacy recovery dismissal write failed:',

@@ -735,6 +735,22 @@ pub(crate) fn workspace_notes_copied(
 /// Whether this workspace's copy was already repaired, so the merge runs once.
 #[tauri::command]
 #[specta::specta]
+pub(crate) fn workspace_deleted_note_ids(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<String>, AppError> {
+    let workspace_id = if id.trim().is_empty() {
+        current_workspace_id(&app, &state)?
+    } else {
+        id
+    };
+    let pool = data_pool(&app, &state)?;
+    crate::db::deleted_note_ids(&pool, &workspace_id)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub(crate) fn workspace_notes_merged(
     app: AppHandle,
     state: State<'_, AppState>,

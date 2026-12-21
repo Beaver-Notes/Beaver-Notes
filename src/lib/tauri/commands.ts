@@ -166,6 +166,7 @@ const commandAliases = {
   'workspace:notesCopied': 'workspace_notes_copied',
   'workspace:markNotesCopied': 'workspace_mark_notes_copied',
   'workspace:notesMerged': 'workspace_notes_merged',
+  'workspace:deletedNoteIds': 'workspace_deleted_note_ids',
   'workspace:markNotesMerged': 'workspace_mark_notes_merged',
   'fetch_page_html': 'fetch_page_html',
   'get_pending_shares': 'get_pending_shares',

@@ -84,6 +84,10 @@ export async function localNotesMerged(id) {
   return backend.invoke('workspace:notesMerged', { id });
 }
 
+export async function getDeletedNoteIds(workspaceId) {
+  return backend.invoke('workspace:deletedNoteIds', { id: workspaceId });
+}
+
 export async function markLocalNotesMerged(id) {
   return backend.invoke('workspace:markNotesMerged', { id });
 }

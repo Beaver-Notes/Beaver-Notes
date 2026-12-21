@@ -414,6 +414,7 @@ pub fn run() {
             commands::workspace::workspace_notes_copied,
             commands::workspace::workspace_mark_notes_copied,
             commands::workspace::workspace_notes_merged,
+            commands::workspace::workspace_deleted_note_ids,
             commands::workspace::workspace_mark_notes_merged,
         ]);
 
