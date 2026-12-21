@@ -933,7 +933,7 @@ export function useAccountAuth() {
       const count = local.noteCount;
       move = await askMove({
         title: `Move these notes into ${label}?`,
-        body: `“${local.name || 'This workspace'}” holds ${count} note${count === 1 ? '' : 's'} on this device. Moving copies them into ${label}'s workspace, which then syncs them; the local copy is kept for 10 days. Leaving them here keeps the workspace local and unsynced.`,
+        body: `“${local.name || 'This workspace'}” has ${count} note${count === 1 ? '' : 's'} only on this device. Move them into ${label}? A local copy stays for 10 days; leaving them keeps this workspace local.`,
         okText: 'Move them',
         cancelText: 'Leave them here',
         icon: 'riArrowRightLine',

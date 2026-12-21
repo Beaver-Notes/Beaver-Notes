@@ -612,7 +612,7 @@ export function useSettingsData({
         dialog.prompt({
           title: translations.value.settings?.vaultDetected || 'Vault detected',
           body:
-            `This folder holds an existing encrypted vault. Importing merges this device's notes into it: ${localNoteCount()} local note(s) are re-encrypted with the vault key and kept. A backup is saved first. Enter the vault key to import it.`,
+            `This folder already has a vault. Your ${localNoteCount()} local note(s) will be added to it. A backup is saved first. Enter the vault key to continue.`,
           password: true,
           onConfirm: async (pass) => {
             if (!pass) return;

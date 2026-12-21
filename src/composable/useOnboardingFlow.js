@@ -198,7 +198,7 @@ export function useOnboardingFlow({ router, clipboard, runImportSource }) {
       const t = translations.value;
       dialog.confirm({
         title: t?.account?.vaultDetected || 'Vault detected',
-        body: `Joining this vault merges this device's notes into it: ${count} local note(s) are re-encrypted with the vault key and kept. A backup is saved first.`,
+        body: `Your ${count} local note(s) will be added to this vault. A backup is saved first.`,
         icon: 'riShieldKeyholeLine',
         okText: t?.common?.continue || 'Continue',
         cancelText: t?.dialog?.cancel || 'Cancel',

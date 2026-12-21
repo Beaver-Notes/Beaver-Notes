@@ -207,7 +207,7 @@ export function useSettingsAccount({ dialog, translations }) {
       if (hasVault) {
         dialog.confirm({
           title: translations.value.account?.vaultDetected || 'Vault detected',
-          body: `A vault was found in your sync source. Importing merges this device's notes into it: ${localNoteCount()} local note(s) are re-encrypted with the vault key and kept. A backup is saved first.`,
+          body: `A vault was found in your sync source. Your ${localNoteCount()} local note(s) will be added to it. A backup is saved first.`,
           icon: 'riShieldKeyholeLine',
           okText: translations.value.account?.importVault || 'Import',
           cancelText: translations.value.dialog?.cancel || 'Cancel',

@@ -151,16 +151,14 @@ async function run({ reason = 'boot' } = {}) {
 
     const onlyHere = toBring.length;
     const sentences = [
-      `“${local.name}” holds ${countLabel(onlyHere, 'note')} that ${
-        target.name ? `“${target.name}”` : 'your account'
-      } doesn't have.`,
+      `“${local.name}” has ${countLabel(onlyHere, 'note')} your account doesn't have.`,
     ];
     if (cloudOnly > 0) {
       sentences.push(
-        `The ${countLabel(cloudOnly, 'note')} only there stay where they are.`,
+        `${target.name ? `“${target.name}”` : 'Your account'} keeps its ${countLabel(cloudOnly, 'note')}.`,
       );
     }
-    sentences.push('The notes move into your account and this extra copy is removed.');
+    sentences.push('This extra copy is removed after the move.');
 
     const move = await ask({
       title: 'Bring these notes into your account?',
