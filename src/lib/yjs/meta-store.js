@@ -4,6 +4,7 @@ import * as Y from 'yjs';
 import {
   appendBatch,
   getSnapshots,
+  getWorkspaceSnapshots,
   undecodableSnapshotIds,
 } from '@/lib/native/yjs.js';
 import { buildNotePreview } from '@/utils/note/cardPreview.js';
@@ -20,7 +21,11 @@ import { getCachedWorkspaceKey } from '@/lib/api/workspaces';
 import { useWorkspaceStore } from '@/store/workspace';
 import { mergeNoteEntry, diffRemovedNoteIds } from './meta-merge.js';
 import { isPendingNoteMeta } from './shared.js';
-import { normalizeEpochTimestamp, noteDateEpoch } from '@/utils/note/timestamps.js';
+import {
+  normalizeEpochTimestamp,
+  noteDateEpoch,
+  recoverTruncatedEpoch,
+} from '@/utils/note/timestamps.js';
 
 function buildNotePreviewFromContent(merged, content) {
   return buildNotePreview({
@@ -41,17 +46,9 @@ async function yXmlFragmentToProsemirrorJSON(xmlFragment) {
   return mod.yXmlFragmentToProsemirrorJSON(xmlFragment);
 }
 
-/** Batch-load note CONTENT as ProseMirror JSON from Yjs snapshots (only content store). Missing notes absent, caller falls back. */
-export async function readNoteContents(noteIds) {
+/** Decode a batch of Yjs note snapshots into ProseMirror JSON, id by id. */
+async function contentsFromSnapshots(snapshots, noteIds) {
   const contents = {};
-  if (!Array.isArray(noteIds) || noteIds.length === 0) return contents;
-  let snapshots;
-  try {
-    snapshots = await getSnapshots(noteIds);
-  } catch (err) {
-    console.warn('[meta-yjs] snapshot batch failed', err);
-    return contents;
-  }
   for (const id of noteIds) {
     const snapshot = snapshots?.[id];
     if (!snapshot || snapshot.length === 0) continue;
@@ -68,6 +65,35 @@ export async function readNoteContents(noteIds) {
     }
   }
   return contents;
+}
+
+/** Batch-load note CONTENT as ProseMirror JSON from Yjs snapshots (only content store). Missing notes absent, caller falls back. */
+export async function readNoteContents(noteIds) {
+  if (!Array.isArray(noteIds) || noteIds.length === 0) return {};
+  let snapshots;
+  try {
+    snapshots = await getSnapshots(noteIds);
+  } catch (err) {
+    console.warn('[meta-yjs] snapshot batch failed', err);
+    return {};
+  }
+  return contentsFromSnapshots(snapshots, noteIds);
+}
+
+/**
+ * The same content decode for a workspace that is not the active one: the
+ * account export reads every selected workspace without switching to it.
+ */
+export async function readWorkspaceNoteContents(workspaceId, noteIds) {
+  if (!workspaceId || !Array.isArray(noteIds) || noteIds.length === 0) return {};
+  let snapshots;
+  try {
+    snapshots = await getWorkspaceSnapshots(workspaceId, noteIds);
+  } catch (err) {
+    console.warn('[meta-yjs] workspace snapshot batch failed', err);
+    return {};
+  }
+  return contentsFromSnapshots(snapshots, noteIds);
 }
 
 /** Evict store notes absent from the doc, except those whose meta write is
@@ -316,6 +342,7 @@ export async function seedWorkspaceDocFromData(
   deletedIds,
   deletedFolderIds,
   excludeIds,
+  { skipExistingNotes = false } = {},
 ) {
   const doc = getWorkspaceDoc();
   const yNotes = doc.getMap('notes');
@@ -348,6 +375,9 @@ export async function seedWorkspaceDocFromData(
       // Notes skipped during conversion (empty/corrupt/no-id) get no meta,
       // so they can never strand as doc-less cards.
       if (excludeIds?.has(id)) continue;
+      // A resumed import must not clobber titles/previews edited since the
+      // partial import (nor resurrect notes the user deleted).
+      if (skipExistingNotes && yNotes.has(id)) continue;
       const yNote = new Y.Map();
       for (const field of SEED_META_FIELDS) {
         if (field === 'createdAt' || field === 'updatedAt') {
@@ -529,6 +559,49 @@ export async function repairLegacyTimestamps() {
   if (repaired > 0) {
     console.warn(
       `[meta-yjs] timestamp repair rewrote ${repaired} note timestamp(s) from seconds to milliseconds`,
+    );
+  }
+  return { repaired, failed: 0 };
+}
+
+/**
+ * Persist the repair for note dates whose millisecond epoch was truncated to
+ * 32 bits in transit (1797428581421 -> 2132251693 -> read as 2037). Readers
+ * already recover the value in memory; write it back once to the workspace
+ * meta doc so every device and export sees the real date. Idempotent: a repaired
+ * timestamp is a normal 13-digit epoch and is left alone on the next pass.
+ */
+export async function repairTruncatedNoteTimestamps() {
+  let transactWorkspace;
+  try {
+    ({ transactWorkspace } = await import('./workspace-doc.js'));
+  } catch (e) {
+    console.warn('[meta-yjs] truncated timestamp repair: import failed', e);
+    return { repaired: 0, failed: 1 };
+  }
+  const yNotes = getWorkspaceDoc().getMap('notes');
+  let repaired = 0;
+  try {
+    transactWorkspace(() => {
+      for (const [, yNote] of yNotes.entries()) {
+        if (!yNote || typeof yNote.get !== 'function') continue;
+        for (const key of ['createdAt', 'updatedAt']) {
+          const raw = yNote.get(key);
+          if (typeof raw !== 'number') continue;
+          const recovered = recoverTruncatedEpoch(raw);
+          if (recovered === null || recovered === raw) continue;
+          yNote.set(key, recovered);
+          repaired++;
+        }
+      }
+    });
+  } catch (err) {
+    console.warn('[meta-yjs] truncated timestamp repair failed', err);
+    return { repaired: 0, failed: 1 };
+  }
+  if (repaired > 0) {
+    console.warn(
+      `[meta-yjs] truncated timestamp repair restored ${repaired} note date field(s)`,
     );
   }
   return { repaired, failed: 0 };

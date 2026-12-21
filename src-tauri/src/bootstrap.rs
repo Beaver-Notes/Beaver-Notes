@@ -571,28 +571,39 @@ pub(crate) fn dir_has_any_legacy_content(path: &Path) -> bool {
             .any(|name| path.join(name).exists())
 }
 
+/// (offer the import, already imported). The import marker is written only
+/// after the frontend seeded the workspace list: a copy-only marker must not
+/// close the import forever, while an install from before the marker split
+/// still has `.legacy-store-migrated` and stays "imported".
+#[cfg(any(desktop, test))]
+fn legacy_import_flags(has_legacy_data: bool, imported: bool) -> (bool, bool) {
+    (has_legacy_data && !imported, imported)
+}
+
 #[cfg(desktop)]
 pub(crate) fn get_legacy_migration_status(
     app: &AppHandle,
     state: &AppState,
 ) -> Result<LegacyMigrationStatus, AppError> {
     let app_dir = crate::shared::app_storage_dir(app, state)?;
-    let marker = app_dir.join(".legacy-store-migrated");
+    let imported = app_dir.join(".legacy-store-migrated");
     let legacy_dir = legacy_store_dir(app);
     let has_legacy_data = legacy_dir
         .as_ref()
         .map(|dir| dir.exists() && dir_has_any_legacy_content(dir))
         .unwrap_or(false);
     let target_has_data = dir_has_any_legacy_content(&app_dir);
+    // One import per install: the marker is written by the frontend when the
+    // workspace list is seeded. Offering it again lets a new, empty workspace
+    // re-import every old note (a full duplicate of the user's library).
+    let (has_legacy_data, already_migrated) =
+        legacy_import_flags(has_legacy_data, imported.exists());
 
     Ok(LegacyMigrationStatus {
         legacy_dir: legacy_dir.map(|path| path.to_string_lossy().to_string()),
         app_dir: Some(app_dir.to_string_lossy().to_string()),
-        // One import per install: the marker is written when the Electron store
-        // is copied in. Offering it again lets a new, empty workspace re-import
-        // every old note (a full duplicate of the user's library).
-        has_legacy_data: has_legacy_data && !marker.exists(),
-        already_migrated: marker.exists(),
+        has_legacy_data,
+        already_migrated,
         target_has_data,
     })
 }
@@ -608,7 +619,9 @@ fn run_migration_core(
     // every other path-consuming command.
     crate::shared::assert_path_access(app, state, &old_dir, "legacy migration")?;
     let new_dir = crate::shared::app_storage_dir(app, state)?;
-    let marker = new_dir.join(".legacy-store-migrated");
+    // The copy is not the import: the frontend writes `.legacy-store-migrated`
+    // once the workspace list is seeded, so an interrupted import is retried.
+    let marker = new_dir.join(".legacy-store-copied");
 
     crate::rs_log!("[migration] run_migration_core: start");
     crate::rs_log!("[migration]   legacy dir: {}", old_dir.display());
@@ -748,14 +761,17 @@ pub(crate) fn get_legacy_migration_status_for_custom_path(
 ) -> Result<LegacyMigrationStatus, AppError> {
     let legacy_path = PathBuf::from(path);
     let app_dir = crate::shared::app_storage_dir(app, state)?;
-    let marker = app_dir.join(".legacy-store-migrated");
+    let imported = app_dir.join(".legacy-store-migrated");
     let has_legacy_data = legacy_path.exists() && dir_has_any_legacy_content(&legacy_path);
     let target_has_data = dir_has_any_legacy_content(&app_dir);
     Ok(LegacyMigrationStatus {
         legacy_dir: Some(path.to_string()),
         app_dir: Some(app_dir.to_string_lossy().to_string()),
+        // The user picked this folder explicitly and it is the only recovery
+        // path for an interrupted import, so an earlier import must not hide
+        // it; the completed marker is still reported.
         has_legacy_data,
-        already_migrated: marker.exists(),
+        already_migrated: imported.exists(),
         target_has_data,
     })
 }
@@ -1248,6 +1264,9 @@ pub(crate) fn setup_app(app: &mut App<Wry>) -> Result<(), AppError> {
         let menu = menu::build_app_menu(app.handle())?;
         app.set_menu(menu)
             .map_err(|e| AppError::Other(e.to_string()))?;
+        // The native menu and zoom come from the active workspace's stored
+        // preferences before the renderer boots and applies its own effects.
+        crate::settings_boot::apply_stored_ui_settings(app.handle(), state.inner());
         // Rebuild in the interface language, preserving the context already
         // pushed by the frontend through `update_menu`.
         let app_handle = app.handle().clone();
@@ -1587,6 +1606,19 @@ mod tests {
         assert_eq!(parse_byte_range("bytes=100-200", 100), Err(()));
         assert_eq!(parse_byte_range("bytes=20-10", 100), Err(()));
         assert_eq!(parse_byte_range("bytes=0-", 0), Err(()));
+    }
+
+    #[test]
+    fn legacy_import_flags_keep_a_copy_only_install_importable() {
+        // Rust copied the files but the frontend never finished the import:
+        // offer it again.
+        assert_eq!(legacy_import_flags(true, false), (true, false));
+        // A completed import (or an install from before the marker split,
+        // whose old copy wrote the same marker) is never offered again.
+        assert_eq!(legacy_import_flags(true, true), (false, true));
+        // Nothing to import.
+        assert_eq!(legacy_import_flags(false, false), (false, false));
+        assert_eq!(legacy_import_flags(false, true), (false, true));
     }
 
     #[cfg(desktop)]

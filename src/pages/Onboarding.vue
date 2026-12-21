@@ -1319,7 +1319,6 @@
 <script>
 import { computed, ref, unref, watch, onBeforeUnmount } from 'vue';
 import { useRouter } from 'vue-router';
-import { useStorage } from '@/lib/storage';
 import { useStore } from '@/store';
 import { useNoteStore } from '@/store/note';
 import { useFolderStore } from '@/store/folder';
@@ -1341,7 +1340,6 @@ export default {
 
   setup() {
     const router = useRouter();
-    const settingsStorage = useStorage('settings');
     useStore();
     const noteStore = useNoteStore();
     const folderStore = useFolderStore();
@@ -1375,7 +1373,6 @@ export default {
           folderStore,
           isMacOS,
           noteStore,
-          storage: settingsStorage,
         });
       }
       return importExportRef.value.runImportSource(...args);

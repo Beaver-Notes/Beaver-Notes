@@ -1,4 +1,4 @@
-import { setSetting } from '@/lib/settings';
+import { useSettingsStore } from '@/store/settings';
 import { setSyncPath } from '@/utils/sync/path';
 
 // Re-export the legacy/Electron migration helpers under stable onboarding names.
@@ -35,5 +35,5 @@ export async function applyOnboardingSyncPreferences(preferences) {
 }
 
 export async function markOnboardingCompleted() {
-  await setSetting('onboardingCompleted', true);
+  await useSettingsStore().set('onboardingCompleted', true);
 }

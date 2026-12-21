@@ -9,7 +9,6 @@ import {
 } from 'vue';
 import { useTranslations } from '@/composable/useTranslations';
 import { useTheme } from '@/composable/theme';
-import { setSetting } from '@/lib/settings';
 import { useAccountStore } from '@/store/account';
 import { useDialog } from '@/lib/dialog';
 import { localNoteCount } from '@/utils/notes/local-note-count.js';
@@ -40,9 +39,7 @@ import {
 import { logger } from '@/utils/logger';
 import {
   getOnboardingSyncLocation,
-  getOnboardingSyncTransport,
 } from '@/utils/onboarding/sync-policy.js';
-import { setSyncPath } from '@/utils/sync/path.js';
 import { kickRustSync } from '@/utils/sync/rust-shim.js';
 import {
   detectLegacyLockedNotes,
@@ -58,7 +55,8 @@ import {
 } from '@/utils/onboarding/platforms.js';
 import { isMacOSRuntime } from '@/lib/tauri/runtime';
 import { openDialog } from '@/lib/native/dialog';
-import { readLegacyData } from '@/lib/native/app';
+import { readLegacyData, getAppDirectory } from '@/lib/native/app';
+import { writeFile } from '@/lib/native/fs';
 import { backend } from '@/lib/tauri-bridge';
 import logoUrl from '@/assets/images/logo-transparent.png';
 import {
@@ -511,15 +509,6 @@ export function useOnboardingFlow({ router, clipboard, runImportSource }) {
     try {
       await applyOnboardingSyncPreferences(fresh);
 
-      if (accountStore.isAuthenticated) {
-        const transport = getOnboardingSyncTransport({
-          isAuthenticated: true,
-          isPaidPlan: accountStore.isPaidPlan,
-        });
-        await setSetting('syncTransport', transport);
-        if (transport === 'remote') await setSyncPath('');
-      }
-
       await detectVaultJoin();
 
       localVaultExists.value =
@@ -702,7 +691,7 @@ export function useOnboardingFlow({ router, clipboard, runImportSource }) {
       const legacyData = unwrapLegacyData(JSON.parse(legacyRaw));
 
       state.migrationStatus = 'Migrating note content…';
-      const { convertLegacyNotesToYjs } =
+      const { convertLegacyNotesToYjs, hasRealContent } =
         await import('@/utils/onboarding/legacyContentToYjs.js');
       const noteList = Object.entries(legacyData?.notes || {}).map(
         ([id, note]) => ({ ...note, id: note.id || id }),
@@ -718,8 +707,10 @@ export function useOnboardingFlow({ router, clipboard, runImportSource }) {
           logger.warn('[onboarding] snapshot fetch failed:', e);
           return {};
         });
+        // A snapshot can exist but hold only the empty paragraph a stranded
+        // repair wrote: that note still needs its legacy content converted.
         alreadyConvertedIds = new Set(
-          allNoteIds.filter((id) => (snapshots?.[id]?.length ?? 0) > 0),
+          allNoteIds.filter((id) => hasRealContent(snapshots?.[id])),
         );
       }
 
@@ -761,7 +752,18 @@ export function useOnboardingFlow({ router, clipboard, runImportSource }) {
         legacyData?.deletedIds || {},
         legacyData?.deletedFolderIds || {},
         excludeIds,
+        // Resume: keep meta the user may have edited since a partial import.
+        { skipExistingNotes: true },
       );
+      // The Rust copy step writes `.legacy-store-copied`; this marker means the
+      // import is complete and is what closes the one-shot import. Written only
+      // after the seed: a failed write just offers the idempotent retry again.
+      try {
+        const appDir = await getAppDirectory();
+        if (appDir) await writeFile(`${appDir}/.legacy-store-migrated`, 'ok');
+      } catch (err) {
+        logger.warn('[onboarding] import marker write failed:', err);
+      }
       logger.warn(
         '[onboarding] workspace doc seeded from parsed data:',
         JSON.stringify(seedResult),

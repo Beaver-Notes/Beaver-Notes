@@ -2,21 +2,26 @@
  * Import legacy Electron preferences (Chromium localStorage) into the settings
  * store; only keys present in the new schema are written, the rest ignored.
  */
-import { setSetting, getSettingSync, DEFAULT_UI_FONT_STACK } from '@/lib/settings';
+import {
+  DEFAULT_UI_FONT_STACK,
+  parseSetting,
+} from '@/lib/settings-schema';
+import { useSettingsStore } from '@/store/settings';
 import { readLegacyPreferences } from '@/lib/native/app';
 import { SYNC_TRANSPORT } from '@/lib/api/types';
 
+// Legacy Electron preference key -> current schema key. `directionPreference` is
+// intentionally ignored and left untouched on disk: direction follows language.
 const LEGACY_TO_NEW = {
   'selected-font': 'selectedFont',
   'selected-font-code': 'selectedCodeFont',
   'selected-dark-text': 'selectedDarkText',
-  'color-scheme': 'colorScheme',
+  'color-scheme': 'accentColor',
   theme: 'theme',
   zoomLevel: 'zoomLevel',
-  directionPreference: 'directionPreference',
   selectedLanguage: 'selectedLanguage',
   spellcheckEnabled: 'spellcheckEnabled',
-  'visibility-menubar': 'visibilityMenubar',
+  'visibility-menubar': 'menubarHidden',
   openLastEdited: 'openLastEdited',
   openAfterCreation: 'openAfterCreation',
   collapsibleHeading: 'collapsibleHeading',
@@ -32,6 +37,7 @@ export async function importLegacyPreferences(dir) {
     return 0;
   }
 
+  const settings = useSettingsStore();
   let written = 0;
   for (const [legacyKey, newKey] of Object.entries(LEGACY_TO_NEW)) {
     const value = prefs[legacyKey];
@@ -39,13 +45,13 @@ export async function importLegacyPreferences(dir) {
 
     if (newKey === 'syncPath') {
       // Cloud users have no local path: never resurrect cleared syncPath, only folder transport imports default.
-      const transport = getSettingSync('syncTransport');
+      const transport = settings.values.syncTransport;
       if (transport === SYNC_TRANSPORT.REMOTE || transport === 'cloud') {
         continue;
       }
       try {
-        // Write through setSyncPath (not setSetting) so the memoized
-        // getSyncPath cache is invalidated and the imported path wins.
+        // Path writes go through the store's syncPath action, which keeps native
+        // path approval and validates the folder.
         const { setSyncPath } = await import('@/utils/sync/path.js');
         await setSyncPath(value);
         written++;
@@ -58,7 +64,9 @@ export async function importLegacyPreferences(dir) {
     // Arimo legacy default unshipped: map to system default.
     const importValue = newKey === 'selectedFont' && value === 'Arimo' ? DEFAULT_UI_FONT_STACK : value;
     try {
-      await setSetting(newKey, importValue);
+      // Legacy preferences are untyped strings; parse them into the schema's
+      // typed value before the strict store write validates it.
+      await settings.set(newKey, parseSetting(newKey, importValue));
       written++;
     } catch (err) {
       console.warn(`[onboarding] failed to import preference ${legacyKey}:`, err?.message || err);

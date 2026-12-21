@@ -32,7 +32,15 @@ export async function adoptWorkspaceKeysFromVault(workspaceRecord) {
   if (!workspaceRecord?.id || !workspaceRecord?.vaultWrappedKeys) return false;
   const recovered = await unwrapWorkspaceKeysFromVault(workspaceRecord.vaultWrappedKeys);
   if (!recovered?.workspaceKeyHex) return false;
-  setCachedWorkspaceKey(workspaceRecord.id, recovered.workspaceKeyHex);
+  if (Array.isArray(recovered.previousWorkspaceKeys)) {
+    setCachedWorkspaceKey(
+      workspaceRecord.id,
+      recovered.workspaceKeyHex,
+      recovered.previousWorkspaceKeys
+    );
+  } else {
+    setCachedWorkspaceKey(workspaceRecord.id, recovered.workspaceKeyHex);
+  }
   return true;
 }
 

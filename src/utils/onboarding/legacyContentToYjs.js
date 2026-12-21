@@ -2,7 +2,7 @@
 
 import * as Y from 'yjs';
 import { appendBatch } from '@/lib/native/yjs.js';
-import { ensureSchema, getDeviceId } from '@/lib/yjs/helpers.js';
+import { ensureSchema, getDeviceId, toUint8Array } from '@/lib/yjs/helpers.js';
 import { buildNotePreview } from '@/utils/note/cardPreview.js';
 import { extractTextFromContent } from '@/utils/note/serializer.js';
 import { isAppEncryptedEnvelope } from '@/utils/crypto/encryption.js';
@@ -68,6 +68,42 @@ export async function convertLegacyNoteToUpdate(schema, content) {
   const update = Y.encodeStateAsUpdate(tempYdoc);
   if (frag.length === 0 || update.byteLength === 0) return null;
   return update;
+}
+
+function nodeHasRealContent(node) {
+  if (node instanceof Y.XmlText) return node.length > 0;
+  if (node instanceof Y.XmlElement) {
+    for (let i = 0; i < node.length; i++) {
+      if (nodeHasRealContent(node.get(i))) return true;
+    }
+    // The stranded repair writes exactly one childless paragraph; any other
+    // element (image, heading, list…) counts even when it is empty.
+    return node.nodeName !== 'paragraph';
+  }
+  return true;
+}
+
+/**
+ * True when a stored note snapshot holds real content. An empty paragraph
+ * (what `repairStrandedNotes` writes) is not proof the note was converted: a
+ * resumed import must reconvert it instead of silently skipping it.
+ */
+export function hasRealContent(snapshot) {
+  if (!snapshot || snapshot.length === 0) return false;
+  const tmp = new Y.Doc();
+  try {
+    Y.applyUpdate(tmp, toUint8Array(snapshot));
+    const frag = tmp.getXmlFragment('content');
+    for (let i = 0; i < frag.length; i++) {
+      if (nodeHasRealContent(frag.get(i))) return true;
+    }
+    return false;
+  } catch {
+    // Undecodable is not a usable doc: let the import convert it again.
+    return false;
+  } finally {
+    tmp.destroy();
+  }
 }
 
 /**
