@@ -608,6 +608,61 @@ export async function getWorkspacePublicKeys(workspaceId, { baseUrl, signal } = 
     : workspacePublicKeysCoalesce(`${baseUrl || ''}|${workspaceId}`, run);
 }
 
+function normalizeWorkspaceKeyRequests(raw) {
+  const list = Array.isArray(raw?.requests) ? raw.requests : [];
+  return list
+    .filter((req) => req && typeof req === 'object' && req.accountId && req.deviceId)
+    .map((req) => ({
+      accountId: String(req.accountId),
+      deviceId: String(req.deviceId),
+      username: typeof req.username === 'string' ? req.username : '',
+      requestedAt: req.requestedAt || null,
+    }));
+}
+
+// Ask a key holder to wrap the workspace key for this device. Idempotent
+// server-side: a repeat returns the same queued request, never a duplicate.
+// `deviceId` is optional; the server falls back to the X-Device-Id header.
+export async function requestWorkspaceKey(workspaceId, { deviceId, baseUrl, signal } = {}) {
+  const client = getClient(baseUrl);
+  const body = deviceId ? { deviceId } : {};
+  const res = await client.post(
+    `/workspaces/${encodeURIComponent(workspaceId)}/key-requests`,
+    body,
+    { signal }
+  );
+  return {
+    requested: res?.requested === true,
+    alreadyHasKey: res?.alreadyHasKey === true,
+    deviceId: res?.deviceId || deviceId || null,
+  };
+}
+
+// Pending requests for a workspace, holder-only on the server. Rows without an
+// account/device pair cannot be granted and are dropped.
+export async function listWorkspaceKeyRequests(workspaceId, { baseUrl, signal } = {}) {
+  const client = getClient(baseUrl);
+  const raw = await client.get(
+    `/workspaces/${encodeURIComponent(workspaceId)}/key-requests`,
+    { signal }
+  );
+  return normalizeWorkspaceKeyRequests(raw);
+}
+
+export async function deleteWorkspaceKeyRequest(
+  workspaceId,
+  accountId,
+  deviceId,
+  { baseUrl, signal } = {}
+) {
+  if (!accountId || !deviceId) return null;
+  const client = getClient(baseUrl);
+  return client.delete(
+    `/workspaces/${encodeURIComponent(workspaceId)}/key-requests/${encodeURIComponent(accountId)}/${encodeURIComponent(deviceId)}`,
+    { signal }
+  );
+}
+
 // The caller's raw workspace record, or null when they are not a member.
 export async function getWorkspaceKeyRecord(workspaceId, { baseUrl, signal } = {}) {
   const client = getClient(baseUrl);

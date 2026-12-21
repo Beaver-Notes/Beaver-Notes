@@ -1,7 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount } from '@vue/test-utils';
 
-const ctl = vi.hoisted(() => ({ issue: null, retry: vi.fn() }));
+const ctl = vi.hoisted(() => ({
+  issue: null,
+  retry: vi.fn(),
+  waiting: [],
+  pending: 0,
+  grant: vi.fn(),
+}));
 
 vi.mock('@/composable/useCloudWorkspaces', async () => {
   const { ref } = await import('vue');
@@ -9,6 +15,9 @@ vi.mock('@/composable/useCloudWorkspaces', async () => {
     useCloudWorkspaces: () => ({
       provisioningIssue: ref(ctl.issue),
       retryProvisioning: ctl.retry,
+      waitingForKey: ref(ctl.waiting),
+      pendingKeyRequestCount: ref(ctl.pending),
+      grantPendingKeyRequests: ctl.grant,
     }),
   };
 });
@@ -33,12 +42,40 @@ function mountNotice() {
 describe('SyncProvisioningNotice', () => {
   beforeEach(() => {
     ctl.issue = null;
+    ctl.waiting = [];
+    ctl.pending = 0;
     ctl.retry.mockReset();
+    ctl.grant.mockReset();
   });
 
   it('renders nothing when the device is fully synced', () => {
     const wrapper = mountNotice();
     expect(wrapper.find('[data-testid="sync-provisioning-notice"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="sync-provisioning-waiting"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="sync-provisioning-requests"]').exists()).toBe(false);
+  });
+
+  it('shows the waiting-for-key notice with the workspace name and no retry loop', () => {
+    ctl.issue = 'not-synced';
+    ctl.waiting = [{ id: 'w1', name: 'Design team' }];
+    const wrapper = mountNotice();
+
+    const waiting = wrapper.get('[data-testid="sync-provisioning-waiting"]');
+    expect(waiting.text()).toContain('Waiting for a key holder');
+    expect(waiting.text()).toContain('Design team');
+    // The generic line would only repeat the waiting state.
+    expect(wrapper.find('[data-testid="sync-provisioning-notice"]').exists()).toBe(false);
+  });
+
+  it('still shows a refused device key while waiting', () => {
+    ctl.issue = 'key-changed';
+    ctl.waiting = [{ id: 'w1', name: 'Design team' }];
+    const wrapper = mountNotice();
+
+    expect(wrapper.find('[data-testid="sync-provisioning-waiting"]').exists()).toBe(true);
+    const notice = wrapper.get('[data-testid="sync-provisioning-notice"]');
+    expect(notice.text()).toContain('key changed');
+    expect(notice.attributes('role')).toBe('alert');
   });
 
   it('shows the waiting-for-key notice with a Retry action that retries provisioning', async () => {
@@ -60,5 +97,16 @@ describe('SyncProvisioningNotice', () => {
     expect(notice.text()).toContain('key changed');
     expect(notice.text()).not.toContain("isn't fully synced");
     expect(notice.attributes('role')).toBe('alert');
+  });
+
+  it('shows a concise pending count and grants access on demand', async () => {
+    ctl.pending = 2;
+    const wrapper = mountNotice();
+
+    const row = wrapper.get('[data-testid="sync-provisioning-requests"]');
+    expect(row.text()).toContain('2 device(s) waiting for access');
+
+    await wrapper.get('[data-testid="provisioning-grant"]').trigger('click');
+    expect(ctl.grant).toHaveBeenCalledTimes(1);
   });
 });

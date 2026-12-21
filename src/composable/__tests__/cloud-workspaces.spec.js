@@ -20,6 +20,8 @@ vi.mock('@/lib/api/workspaces', () => ({
   updateWorkspaceDecoration: (...args) =>
     apiUpdateWorkspaceDecoration(...args),
   recoverWorkspaceKeyHex: (...args) => apiRecoverWorkspaceKeyHex(...args),
+  requestWorkspaceKey: vi.fn(async () => ({ requested: true })),
+  listWorkspaceKeyRequests: vi.fn(async () => []),
   getCachedWorkspaceKey: () => null,
   getCachedWorkspacePreviousKeys: () => [],
 }));

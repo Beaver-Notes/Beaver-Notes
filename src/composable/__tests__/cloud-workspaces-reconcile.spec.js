@@ -19,6 +19,8 @@ vi.mock('@/lib/api/workspaces', () => ({
   publishWorkspaceVaultKeys: vi.fn(async () => null),
   getCachedWorkspaceKey: vi.fn(() => null),
   getCachedWorkspacePreviousKeys: () => [],
+  requestWorkspaceKey: vi.fn(async () => ({ requested: true })),
+  listWorkspaceKeyRequests: vi.fn(async () => []),
   // Reconciliation probes the workspace's key route to tell a list miss from a
   // removal the server confirms.
   getWorkspacePublicKeys: (...args) => apiGetWorkspacePublicKeys(...args),

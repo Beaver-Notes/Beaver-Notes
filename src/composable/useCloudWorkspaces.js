@@ -11,6 +11,8 @@ import {
   joinWorkspace as apiJoinWorkspace,
   listMyPendingWorkspaceRequests as apiListMyPendingWorkspaceRequests,
   getWorkspacePublicKeys as apiGetWorkspacePublicKeys,
+  requestWorkspaceKey as apiRequestWorkspaceKey,
+  listWorkspaceKeyRequests as apiListWorkspaceKeyRequests,
   recoverWorkspaceKeyHex as apiRecoverWorkspaceKeyHex,
   recoverWorkspaceKeyFromRecord as apiRecoverWorkspaceKeyFromRecord,
   getWorkspaceKeyRecord as apiGetWorkspaceKeyRecord,
@@ -47,6 +49,16 @@ const provisionPending = reactive(new Set());
 // share the workspace key with them; persisted so the settings notice can say
 // so instead of only logging.
 const refusedDeviceKeys = reactive(new Set());
+// Workspaces whose key this device could not recover and for which a key
+// request was queued. One request per workspace per session: the server
+// dedupes by (account, device) and clears it when an envelope lands, and the
+// normal workspace fetch cadence retries a failed ask. No timer, no loop.
+const waitingForKeyIds = reactive(new Set());
+const keyRequestsSent = new Set();
+// Holder-side pending requests by workspace id, as the server returned them.
+// A request stays here until the server clears it (provisioned pair, removal,
+// rotation), so a device with no public key stays visible instead of vanishing.
+const pendingKeyRequests = reactive(new Map());
 
 let fetchController = null;
 let fetchInFlight = null;
@@ -66,6 +78,9 @@ export function resetWorkspaceModuleState() {
   provisionFailures.clear();
   provisionPending.clear();
   refusedDeviceKeys.clear();
+  waitingForKeyIds.clear();
+  keyRequestsSent.clear();
+  pendingKeyRequests.clear();
   resetWorkspaceKeyRotationState();
   fetchController = null;
   fetchInFlight = null;
@@ -325,6 +340,14 @@ export function useCloudWorkspaces() {
       try {
         const raw = await apiGetWorkspaces({ baseUrl: activeBaseUrl(), signal: fetchController.signal });
         workspaces.value = normalizeWorkspaceList(raw);
+        // A workspace that left the list (removed, deleted) can no longer be
+        // waiting on a grant; its request is gone server-side too.
+        for (const id of waitingForKeyIds) {
+          if (!workspaces.value.some((ws) => ws.id === id)) waitingForKeyIds.delete(id);
+        }
+        for (const id of pendingKeyRequests.keys()) {
+          if (!workspaces.value.some((ws) => ws.id === id)) pendingKeyRequests.delete(id);
+        }
         // Durable shared mark: the Rust push path must know a workspace has
         // peers before it decides how to seal note payloads, even offline.
         const sharedFlags = useStorage();
@@ -343,6 +366,10 @@ export function useCloudWorkspaces() {
         await registerCloudWorkspaces(workspaces.value);
         await ensureDeviceKeyRegistered();
         await recoverDeviceWorkspaceKeys();
+        // A member with a KEM identity but no envelope asks a holder for one.
+        // Recovery just ran, so anything recoverable is already cached and
+        // only genuinely keyless workspaces queue a request.
+        await requestMissingWorkspaceKeys();
         await backfillVaultWrappedKeys();
         await backfillAccountVaultKeyParams();
         // New fetch epoch: recovery already re-checked last epoch's retryable
@@ -550,6 +577,21 @@ export function useCloudWorkspaces() {
     return null;
   });
 
+  // Requester-facing: this device asked for the workspace key and a holder has
+  // not granted it yet. Carries the workspace name so the notice can say which
+  // workspace it is waiting on instead of a generic "not synced".
+  const waitingForKey = computed(() =>
+    [...waitingForKeyIds].map((id) => ({
+      id,
+      name: workspaces.value.find((ws) => ws.id === id)?.name || '',
+    }))
+  );
+  const pendingKeyRequestCount = computed(() => {
+    let total = 0;
+    for (const requests of pendingKeyRequests.values()) total += requests.length;
+    return total;
+  });
+
   // Wrap the workspace key for every (user, device) the server reports as
   // missing one. Only a device that already holds the plaintext key can wrap
   // it, so this runs on a key-holding member (owner/admin/editor).
@@ -617,6 +659,117 @@ export function useCloudWorkspaces() {
     provisionFailures.delete(`ws:${workspaceId}`);
     provisionPending.delete(`ws:${workspaceId}`);
     return recipients.length;
+  }
+
+  // Ask once per keyless member workspace. Role is not checked: any member
+  // without the key is stuck, and only a holder can answer. A successful ask
+  // arms `waitingForKey`; a failed one is forgotten so the next fetch retries.
+  async function requestMissingWorkspaceKeys() {
+    if (!isAuthenticated.value) return;
+    const candidates = workspaces.value.filter(
+      (ws) => ws?.id && !ws.local && !getCachedWorkspaceKey(ws.id)
+    );
+    for (const ws of candidates) {
+      if (keyRequestsSent.has(ws.id)) {
+        waitingForKeyIds.add(ws.id);
+        continue;
+      }
+      keyRequestsSent.add(ws.id);
+      try {
+        const res = await apiRequestWorkspaceKey(ws.id, { baseUrl: activeBaseUrl() });
+        if (res?.requested) waitingForKeyIds.add(ws.id);
+        else waitingForKeyIds.delete(ws.id);
+      } catch (err) {
+        keyRequestsSent.delete(ws.id);
+        console.warn(
+          `[useCloudWorkspaces] could not request the workspace key for ${ws.id}:`,
+          err?.message || err
+        );
+      }
+    }
+  }
+
+  // A request is granted only for a (account, device) the server still lists a
+  // wrap-able public key for and that holds no envelope yet. Removed members
+  // are absent from public-keys, so their stale request can never be wrapped.
+  function matchRequestedDevices(requests, collaborators) {
+    const bySlot = new Map();
+    for (const c of collaborators || []) {
+      if (!c?.userId || !c?.kemPublicKey) continue;
+      bySlot.set(`${c.userId}:${c.deviceId || 'default'}`, c);
+    }
+    const matched = [];
+    const seen = new Set();
+    for (const req of requests || []) {
+      if (!req?.accountId) continue;
+      const slot = `${req.accountId}:${req.deviceId || 'default'}`;
+      const device = bySlot.get(slot);
+      if (!device || device.hasEnvelope !== false || seen.has(slot)) continue;
+      seen.add(slot);
+      matched.push(device);
+    }
+    return matched;
+  }
+
+  function dedupeTargets(targets) {
+    const seen = new Set();
+    return (targets || []).filter((c) => {
+      if (!c?.userId || !c?.kemPublicKey) return false;
+      const slot = `${c.userId}:${c.deviceId || 'default'}`;
+      if (seen.has(slot)) return false;
+      seen.add(slot);
+      return true;
+    });
+  }
+
+  async function fetchKeyRequests(workspaceId) {
+    const requests = await apiListWorkspaceKeyRequests(workspaceId, {
+      baseUrl: activeBaseUrl(),
+    });
+    pendingKeyRequests.set(workspaceId, requests);
+    return requests;
+  }
+
+  // Explicit "Grant access": bypasses the failure markers on purpose (the user
+  // asked), wraps exactly the requested devices that can still receive a key,
+  // then refreshes the list so granted requests disappear and the rest stay.
+  async function grantPendingKeyRequests(workspaceId = null) {
+    const ids = workspaceId ? [workspaceId] : [...pendingKeyRequests.keys()];
+    let granted = 0;
+    for (const id of ids) {
+      const ws = workspaces.value.find((w) => w.id === id);
+      if (!ws || ws.local || !['owner', 'admin', 'editor'].includes(ws.role)) continue;
+      if (!getCachedWorkspaceKey(id)) continue;
+      try {
+        const collaborators = await apiGetWorkspacePublicKeys(id, {
+          baseUrl: activeBaseUrl(),
+        });
+        const requests = await fetchKeyRequests(id);
+        const missing = dedupeTargets(matchRequestedDevices(requests, collaborators));
+        if (missing.length > 0) granted += await provisionMissingDevices(id, missing);
+        if (requests.length > 0) await fetchKeyRequests(id);
+      } catch (err) {
+        console.warn(
+          `[useCloudWorkspaces] could not grant key requests for ${id}:`,
+          err?.message || err
+        );
+      }
+    }
+    return granted;
+  }
+
+  // Read-only refresh for a surface that shows the pending count (settings).
+  async function refreshPendingKeyRequests(workspaceId) {
+    if (!workspaceId) return [];
+    try {
+      return await fetchKeyRequests(workspaceId);
+    } catch (err) {
+      console.warn(
+        `[useCloudWorkspaces] could not load key requests for ${workspaceId}:`,
+        err?.message || err
+      );
+      return pendingKeyRequests.get(workspaceId) || [];
+    }
   }
 
   // A workspace created here starts with an account-level envelope, and a
@@ -814,6 +967,8 @@ export function useCloudWorkspaces() {
           const recovered = await apiRecoverWorkspaceKeyFromRecord(ws, identity);
           if (recovered) {
             provisionPending.delete(`ws:${ws.id}`);
+            waitingForKeyIds.delete(ws.id);
+            keyRequestsSent.delete(ws.id);
             await repairMetaRoomJoin(ws.id, recovered);
           }
         } catch (err) {
@@ -910,24 +1065,54 @@ export function useCloudWorkspaces() {
             && c?.hasEnvelope === false
             && !provisionFailures.has(`${ws.id}:${c.userId}:${c.deviceId || 'default'}`)
         );
-        if (pending.length === 0) continue;
-        const hadPendingMarker = provisionPending.has(`ws:${ws.id}`);
-        try {
-          await provisionMissingDevices(ws.id, pending);
-          // A no-usable-envelope pass just parked a retryable marker: skip any
-          // later duplicate entry for this workspace in the same pass.
-          if (!hadPendingMarker && provisionPending.has(`ws:${ws.id}`)) {
-            parkedThisPass.add(ws.id);
+        // Requests queued by keyless member devices. Only the active workspace
+        // is polled: the settings surface shows that one, and a background
+        // workspace gets its turn when the user opens it.
+        let requests = [];
+        const trackRequests = ws.id === activeId.value;
+        if (trackRequests) {
+          try {
+            requests = await fetchKeyRequests(ws.id);
+          } catch (err) {
+            console.warn(
+              `[useCloudWorkspaces] could not load key requests for ${ws.id}:`,
+              err?.message || err
+            );
           }
-        } catch (err) {
-          const msg = err?.message || String(err);
-          console.warn(`[useCloudWorkspaces] failed to provision keys for ${ws.id}:`, msg);
-          for (const c of pending) {
-            provisionFailures.add(`${ws.id}:${c.userId}:${c.deviceId || 'default'}`);
+        }
+        // A requested device that already failed this session is not retried
+        // automatically; "Grant access" is the explicit retry. Removed members
+        // are absent from public-keys, so their request never matches.
+        const requested = trackRequests
+          ? matchRequestedDevices(requests, collaborators).filter(
+              (c) => !provisionFailures.has(`${ws.id}:${c.userId}:${c.deviceId || 'default'}`)
+            )
+          : [];
+        const targets = dedupeTargets([...pending, ...requested]);
+        if (targets.length > 0) {
+          const hadPendingMarker = provisionPending.has(`ws:${ws.id}`);
+          try {
+            await provisionMissingDevices(ws.id, targets);
+            // A no-usable-envelope pass just parked a retryable marker: skip any
+            // later duplicate entry for this workspace in the same pass.
+            if (!hadPendingMarker && provisionPending.has(`ws:${ws.id}`)) {
+              parkedThisPass.add(ws.id);
+            }
+          } catch (err) {
+            const msg = err?.message || String(err);
+            console.warn(`[useCloudWorkspaces] failed to provision keys for ${ws.id}:`, msg);
+            for (const c of targets) {
+              provisionFailures.add(`${ws.id}:${c.userId}:${c.deviceId || 'default'}`);
+            }
+            if (msg.toLowerCase().includes('unwrap') || msg.toLowerCase().includes('decap') || msg.toLowerCase().includes('decrypt')) {
+              provisionFailures.add(`ws:${ws.id}`);
+            }
           }
-          if (msg.toLowerCase().includes('unwrap') || msg.toLowerCase().includes('decap') || msg.toLowerCase().includes('decrypt')) {
-            provisionFailures.add(`ws:${ws.id}`);
-          }
+        }
+        // The server clears requests for provisioned pairs; re-read so a
+        // granted device leaves the list and a keyless one stays visible.
+        if (trackRequests && requests.length > 0) {
+          await fetchKeyRequests(ws.id).catch(() => {});
         }
       } catch (err) {
         console.warn(`[useCloudWorkspaces] failed to check devices for ${ws.id}:`, err?.message);
@@ -957,6 +1142,12 @@ export function useCloudWorkspaces() {
     autoProvisionPendingKeys,
     retryProvisioning,
     provisioningIssue,
+    waitingForKey,
+    pendingKeyRequests,
+    pendingKeyRequestCount,
+    requestMissingWorkspaceKeys,
+    grantPendingKeyRequests,
+    refreshPendingKeyRequests,
     resetWorkspaceModuleState,
     restoreWorkspaceModuleState,
     // The account switch tears the live workspace down itself (it swaps pools

@@ -3,6 +3,8 @@ import { setActivePinia, createPinia } from 'pinia';
 
 const apiGetWorkspaces = vi.fn();
 const apiGetWorkspacePublicKeys = vi.fn();
+const apiRequestWorkspaceKey = vi.fn();
+const apiListWorkspaceKeyRequests = vi.fn();
 const apiRecoverWorkspaceKeyHex = vi.fn();
 const apiRecoverWorkspaceKeyFromRecord = vi.fn();
 const apiProvisionWorkspaceKey = vi.fn();
@@ -27,6 +29,8 @@ vi.mock('@/lib/api/workspaces', () => ({
   joinWorkspace: vi.fn(),
   listMyPendingWorkspaceRequests: vi.fn(),
   getWorkspacePublicKeys: (...args) => apiGetWorkspacePublicKeys(...args),
+  requestWorkspaceKey: (...args) => apiRequestWorkspaceKey(...args),
+  listWorkspaceKeyRequests: (...args) => apiListWorkspaceKeyRequests(...args),
   recoverWorkspaceKeyHex: (...args) => apiRecoverWorkspaceKeyHex(...args),
   recoverWorkspaceKeyFromRecord: (...args) => apiRecoverWorkspaceKeyFromRecord(...args),
   provisionWorkspaceKey: (...args) => apiProvisionWorkspaceKey(...args),
@@ -58,17 +62,22 @@ vi.mock('@/utils/crypto/note-key', () => ({
     JSON.stringify({ v: 1, cur: current, prev: previous }),
 }));
 
-import { useCloudWorkspaces } from '../useCloudWorkspaces.js';
+import { useCloudWorkspaces, resetWorkspaceModuleState } from '../useCloudWorkspaces.js';
 
 const OWNER_WORKSPACE = { id: 'w1', name: 'W', role: 'owner' };
 
 describe('useCloudWorkspaces provisioning issue', () => {
   beforeEach(async () => {
     setActivePinia(createPinia());
+    resetWorkspaceModuleState();
     vi.clearAllMocks();
     localStorage.clear();
     apiGetWorkspaces.mockResolvedValue([]);
     apiGetWorkspacePublicKeys.mockResolvedValue([]);
+    apiRequestWorkspaceKey.mockReset();
+    apiRequestWorkspaceKey.mockResolvedValue({ requested: true, deviceId: 'd1' });
+    apiListWorkspaceKeyRequests.mockReset();
+    apiListWorkspaceKeyRequests.mockResolvedValue([]);
     apiRecoverWorkspaceKeyHex.mockResolvedValue(null);
     apiProvisionWorkspaceKey.mockResolvedValue({});
     apiPublishWorkspaceVaultKeys.mockResolvedValue(null);
@@ -238,5 +247,147 @@ describe('useCloudWorkspaces provisioning issue', () => {
     await cloud.fetchWorkspaces();
 
     expect(apiPublishWorkspaceVaultKeys).not.toHaveBeenCalled();
+  });
+
+  // Requester half: a member whose device has no envelope asks a holder, once
+  // per session, and the notice names the workspace while it waits.
+  it('asks for the key while loading a member workspace it cannot recover', async () => {
+    const cloud = useCloudWorkspaces();
+    apiGetWorkspaces.mockResolvedValue([{ id: 'w6', name: 'Team', role: 'editor' }]);
+    apiRecoverWorkspaceKeyFromRecord.mockResolvedValue(null);
+    apiGetCachedWorkspaceKey.mockReturnValue(null);
+
+    await cloud.fetchWorkspaces();
+
+    expect(apiRequestWorkspaceKey).toHaveBeenCalledTimes(1);
+    expect(apiRequestWorkspaceKey).toHaveBeenCalledWith('w6', { baseUrl: 'https://api.test' });
+    expect(cloud.waitingForKey.value).toEqual([{ id: 'w6', name: 'Team' }]);
+  });
+
+  it('queues at most one key request per device session for a keyless member', async () => {
+    const cloud = useCloudWorkspaces();
+    cloud.workspaces.value = [{ id: 'w1', name: 'Design', role: 'editor' }];
+    apiGetCachedWorkspaceKey.mockReturnValue(null);
+
+    await cloud.requestMissingWorkspaceKeys();
+    await cloud.requestMissingWorkspaceKeys();
+
+    expect(apiRequestWorkspaceKey).toHaveBeenCalledTimes(1);
+    expect(apiRequestWorkspaceKey).toHaveBeenCalledWith('w1', { baseUrl: 'https://api.test' });
+    expect(cloud.waitingForKey.value).toEqual([{ id: 'w1', name: 'Design' }]);
+  });
+
+  it('does not request a key this device can already recover', async () => {
+    const cloud = useCloudWorkspaces();
+    cloud.workspaces.value = [{ id: 'w1', name: 'Design', role: 'editor' }];
+    apiGetCachedWorkspaceKey.mockReturnValue('workspace-key-hex');
+
+    await cloud.requestMissingWorkspaceKeys();
+
+    expect(apiRequestWorkspaceKey).not.toHaveBeenCalled();
+    expect(cloud.waitingForKey.value).toEqual([]);
+  });
+
+  it('retries a failed ask on the next fetch instead of waiting on nothing', async () => {
+    const cloud = useCloudWorkspaces();
+    cloud.workspaces.value = [{ id: 'w1', name: 'Design', role: 'editor' }];
+    apiGetCachedWorkspaceKey.mockReturnValue(null);
+    apiRequestWorkspaceKey
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ requested: true });
+
+    await cloud.requestMissingWorkspaceKeys();
+    expect(cloud.waitingForKey.value).toEqual([]);
+    await cloud.requestMissingWorkspaceKeys();
+
+    expect(apiRequestWorkspaceKey).toHaveBeenCalledTimes(2);
+    expect(cloud.waitingForKey.value).toHaveLength(1);
+  });
+
+  // Holder half: only requested (account, device) pairs that still have a
+  // public key and no envelope are wrapped, then the queue is re-read.
+  it('grants exactly the requested devices with a public key and refreshes the queue', async () => {
+    const cloud = useCloudWorkspaces();
+    cloud.workspaces.value = [OWNER_WORKSPACE];
+    apiGetCachedWorkspaceKey.mockReturnValue('workspace-key-hex');
+    apiGetWorkspacePublicKeys.mockResolvedValue([
+      { userId: 'bob', deviceId: 'd2', kemPublicKey: 'k-bob', hasEnvelope: false },
+      { userId: 'eve', deviceId: 'd3', kemPublicKey: 'k-eve', hasEnvelope: true },
+    ]);
+    apiListWorkspaceKeyRequests
+      .mockResolvedValueOnce([
+        { accountId: 'bob', deviceId: 'd2', username: 'bob' },
+        { accountId: 'eve', deviceId: 'd3', username: 'eve' },
+      ])
+      .mockResolvedValueOnce([{ accountId: 'eve', deviceId: 'd3', username: 'eve' }]);
+
+    await cloud.grantPendingKeyRequests('w1');
+
+    expect(apiProvisionWorkspaceKey).toHaveBeenCalledTimes(1);
+    expect(apiProvisionWorkspaceKey).toHaveBeenCalledWith(
+      'w1',
+      [{ userId: 'bob', deviceId: 'd2', wrappedKey: 'wrapped-key' }],
+      { baseUrl: 'https://api.test' },
+    );
+    expect(apiListWorkspaceKeyRequests).toHaveBeenCalledTimes(2);
+    expect(cloud.pendingKeyRequests.get('w1')).toEqual([
+      { accountId: 'eve', deviceId: 'd3', username: 'eve' },
+    ]);
+  });
+
+  it('keeps a request for a device with no public key visible and grants nothing', async () => {
+    const cloud = useCloudWorkspaces();
+    cloud.workspaces.value = [OWNER_WORKSPACE];
+    apiGetCachedWorkspaceKey.mockReturnValue('workspace-key-hex');
+    apiGetWorkspacePublicKeys.mockResolvedValue([
+      { userId: 'bob', deviceId: 'd2', kemPublicKey: 'k-bob', hasEnvelope: false },
+    ]);
+    apiListWorkspaceKeyRequests.mockResolvedValue([
+      { accountId: 'carol', deviceId: 'd9', username: 'carol' },
+    ]);
+
+    await cloud.grantPendingKeyRequests('w1');
+
+    expect(apiProvisionWorkspaceKey).not.toHaveBeenCalled();
+    expect(cloud.pendingKeyRequests.get('w1')).toEqual([
+      { accountId: 'carol', deviceId: 'd9', username: 'carol' },
+    ]);
+    expect(apiListWorkspaceKeyRequests).toHaveBeenCalledTimes(2);
+  });
+
+  it('never wraps for a removed member whose request outlived the removal', async () => {
+    const cloud = useCloudWorkspaces();
+    cloud.workspaces.value = [OWNER_WORKSPACE];
+    apiGetCachedWorkspaceKey.mockReturnValue('workspace-key-hex');
+    // The removed member is gone from public-keys: nothing to wrap for.
+    apiGetWorkspacePublicKeys.mockResolvedValue([
+      { userId: 'bob', deviceId: 'd2', kemPublicKey: 'k-bob', hasEnvelope: true },
+    ]);
+    apiListWorkspaceKeyRequests.mockResolvedValue([
+      { accountId: 'removed', deviceId: 'd4', username: 'removed' },
+    ]);
+
+    await cloud.grantPendingKeyRequests('w1');
+
+    expect(apiProvisionWorkspaceKey).not.toHaveBeenCalled();
+  });
+
+  it('merges requested devices into the automatic holder pass and refreshes', async () => {
+    const cloud = useCloudWorkspaces();
+    cloud.activeId.value = 'w1';
+    cloud.workspaces.value = [OWNER_WORKSPACE];
+    apiGetCachedWorkspaceKey.mockReturnValue('workspace-key-hex');
+    apiGetWorkspacePublicKeys.mockResolvedValue([
+      { userId: 'bob', deviceId: 'd2', kemPublicKey: 'k-bob', hasEnvelope: false },
+    ]);
+    apiListWorkspaceKeyRequests
+      .mockResolvedValueOnce([{ accountId: 'bob', deviceId: 'd2', username: 'bob' }])
+      .mockResolvedValueOnce([]);
+
+    await cloud.autoProvisionPendingKeys();
+
+    expect(apiProvisionWorkspaceKey).toHaveBeenCalledTimes(1);
+    expect(apiListWorkspaceKeyRequests).toHaveBeenCalledTimes(2);
+    expect(cloud.pendingKeyRequests.get('w1')).toEqual([]);
   });
 });
