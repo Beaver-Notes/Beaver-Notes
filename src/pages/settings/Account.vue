@@ -12,7 +12,7 @@
         data-testid="account-manager-active"
         class="flex flex-wrap items-center gap-3 px-4 py-3.5"
       >
-        <ui-user-avatar :name="displayName" :size="40" class="shrink-0" />
+        <ui-user-avatar :name="displayName" :src="accountImageUrl" :size="40" class="shrink-0" />
         <div class="min-w-[10rem] flex-1">
           <div class="flex flex-wrap items-center gap-2">
             <p
@@ -37,11 +37,10 @@
               {{ accountStore.profile.email }}
             </template>
             <template v-if="accountStore.profile?.createdAt">
-              ·
-              {{ translations.account?.memberSince || 'Member since' }}
+              ({{ translations.account?.memberSince || 'Member since' }}
               {{
                 new Date(accountStore.profile.createdAt).toLocaleDateString()
-              }}
+              }})
             </template>
           </p>
         </div>
@@ -52,6 +51,43 @@
           <ui-button @click="handleSignOut">
             {{ translations.account?.signOut || 'Sign out' }}
           </ui-button>
+        </div>
+        <div class="flex w-full flex-wrap items-center gap-2">
+          <input
+            ref="accountImageInput"
+            type="file"
+            accept="image/*"
+            class="hidden"
+            data-testid="account-image-input"
+            @change="handleAccountImageChange"
+          />
+          <button
+            type="button"
+            class="motion-press inline-flex min-h-11 items-center rounded-lg border border-neutral-200 px-3 text-xs font-medium text-neutral-600 transition-colors hover:bg-neutral-100 disabled:opacity-50 md:min-h-8 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+            :disabled="accountImageBusy"
+            data-testid="account-image-change"
+            @click="accountImageInput?.click()"
+          >
+            {{ accountImageBusy ? 'Updating…' : 'Change image' }}
+          </button>
+          <button
+            v-if="accountImageUrl"
+            type="button"
+            class="motion-press inline-flex min-h-11 items-center rounded-lg border border-neutral-200 px-3 text-xs font-medium text-neutral-600 transition-colors hover:bg-neutral-100 disabled:opacity-50 md:min-h-8 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+            :disabled="accountImageBusy"
+            data-testid="account-image-remove"
+            @click="removeAccountImage"
+          >
+            Remove image
+          </button>
+          <p
+            v-if="accountImageError"
+            class="text-xs text-red-500"
+            role="alert"
+            data-testid="account-image-error"
+          >
+            {{ accountImageError }}
+          </p>
         </div>
       </div>
 
@@ -133,7 +169,7 @@
         class="flex items-center gap-3 px-4 py-3.5"
       >
         <button
-          class="focus-visible:outline-none focus-visible:ring-2 ring-secondary flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left"
+          class="focus-visible:outline-hidden focus-visible:ring-2 ring-secondary flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left"
           :data-testid="
             acct.id === activeAccountId
               ? 'account-manager-active'
@@ -143,6 +179,7 @@
         >
           <ui-user-avatar
             :name="accountLabel(acct)"
+            :src="accountImageFor(acct)"
             :size="40"
             :class="acct.id === activeAccountId ? 'ring-2 ring-primary' : ''"
           />
@@ -160,7 +197,7 @@
             <span
               class="mt-0.5 block truncate text-xs leading-relaxed text-neutral-500 dark:text-neutral-400"
             >
-              {{ planLabel(accountPlan(acct)) }} · {{ acct.serverUrl }}
+              {{ planLabel(accountPlan(acct)) }}, {{ acct.serverUrl }}
             </span>
           </span>
           <v-remixicon
@@ -172,7 +209,7 @@
         </button>
 
         <button
-          class="focus-visible:outline-none focus-visible:ring-2 ring-secondary shrink-0 rounded-md px-2 py-1 text-xs font-medium text-neutral-500 transition-colors hover:text-red-500 dark:text-neutral-400 dark:hover:text-red-400"
+          class="focus-visible:outline-hidden focus-visible:ring-2 ring-secondary shrink-0 rounded-md px-2 py-1 text-xs font-medium text-neutral-500 transition-colors hover:text-red-500 dark:text-neutral-400 dark:hover:text-red-400"
           @click="promptSignOutAccount(acct)"
         >
           {{ translations.account?.signOut || 'Sign out' }}
@@ -182,7 +219,7 @@
       <!-- Add account -->
       <div v-if="accounts.length" class="px-4 py-3.5">
         <button
-          class="focus-visible:outline-none focus-visible:ring-2 ring-secondary flex items-center gap-2 rounded-lg text-sm font-medium text-primary"
+          class="focus-visible:outline-hidden focus-visible:ring-2 ring-secondary flex items-center gap-2 rounded-lg text-sm font-medium text-primary"
           @click="addAccount"
         >
           <v-remixicon name="riAddLine" size="16" />
@@ -192,40 +229,39 @@
     </settings-group>
 
     <!-- ───────────── Anonymous / adding account ───────────── -->
-    <section v-if="accountStore.isAnonymous || addingAccount">
-      <ui-card padding="p-0">
-        <div class="px-6 pb-6 pt-5">
-          <!-- Back -->
+    <!-- Signed out is a settings page, not a dialog inside one: no card, no
+         modal chrome, no mascot — heading, one line, fields. -->
+    <section v-if="accountStore.isAnonymous || addingAccount" class="w-full max-w-md">
+      <div>
+          <!-- Back within the auth flow. On phones Settings' own header back
+               already owns this edge, so only one back control is shown. -->
           <button
             v-if="authView !== 'welcome'"
             type="button"
-            class="focus-visible:outline-none focus-visible:ring-2 ring-secondary -ml-1 mb-2 flex items-center gap-1 rounded text-xs font-medium text-neutral-500 hover:text-primary dark:text-neutral-400"
+            class="mobile:hidden mb-4 inline-flex h-9 items-center gap-1.5 rounded-xl border border-neutral-200/80 bg-white px-3 text-[13px] font-medium text-neutral-600 shadow-[var(--shadow-sm)] transition hover:text-neutral-900 active:scale-95 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:text-neutral-50"
             @click="goBack"
           >
-            <v-remixicon name="riArrowLeftSLine" size="16" />
+            <v-remixicon name="riArrowLeftSLine" size="18" />
             {{ translations.account?.back || 'Back' }}
           </button>
-          <div v-else class="h-5" />
 
-          <!-- Header -->
-          <div class="flex flex-col items-center text-center">
-            <ui-beaver-character
-              :class="authView === 'welcome' ? 'w-20' : 'w-12'"
-            />
+          <!-- Header: left-aligned, the same heading the rest of Settings uses. -->
+          <div class="text-left">
             <h3
-              class="mt-3 text-base font-semibold text-neutral-900 dark:text-neutral-100"
+              class="text-[22px] font-semibold tracking-[-0.01em] text-neutral-900 dark:text-neutral-100"
             >
               {{ authTitle }}
             </h3>
             <p
-              class="mt-1 max-w-xs text-xs leading-relaxed text-neutral-500 dark:text-neutral-400"
+              v-if="authSubtitle"
+              class="mt-1 max-w-sm text-[13px] leading-relaxed text-neutral-500 dark:text-neutral-400"
             >
               {{ authSubtitle }}
             </p>
           </div>
 
           <!-- Welcome -->
-          <div v-if="authView === 'welcome'" class="mt-6 flex flex-col gap-2">
+          <div v-if="authView === 'welcome'" class="mt-6 flex flex-col gap-2.5">
             <ui-button
               variant="primary"
               class="w-full"
@@ -239,7 +275,7 @@
             <button
               v-if="addingAccount"
               type="button"
-              class="focus-visible:outline-none focus-visible:ring-2 ring-secondary mt-2 self-center rounded text-xs font-medium text-neutral-500 hover:text-primary dark:text-neutral-400"
+              class="focus-visible:outline-hidden focus-visible:ring-2 ring-secondary mt-2 self-center rounded text-xs font-medium text-neutral-500 hover:text-primary dark:text-neutral-400"
               @click="cancelAddAccount"
             >
               {{ translations.account?.cancel || 'Cancel' }}
@@ -249,7 +285,7 @@
           <!-- Sign in -->
           <div
             v-else-if="authView === 'signin'"
-            class="mt-6 flex flex-col gap-2"
+            class="mt-6 flex flex-col gap-3"
           >
             <template v-if="method === 'passkey'">
               <ui-button
@@ -296,7 +332,7 @@
               </ui-button>
               <button
                 type="button"
-                class="focus-visible:outline-none focus-visible:ring-2 ring-secondary self-center rounded text-xs text-neutral-500 hover:text-primary dark:text-neutral-400"
+                class="focus-visible:outline-hidden focus-visible:ring-2 ring-secondary self-center rounded text-xs text-neutral-500 hover:text-primary dark:text-neutral-400"
                 @click="openForgot"
               >
                 {{ tr.forgotPassword || 'Forgot password?' }}
@@ -307,7 +343,7 @@
           <!-- Create account -->
           <div
             v-else-if="authView === 'create'"
-            class="mt-6 flex flex-col gap-2"
+            class="mt-6 flex flex-col gap-3"
           >
             <template v-if="method === 'passkey'">
               <ui-input
@@ -370,7 +406,7 @@
           <!-- Forgot password -->
           <div
             v-else-if="authView === 'forgot'"
-            class="mt-6 flex flex-col gap-2"
+            class="mt-6 flex flex-col gap-3"
           >
             <ui-input
               v-model="forgotEmail"
@@ -406,7 +442,7 @@
               (authView === 'signin' || authView === 'create')
             "
             type="button"
-            class="focus-visible:outline-none focus-visible:ring-2 ring-secondary mt-4 block w-full rounded text-center text-xs font-medium text-primary hover:underline"
+            class="focus-visible:outline-hidden focus-visible:ring-2 ring-secondary mt-4 block w-full rounded text-center text-xs font-medium text-primary hover:underline"
             @click="method = method === 'passkey' ? 'password' : 'passkey'"
           >
             {{
@@ -425,7 +461,6 @@
             {{ accountStore.error }}
           </ui-status-text>
         </div>
-      </ui-card>
     </section>
 
     <!-- ───────────── Signed in ───────────── -->
@@ -708,7 +743,7 @@
             {{ translations.account?.devices || 'Your devices' }}
           </h2>
           <button
-            class="focus-visible:outline-none focus-visible:ring-2 ring-secondary rounded text-xs font-semibold text-primary hover:underline"
+            class="focus-visible:outline-hidden focus-visible:ring-2 ring-secondary rounded text-xs font-semibold text-primary hover:underline"
             @click="refreshDevices"
           >
             {{ translations.settings?.syncNow || 'Refresh' }}
@@ -763,7 +798,7 @@
               >
                 {{ platformLabel(entry.platform) }}
                 <template v-if="entry.lastSeen"
-                  >· {{ fmtLastSeen(entry.lastSeen) }}</template
+                  >({{ fmtLastSeen(entry.lastSeen) }})</template
                 >
               </p>
             </div>
@@ -786,16 +821,25 @@
         <settings-row
           control-id="account-export"
           :label="translations.account?.exportData || 'Export account data'"
-          :description="
-            translations.account?.exportDataBody ||
-            'Download a copy of your account information.'
-          "
         >
+          <template #description>
+            {{
+              translations.account?.exportDataBody ||
+              'Download a copy of your account information.'
+            }}
+            <span
+              v-if="exportAccountDisabledHint"
+              data-testid="account-export-policy-hint"
+              class="mt-0.5 block text-amber-700 dark:text-amber-300"
+            >
+              {{ exportAccountDisabledHint }}
+            </span>
+          </template>
           <ui-button
             variant="secondary"
             :loading="accountExportBusy"
-            :disabled="accountExportBusy"
-            @click="exportAccountData"
+            :disabled="accountExportBusy || !!exportAccountDisabledHint"
+            @click="handleOpenAccountExport"
           >
             <v-remixicon name="riDownloadLine" />
             {{ translations.account?.export || 'Export' }}
@@ -843,6 +887,14 @@
                   prepend-icon="riServerLine"
                   :placeholder="defaultServerUrl"
                 />
+                <ui-status-text
+                  v-if="accountStore.error"
+                  tone="error"
+                  role="alert"
+                  class="px-0.5"
+                >
+                  {{ accountStore.error }}
+                </ui-status-text>
                 <div class="flex flex-wrap justify-end gap-2">
                   <ui-button @click="showServerUrlEditor = false">
                     {{ translations.dialog?.cancel || 'Cancel' }}
@@ -885,17 +937,76 @@
               {{ translations.account?.deleteAccount || 'Delete account' }}
             </ui-button>
           </div>
-          <div v-else class="mt-3 flex flex-col gap-2">
-            <ui-input
-              v-model="deletePassword"
-              :password="true"
-              prepend-icon="riLockPasswordLine"
-              class="w-full"
-              :placeholder="
-                translations.account?.confirmPasswordPlaceholder || 'Password'
-              "
-              @keyup.enter="confirmDeleteAccount"
-            />
+          <div v-else class="mt-3 flex flex-col gap-3">
+            <div
+              v-if="deletionLoading"
+              class="text-xs text-neutral-500 dark:text-neutral-400"
+            >
+              {{ translations.account?.loadingDeletionOptions || 'Loading your workspaces…' }}
+            </div>
+            <template v-else-if="deletionPreview">
+              <p
+                v-if="deletionPreview.pendingDeletion"
+                class="text-xs leading-relaxed text-red-800/70 dark:text-red-200/70"
+              >
+                {{
+                  translations.account?.deletionPending ||
+                  'A deletion request is already pending for this account.'
+                }}
+              </p>
+              <div
+                v-for="workspace in deletionPreview.workspaces"
+                :key="workspace.id"
+                class="flex flex-col gap-1"
+              >
+                <span class="text-xs font-medium text-neutral-700 dark:text-neutral-200">
+                  {{ workspaceLabel(workspace) }}
+                </span>
+                <ui-select
+                  v-model="deletionChoices[workspace.id]"
+                  class="w-full"
+                  :disabled="deletionPreview.pendingDeletion"
+                  :aria-label="workspaceLabel(workspace)"
+                >
+                  <option value="" disabled>
+                    {{ translations.account?.chooseWorkspaceAction || 'Choose what happens to this workspace' }}
+                  </option>
+                  <option value="delete">
+                    {{ translations.account?.deleteWorkspace || 'Delete workspace and its notes' }}
+                  </option>
+                  <option
+                    v-for="member in workspace.members"
+                    :key="member.id"
+                    :value="member.id"
+                  >
+                    {{
+                      (translations.account?.transferWorkspaceTo || 'Transfer ownership to {name}')
+                        .replace('{name}', member.username || member.id)
+                    }}
+                    ({{ member.role }})
+                  </option>
+                </ui-select>
+              </div>
+              <p
+                v-if="!deletionPreview.workspaces.length"
+                class="text-xs text-neutral-500 dark:text-neutral-400"
+              >
+                {{
+                  translations.account?.noOwnedWorkspaces ||
+                  'You do not own any workspaces, so there is nothing to transfer.'
+                }}
+              </p>
+              <ui-input
+                v-model="deletePassword"
+                :password="true"
+                prepend-icon="riLockPasswordLine"
+                class="w-full"
+                :placeholder="
+                  translations.account?.confirmPasswordPlaceholder || 'Password'
+                "
+                @keyup.enter="confirmDeleteAccount"
+              />
+            </template>
             <div class="flex justify-end gap-2">
               <ui-button @click="cancelDeleteAccount">
                 {{ translations.dialog?.cancel || 'Cancel' }}
@@ -903,7 +1014,7 @@
               <ui-button
                 variant="danger"
                 :loading="accountStore.busy"
-                :disabled="accountStore.busy"
+                :disabled="!canConfirmDeleteAccount || accountStore.busy"
                 @click="confirmDeleteAccount"
               >
                 {{
@@ -1067,6 +1178,164 @@
           </ui-card>
         </div>
       </ui-modal>
+
+      <!-- Account export dialog -->
+      <ui-modal
+        v-model="exportDialogOpen"
+        content-class="max-w-lg"
+        icon="riDownloadLine"
+        :title="translations.account?.exportData || 'Export account data'"
+      >
+        <div class="space-y-5">
+          <section>
+            <div class="mb-2 flex items-center justify-between gap-2">
+              <p
+                class="text-xs font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400"
+              >
+                {{ translations.account?.workspaces || 'Workspaces' }}
+              </p>
+              <button
+                type="button"
+                class="text-xs font-medium text-primary hover:underline"
+                @click="toggleAllExportWorkspaces"
+              >
+                {{
+                  allExportWorkspacesChecked
+                    ? translations.account?.none || 'None'
+                    : translations.account?.all || 'All'
+                }}
+              </button>
+            </div>
+            <div
+              v-if="exportWorkspaces.length"
+              class="max-h-44 space-y-2 overflow-y-auto pr-1"
+            >
+              <label
+                v-for="workspace in exportWorkspaces"
+                :key="workspace.id"
+                class="flex cursor-pointer items-center gap-2.5 rounded-lg px-1 py-1.5 text-sm text-neutral-700 hover:bg-neutral-50 dark:text-neutral-300 dark:hover:bg-neutral-800"
+              >
+                <ui-checkbox v-model="workspace.checked" />
+                <span class="min-w-0 flex-1 truncate">{{ workspace.name }}</span>
+              </label>
+            </div>
+            <p
+              v-else
+              class="text-xs text-neutral-500 dark:text-neutral-400"
+            >
+              {{
+                translations.account?.noWorkspacesFound ||
+                'No workspaces found on this device.'
+              }}
+            </p>
+          </section>
+
+          <section>
+            <p
+              class="mb-2 text-xs font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400"
+            >
+              {{ translations.account?.exportFormats || 'Formats' }}
+            </p>
+            <div class="grid grid-cols-2 gap-2.5">
+              <label class="flex cursor-pointer items-center gap-2.5 text-sm text-neutral-700 dark:text-neutral-300">
+                <ui-checkbox v-model="exportFormats.markdown" />
+                Markdown
+              </label>
+              <label class="flex cursor-pointer items-center gap-2.5 text-sm text-neutral-700 dark:text-neutral-300">
+                <ui-checkbox v-model="exportFormats.json" />
+                JSON
+              </label>
+              <label class="flex cursor-pointer items-center gap-2.5 text-sm text-neutral-700 dark:text-neutral-300">
+                <ui-checkbox v-model="exportFormats.html" />
+                HTML
+              </label>
+              <label class="flex cursor-pointer items-center gap-2.5 text-sm text-neutral-700 dark:text-neutral-300">
+                <ui-checkbox v-model="exportFormats.backup" />
+                {{ translations.account?.beaverBackup || 'Beaver backup' }}
+              </label>
+            </div>
+            <p
+              class="mt-2 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400"
+            >
+              {{
+                translations.account?.exportFormatsHint ||
+                'JSON also includes your server account details. The backup is a full local snapshot and can be large.'
+              }}
+            </p>
+          </section>
+
+          <ui-status-text
+            v-if="exportStatus"
+            size="xs"
+            :tone="
+              exportSummary && !exportSummary.skipped.length
+                ? 'success'
+                : exportStatus.startsWith('Saved')
+                  ? 'warning'
+                  : 'error'
+            "
+            role="status"
+          >
+            {{ exportStatus }}
+          </ui-status-text>
+
+          <div
+            v-if="exportSummary"
+            class="rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2.5 text-xs leading-relaxed text-neutral-600 dark:border-neutral-700 dark:bg-neutral-800/50 dark:text-neutral-300"
+            data-testid="account-export-summary"
+          >
+            <p>
+              {{ exportSummary.notes }} note(s),
+              {{ exportSummary.markdownFiles }} Markdown,
+              {{ exportSummary.htmlFiles }} HTML,
+              {{ exportSummary.attachments }} attachment(s)
+              <template v-if="exportSummary.serverManifest"> (server details)</template>
+              <template v-if="exportSummary.backupFiles">
+                ({{ exportSummary.backupFiles }} backup file(s))
+              </template>
+            </p>
+            <template v-if="exportSummary.skipped.length">
+              <p class="mt-1.5 font-medium text-amber-700 dark:text-amber-300">
+                {{ translations.account?.exportSkipped || 'Skipped' }}:
+              </p>
+              <ul class="mt-1 list-disc space-y-0.5 pl-4">
+                <li
+                  v-for="(item, index) in exportSummary.skipped.slice(0, 8)"
+                  :key="index"
+                >
+                  {{ item.kind }}
+                  <template v-if="item.title"> ({{ item.title }})</template>
+                  <template v-else-if="item.ref"> ({{ item.ref }})</template>
+                  ({{ item.reason }})
+                </li>
+              </ul>
+              <p v-if="exportSummary.skipped.length > 8" class="mt-1">
+                +{{ exportSummary.skipped.length - 8 }} more (see
+                export-summary.json in the zip)
+              </p>
+            </template>
+          </div>
+
+          <div class="flex justify-end gap-2">
+            <ui-button
+              :disabled="accountExportBusy"
+              @click="exportDialogOpen = false"
+            >
+              {{ translations.dialog?.close || 'Close' }}
+            </ui-button>
+            <ui-button
+              variant="primary"
+              :loading="accountExportBusy"
+              :disabled="!exportReady || accountExportBusy"
+              data-testid="account-export-run"
+              @click="runAccountExport"
+            >
+              <v-remixicon name="riFolderOpenLine" />
+              {{ translations.account?.chooseFolderExport || 'Choose folder & export' }}
+            </ui-button>
+          </div>
+        </div>
+      </ui-modal>
     </section>
   </div>
 </template>
@@ -1077,10 +1346,22 @@ import { useRoute, useRouter } from 'vue-router';
 import { useDialog } from '@/lib/dialog';
 import { useTranslations } from '@/composable/useTranslations';
 import { useSettingsAccount } from '@/composable/useSettingsAccount';
+import { useAccountAvatarUrls } from '@/composable/useAccountAvatarUrls';
 import { signOutAccount, switchAccount } from '@/composable/useAccountAuth';
 import { getActiveAccountId, listAccounts } from '@/lib/accounts-index';
 import { useAccountStore } from '@/store/account';
+import { policyState } from '@/store/policy';
+import {
+  getEffectivePolicyValue,
+  policyRestrictionHint,
+} from '@/lib/policy-cache';
 import { PLAN_NAMES, planLabel, planLimitsText } from '@/lib/api/types';
+import {
+  getAccountImageObjectUrl,
+  uploadAccountImage,
+  deleteAccountImage,
+} from '@/lib/api/images';
+import { prepareImage } from '@/utils/images/prepareImage';
 import {
   generateRecoveryCode as apiGenerateRecoveryCode,
   requestEmailVerification as apiRequestEmailVerification,
@@ -1119,6 +1400,31 @@ export default {
     }
     const accountStore = useAccountStore();
     const account = useSettingsAccount({ dialog, translations });
+    const exportAccountDisabledHint = computed(() =>
+      getEffectivePolicyValue(policyState.effective, 'security.allowExport') ===
+      false
+        ? policyRestrictionHint(
+            policyState.effective,
+            'security.allowExport',
+            'Export is disabled.'
+          )
+        : ''
+    );
+    async function handleOpenAccountExport() {
+      if (exportAccountDisabledHint.value) return;
+      return account.openAccountExport();
+    }
+    const allExportWorkspacesChecked = computed(
+      () =>
+        account.exportWorkspaces.value.length > 0 &&
+        account.exportWorkspaces.value.every((workspace) => workspace.checked)
+    );
+    function toggleAllExportWorkspaces() {
+      const next = !allExportWorkspacesChecked.value;
+      for (const workspace of account.exportWorkspaces.value) {
+        workspace.checked = next;
+      }
+    }
     const unifiedDevices = computed(() => {
       const rows = [];
       const seen = new Set();
@@ -1233,6 +1539,68 @@ export default {
     const displayName = computed(
       () => accountStore.profile?.username || accountStore.profile?.email || '',
     );
+    const accountImageInput = ref(null);
+    const accountImageUrl = ref('');
+    const accountImageBusy = ref(false);
+    const accountImageError = ref('');
+    const profileId = computed(
+      () => accountStore.profile?.id || accountStore.activeAccount?.id || getActiveAccountId() || null,
+    );
+    async function loadAccountImage({ force = false } = {}) {
+      const id = profileId.value;
+      if (!id) {
+        accountImageUrl.value = '';
+        return;
+      }
+      try {
+        const url = await getAccountImageObjectUrl(id, {
+          baseUrl: accountStore.serverUrl,
+          accountId: id,
+          force,
+        });
+        accountImageUrl.value = url || '';
+      } catch {
+        accountImageUrl.value = '';
+      }
+    }
+    async function applyAccountImageFile(file) {
+      if (!file) return;
+      accountImageBusy.value = true;
+      accountImageError.value = '';
+      try {
+        const { blob } = await prepareImage(file);
+        await uploadAccountImage(blob, { baseUrl: accountStore.serverUrl });
+        await loadAccountImage({ force: true });
+      } catch (err) {
+        accountImageError.value = err?.message || 'Could not update the profile image.';
+      } finally {
+        accountImageBusy.value = false;
+      }
+    }
+    function handleAccountImageChange(event) {
+      const file = event?.target?.files?.[0] || null;
+      if (event?.target) event.target.value = '';
+      void applyAccountImageFile(file);
+    }
+    async function removeAccountImage() {
+      if (accountImageBusy.value) return;
+      accountImageBusy.value = true;
+      accountImageError.value = '';
+      try {
+        await deleteAccountImage({ baseUrl: accountStore.serverUrl });
+        await loadAccountImage({ force: true });
+      } catch (err) {
+        accountImageError.value = err?.message || 'Could not remove the profile image.';
+      } finally {
+        accountImageBusy.value = false;
+      }
+    }
+    onMounted(() => {
+      void loadAccountImage();
+    });
+    watch(profileId, () => {
+      void loadAccountImage();
+    });
     const forgotEmail = ref('');
     const forgotBusy = ref(false);
     const forgotMessage = ref('');
@@ -1632,6 +2000,16 @@ export default {
         ? accounts.value
         : accounts.value.filter((acct) => acct.id !== activeAccountId.value),
     );
+    const { urls: accountAvatarUrls } = useAccountAvatarUrls(
+      () => visibleAccounts.value.map((acct) => acct.id),
+      { baseUrl: () => accountStore.serverUrl },
+    );
+    function accountImageFor(acct) {
+      if (acct?.id && acct.id === activeAccountId.value && accountImageUrl.value) {
+        return accountImageUrl.value;
+      }
+      return (acct?.id && accountAvatarUrls[acct.id]) || '';
+    }
 
     // "This device" badge on the devices list (async — resolved in onMounted).
     const thisDeviceId = ref(null);
@@ -1656,7 +2034,7 @@ export default {
     const planDescription = computed(() => {
       const limits = planLimitsText(accountStore.planLimits);
       return limits
-        ? `${planLabel(accountStore.plan)} · ${limits}`
+        ? `${planLabel(accountStore.plan)} (${limits})`
         : planLabel(accountStore.plan);
     });
 
@@ -1762,12 +2140,18 @@ export default {
       planLabel,
       planLimitsText,
       planDescription,
+      exportAccountDisabledHint,
+      handleOpenAccountExport,
+      allExportWorkspacesChecked,
+      toggleAllExportWorkspaces,
       accountStore,
       passkeysAvailable,
       addingAccount,
       accounts,
       activeAccountId,
       visibleAccounts,
+      accountAvatarUrls,
+      accountImageFor,
       thisDeviceId,
       accountLabel,
       accountInitial,
@@ -1785,6 +2169,12 @@ export default {
       storageWarningDismissed,
       emailBannerDismissed,
       displayName,
+      accountImageInput,
+      accountImageUrl,
+      accountImageBusy,
+      accountImageError,
+      handleAccountImageChange,
+      removeAccountImage,
       goToSecurity,
       importVaultDialog,
       forgotEmail,
@@ -1811,6 +2201,7 @@ export default {
       billingSuccess,
       upgradeDescription,
       storageUsedPercent,
+      hasCloudStorage,
       storageNearLimit,
       openPaywall,
       devMode,
@@ -1834,6 +2225,7 @@ export default {
 </script>
 
 <style scoped>
+@reference '../../assets/css/tailwind.css';
 .section-label {
   @apply mb-2.5 px-1 text-sm font-semibold text-neutral-600 dark:text-neutral-300;
 }

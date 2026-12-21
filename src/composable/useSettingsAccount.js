@@ -1,9 +1,12 @@
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useAccountStore } from '@/store/account';
 import { PLAN_NAMES } from '@/lib/api/types';
-import { DEFAULT_SERVER_URL, setSetting } from '@/lib/settings';
+import { DEFAULT_SERVER_URL, validateSetting } from '@/lib/settings-schema';
+import { errorMessage } from '@/lib/tauri/errors';
+import { useSettingsStore } from '@/store/settings';
 import { useAccountAuth } from '@/composable/useAccountAuth';
-import { updateUsername as apiUpdateUsername, getAccountExport } from '@/lib/api/account';
+import { updateUsername as apiUpdateUsername, getAccountDeletionPreview } from '@/lib/api/account';
+import { useWorkspaceStore } from '@/store/workspace';
 import { logger } from '@/utils/logger';
 import { localNoteCount } from '@/utils/notes/local-note-count.js';
 import { getWsSync } from '@/lib/sync/ws-sync.js';
@@ -21,6 +24,9 @@ export function useSettingsAccount({ dialog, translations }) {
   const draftServerUrl = ref(accountStore.serverUrl);
   const deletingAccount = ref(false);
   const deletePassword = ref('');
+  const deletionPreview = ref(null);
+  const deletionChoices = ref({});
+  const deletionLoading = ref(false);
   const editingUsername = ref(false);
   const draftUsername = ref('');
   const sessions = ref([]);
@@ -45,11 +51,24 @@ export function useSettingsAccount({ dialog, translations }) {
 
   async function saveServerUrl() {
     const next = (draftServerUrl.value || '').trim() || defaultServerUrl;
-    if (!accountStore.setServerUrl(next)) {
+    if (!validateSetting('beaverAccountServerUrl', next)) {
       accountStore.setError('Server URL must start with http:// or https://.');
       return;
     }
-    await setSetting('beaverAccountServerUrl', accountStore.serverUrl);
+    accountStore.setError('');
+    // Persist first: the runtime reads the settings store, so a rejected write
+    // must not have moved the URL the API client and relay use.
+    const settingsStore = useSettingsStore();
+    try {
+      await settingsStore.set('beaverAccountServerUrl', next);
+    } catch (err) {
+      const message = errorMessage(err) || 'Could not save the server URL.';
+      accountStore.setError(message);
+      logger.warn('[settings] account serverUrl save failed:', message);
+      return;
+    }
+    const savedUrl = settingsStore.values.beaverAccountServerUrl;
+    accountStore.setServerUrl(savedUrl);
     // The account record captured the old URL at sign-in and activateAccount
     // restores it on restart, which would 401 the account off the new server;
     // keep the per-account record in step. (No active account: the store
@@ -57,7 +76,7 @@ export function useSettingsAccount({ dialog, translations }) {
     await accountStore
       .persistActiveAccount({
         id: accountStore.activeAccountId,
-        serverUrl: accountStore.serverUrl,
+        serverUrl: savedUrl,
       })
       .catch((e) =>
         logger.warn('[settings] account serverUrl patch failed:', e)
@@ -460,16 +479,74 @@ export function useSettingsAccount({ dialog, translations }) {
     });
   }
 
-  function openDeleteAccount() {
+  function workspaceLabel(workspace) {
+    const local = useWorkspaceStore().workspaces.find((w) => w.id === workspace.id);
+    return local?.name || workspace.id;
+  }
+
+  function resetDeletionState() {
+    deletingAccount.value = false;
+    deletePassword.value = '';
+    deletionPreview.value = null;
+    deletionChoices.value = {};
+    deletionLoading.value = false;
+  }
+
+  async function openDeleteAccount() {
     clearError();
     deletePassword.value = '';
+    deletionPreview.value = null;
+    deletionChoices.value = {};
     deletingAccount.value = true;
+    deletionLoading.value = true;
+    try {
+      const preview = await getAccountDeletionPreview({ baseUrl: activeBaseUrl() });
+      deletionPreview.value = preview;
+      const choices = {};
+      for (const workspace of preview.workspaces || []) {
+        // Never preselect deleting notes: a workspace with no other member is
+        // the only case where deletion is the sole possible action.
+        choices[workspace.id] = workspace.members?.length ? '' : 'delete';
+      }
+      deletionChoices.value = choices;
+    } catch (err) {
+      accountStore.setError(
+        err?.message ||
+          translations.value.account?.deletionLoadError ||
+          'Could not load deletion options.',
+      );
+      deletingAccount.value = false;
+    } finally {
+      deletionLoading.value = false;
+    }
   }
 
   function cancelDeleteAccount() {
-    deletingAccount.value = false;
-    deletePassword.value = '';
+    resetDeletionState();
   }
+
+  const deletionActions = computed(() => {
+    const actions = [];
+    for (const workspace of deletionPreview.value?.workspaces || []) {
+      const choice = deletionChoices.value[workspace.id];
+      if (!choice) return null;
+      if (choice === 'delete') {
+        actions.push({ workspaceId: workspace.id, action: 'delete' });
+      } else {
+        actions.push({ workspaceId: workspace.id, action: 'transfer', newOwnerId: choice });
+      }
+    }
+    return actions;
+  });
+
+  const canConfirmDeleteAccount = computed(
+    () =>
+      Boolean(deletePassword.value) &&
+      !deletionLoading.value &&
+      Boolean(deletionPreview.value) &&
+      !deletionPreview.value.pendingDeletion &&
+      deletionActions.value !== null,
+  );
 
   async function confirmDeleteAccount() {
     clearError();
@@ -480,10 +557,31 @@ export function useSettingsAccount({ dialog, translations }) {
       );
       return;
     }
+    if (!deletionPreview.value) {
+      accountStore.setError(
+        translations.value.account?.deletionLoadError ||
+          'Could not load deletion options.',
+      );
+      return;
+    }
+    if (deletionPreview.value.pendingDeletion) {
+      accountStore.setError(
+        translations.value.account?.deletionPending ||
+          'A deletion request is already pending for this account.',
+      );
+      return;
+    }
+    const actions = deletionActions.value;
+    if (!actions) {
+      accountStore.setError(
+        translations.value.account?.deletionActionRequired ||
+          'Choose what happens to each workspace you own.',
+      );
+      return;
+    }
     try {
-      await auth.deleteAccount(deletePassword.value);
-      deletingAccount.value = false;
-      deletePassword.value = '';
+      await auth.deleteAccount(deletePassword.value, actions);
+      resetDeletionState();
     } catch {
       // error already on the store
     }
@@ -553,21 +651,106 @@ export function useSettingsAccount({ dialog, translations }) {
   }
 
   const accountExportBusy = ref(false);
-  async function exportAccountData() {
-    if (accountExportBusy.value) return;
-    accountExportBusy.value = true;
+  const exportDialogOpen = ref(false);
+  const exportWorkspaces = ref([]);
+  const exportFormats = ref({
+    markdown: true,
+    json: true,
+    html: false,
+    backup: false,
+  });
+  const exportStatus = ref('');
+  const exportSummary = ref(null);
+  const exportReady = computed(
+    () =>
+      exportWorkspaces.value.some((workspace) => workspace.checked) &&
+      Object.values(exportFormats.value).some(Boolean)
+  );
+
+  async function openAccountExport() {
     clearError();
+    exportStatus.value = '';
+    exportSummary.value = null;
+    exportFormats.value = {
+      markdown: true,
+      json: true,
+      html: false,
+      backup: false,
+    };
+    let list = [];
     try {
-      const data = await getAccountExport({ baseUrl: activeBaseUrl() });
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `beaver-account-export-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+      const { useWorkspaceStore } = await import('@/store/workspace');
+      list = (useWorkspaceStore().workspaces || []).map((workspace) => ({
+        id: workspace.id,
+        name: workspace.name || workspace.id,
+      }));
+      if (!list.length) {
+        const { listLocalWorkspaces } = await import('@/lib/native/workspaces');
+        list = ((await listLocalWorkspaces()) || [])
+          .filter((workspace) => workspace?.id)
+          .map((workspace) => ({
+            id: workspace.id,
+            name: workspace.name || workspace.id,
+          }));
+      }
     } catch (err) {
-      accountStore.setError(err?.message || 'Failed to export account data');
+      logger.warn('[settings] workspace list for export failed:', err?.message);
+    }
+    exportWorkspaces.value = list.map((workspace) => ({
+      ...workspace,
+      checked: true,
+    }));
+    exportDialogOpen.value = true;
+  }
+
+  const exportPhaseLabels = {
+    reading: 'Reading notes…',
+    server: 'Fetching account data…',
+    backup: 'Creating backup…',
+    building: 'Building archive…',
+    writing: 'Saving archive…',
+  };
+
+  async function runAccountExport() {
+    if (accountExportBusy.value || !exportReady.value) return;
+    accountExportBusy.value = true;
+    exportStatus.value = '';
+    exportSummary.value = null;
+    try {
+      const { chooseAccountExportFolder, exportAccountDataToFolder } =
+        await import('@/utils/export/account-export.js');
+      const dir = await chooseAccountExportFolder(
+        translations.value.account?.exportData || 'Export account data'
+      );
+      if (!dir) return;
+      let activeWorkspaceId = '';
+      try {
+        const { useWorkspaceStore } = await import('@/store/workspace');
+        activeWorkspaceId = useWorkspaceStore().activeId || '';
+      } catch {
+        // No workspace store: every workspace goes through the stored-meta path.
+      }
+      const summary = await exportAccountDataToFolder({
+        dir,
+        workspaceIds: exportWorkspaces.value
+          .filter((workspace) => workspace.checked)
+          .map((workspace) => workspace.id),
+        workspaces: exportWorkspaces.value.map(({ id, name }) => ({ id, name })),
+        formats: { ...exportFormats.value },
+        baseUrl: activeBaseUrl(),
+        activeWorkspaceId,
+        onProgress: ({ phase }) => {
+          exportStatus.value = exportPhaseLabels[phase] || 'Exporting…';
+        },
+      });
+      exportSummary.value = summary;
+      exportStatus.value = summary.skipped.length
+        ? `Saved ${summary.fileName} with ${summary.skipped.length} item(s) skipped.`
+        : `Saved ${summary.fileName}.`;
+    } catch (err) {
+      exportStatus.value =
+        errorMessage(err) || err?.message || 'Failed to export account data';
+      logger.warn('[settings] account export failed:', exportStatus.value);
     } finally {
       accountExportBusy.value = false;
     }
@@ -593,6 +776,11 @@ export function useSettingsAccount({ dialog, translations }) {
     defaultServerUrl,
     deletingAccount,
     deletePassword,
+    deletionPreview,
+    deletionChoices,
+    deletionLoading,
+    canConfirmDeleteAccount,
+    workspaceLabel,
     saveServerUrl,
     resetServerUrl,
     handleSignInWithPassword,
@@ -616,7 +804,14 @@ export function useSettingsAccount({ dialog, translations }) {
     loadingSessions,
     loadSessions,
     revokeSession,
-    exportAccountData,
+    openAccountExport,
+    runAccountExport,
+    exportDialogOpen,
+    exportWorkspaces,
+    exportFormats,
+    exportStatus,
+    exportSummary,
+    exportReady,
     accountExportBusy,
   };
 }
