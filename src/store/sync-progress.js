@@ -61,6 +61,12 @@ const STATUS_TAXONOMY = {
     tone: 'action',
     text: 'Workspace storage is full — free space or upgrade to sync.',
   },
+  // Pushes are refused until the owner device finishes seeding; the next
+  // tick after seeding succeeds, so this is transient, not an alarm.
+  'not-initialized': {
+    tone: 'transient',
+    text: 'Waiting for this workspace to finish setting up…',
+  },
   // A sync folder carries no workspace identity, so it belongs to one account.
   'folder-owned-by-other-account': {
     tone: 'action',

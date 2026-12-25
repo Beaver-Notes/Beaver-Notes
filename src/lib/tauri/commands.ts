@@ -80,6 +80,7 @@ const commandAliases = {
   'sync:registerSharedKey': 'sync_register_shared_key',
   'sync:registerSharedKeys': 'sync_register_shared_keys',
   'sync:expectSharedNote': 'sync_expect_shared_note',
+  'sync:expectedSharedNotes': 'sync_expected_shared_notes',
   'sync:clearSharedKeys': 'sync_clear_shared_keys',
   'sync:cloud-note': 'sync_cloud_note',
   'sync:registerSharedNoteLocation': 'sync_register_shared_note_location',

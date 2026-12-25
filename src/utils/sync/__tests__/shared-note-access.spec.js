@@ -52,6 +52,12 @@ describe('shared note access', () => {
     expect(data.n1.access).toBeUndefined();
     expect(resolveNoteWorkspaceId('n1', 'active')).toBe('active');
     expect(isSharedNote('n1')).toBe(false);
+    // Rust's persisted "awaiting a shared key" mark must be released too, or
+    // the push loop defers this note on every tick forever.
+    expect(registered).toContainEqual([
+      'sync:expectSharedNote',
+      { noteId: 'n1', expected: false },
+    ]);
   });
 
   it('is a no-op when the list is unchanged', async () => {

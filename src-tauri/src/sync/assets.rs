@@ -33,6 +33,8 @@ use crate::shared::{
 };
 
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
+/// Consecutive failed legacy-repair runs before dead-lettering (marker set).
+const REPAIR_MAX_FAILED_RUNS: u32 = 5;
 
 /// Single local asset root and the JS legacy encrypted-file suffix (mirrors
 /// `ASSET_TYPES` / `ENCRYPTED_ASSET_EXT` in `src/utils/sync/constants.js`).
@@ -666,8 +668,32 @@ pub(crate) struct PresignedUrl {
 }
 
 #[derive(Deserialize)]
+struct AssetListItem {
+    key: String,
+    #[serde(default)]
+    version: i64,
+}
+
+#[derive(Deserialize)]
 struct AssetListResp {
     keys: Option<Vec<String>>,
+    #[serde(default)]
+    assets: Vec<AssetListItem>,
+}
+
+fn asset_version_key(flat_key: &str) -> String {
+    format!("sync:cloud:assetver:{flat_key}")
+}
+
+fn store_asset_version(pool: &DbPool, flat_key: &str, version: i64) {
+    if version > 0 {
+        let _ = crate::db::db_set(
+            pool,
+            &asset_version_key(flat_key),
+            &version.to_string(),
+            None,
+        );
+    }
 }
 
 #[derive(Deserialize)]
@@ -684,12 +710,25 @@ fn asset_url_path(flat_key: &str) -> String {
 /// List stored asset keys. `GET /assets`; a 404 is an empty listing. Transient
 /// failures retry twice (2s, 4s) then surface, unlike the JS which swallowed
 /// the third failure.
-pub(crate) async fn list_remote_assets(client: &CloudClient) -> Result<Vec<String>, CloudFail> {
+pub(crate) async fn list_remote_assets_with_versions(
+    client: &CloudClient,
+) -> Result<(Vec<String>, HashMap<String, i64>), CloudFail> {
     let mut attempt = 0u32;
     loop {
         match client.get_json_opt::<AssetListResp>("/assets").await {
-            Ok(Some(resp)) => return Ok(resp.keys.unwrap_or_default()),
-            Ok(None) => return Ok(Vec::new()),
+            Ok(Some(resp)) => {
+                let mut versions = HashMap::new();
+                for item in &resp.assets {
+                    if item.version > 0 {
+                        versions.insert(item.key.clone(), item.version);
+                    }
+                }
+                let keys = resp
+                    .keys
+                    .unwrap_or_else(|| resp.assets.into_iter().map(|a| a.key).collect());
+                return Ok((keys, versions));
+            }
+            Ok(None) => return Ok((Vec::new(), HashMap::new())),
             Err(e) if attempt >= 2 || !matches!(e, CloudFail::Typed(_)) => return Err(e),
             Err(_) => {
                 tokio::time::sleep(Duration::from_secs(2 * (attempt as u64 + 1))).await;
@@ -697,6 +736,12 @@ pub(crate) async fn list_remote_assets(client: &CloudClient) -> Result<Vec<Strin
             }
         }
     }
+}
+
+pub(crate) async fn list_remote_assets(client: &CloudClient) -> Result<Vec<String>, CloudFail> {
+    list_remote_assets_with_versions(client)
+        .await
+        .map(|(keys, _)| keys)
 }
 
 /// Encrypt-then-`PUT` one asset. A 413 means the server rejected it for size,
@@ -710,7 +755,9 @@ pub(crate) async fn upload_asset(
     note_id: &str,
     data: &[u8],
 ) -> Result<(), CloudFail> {
-    upload_asset_ws(client, key, shared_keys, flat_key, note_id, data, None).await
+    upload_asset_ws(client, key, shared_keys, flat_key, note_id, data, None)
+        .await
+        .map(|_| ())
 }
 
 /// [`upload_asset`] with an optional workspace id, sent as `x-workspace-id` so
@@ -724,7 +771,7 @@ async fn upload_asset_ws(
     note_id: &str,
     data: &[u8],
     workspace_id: Option<&str>,
-) -> Result<(), CloudFail> {
+) -> Result<Option<i64>, CloudFail> {
     // Seal under the key-migration read barrier: the key is read and the
     // ciphertext produced in one guarded span (finding C2).
     let encrypted = {
@@ -733,11 +780,17 @@ async fn upload_asset_ws(
         seal_asset_for_upload(&app_key, shared_keys, note_id, flat_key, data)
             .map_err(CloudFail::Fatal)?
     };
-    let status = client
+    let (status, body) = client
         .put_bytes_with_status(&asset_url_path(flat_key), encrypted, workspace_id)
         .await?;
-    if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE || status.is_success() {
-        return Ok(());
+    if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+        return Ok(None);
+    }
+    if status.is_success() {
+        let version = serde_json::from_slice::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| v.get("version").and_then(|x| x.as_i64()));
+        return Ok(version);
     }
     Err(CloudFail::Fatal(AppError::Other(format!(
         "sync: cloud request failed with status {status}"
@@ -768,6 +821,18 @@ pub(crate) fn build_batch_payload(
     }))?)
 }
 
+#[derive(Deserialize)]
+struct BatchUploadResult {
+    key: Option<String>,
+    version: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct BatchUploadResp {
+    #[serde(default)]
+    results: Vec<BatchUploadResult>,
+}
+
 async fn post_batch(
     client: &CloudClient,
     path: &str,
@@ -775,7 +840,7 @@ async fn post_batch(
     shared_keys: &HashMap<String, Vec<[u8; 32]>>,
     items: &[(String, String, Vec<u8>)],
     workspace_id: Option<&str>,
-) -> Result<(), CloudFail> {
+) -> Result<HashMap<String, i64>, CloudFail> {
     // Encrypt under the key-migration read barrier (finding C2), then send.
     let payload = {
         let _barrier = write_barrier();
@@ -784,8 +849,16 @@ async fn post_batch(
     };
     let body: serde_json::Value = serde_json::from_slice(&payload)
         .map_err(|e| CloudFail::Fatal(AppError::Serialization(e.to_string())))?;
-    let _: serde_json::Value = client.post_json(path, &body).await?;
-    Ok(())
+    let resp: BatchUploadResp = client.post_json(path, &body).await?;
+    let mut versions = HashMap::new();
+    for r in resp.results {
+        if let (Some(k), Some(v)) = (r.key, r.version) {
+            if v > 0 {
+                versions.insert(k, v);
+            }
+        }
+    }
+    Ok(versions)
 }
 
 pub(crate) async fn batch_upload_assets(
@@ -794,7 +867,7 @@ pub(crate) async fn batch_upload_assets(
     shared_keys: &HashMap<String, Vec<[u8; 32]>>,
     items: &[(String, String, Vec<u8>)],
     workspace_id: Option<&str>,
-) -> Result<(), CloudFail> {
+) -> Result<HashMap<String, i64>, CloudFail> {
     post_batch(
         client,
         "/assets/batch",
@@ -812,7 +885,9 @@ pub(crate) async fn seed_batch_upload_assets(
     shared_keys: &HashMap<String, Vec<[u8; 32]>>,
     items: &[(String, String, Vec<u8>)],
 ) -> Result<(), CloudFail> {
-    post_batch(client, "/assets/seed-batch", key, shared_keys, items, None).await
+    post_batch(client, "/assets/seed-batch", key, shared_keys, items, None)
+        .await
+        .map(|_| ())
 }
 
 /// Fetch one asset's raw bytes. A 404 or empty body is `None`; a 429/5xx
@@ -1464,6 +1539,68 @@ fn assets_ready(status: &str, documents: &[serde_json::Value]) -> bool {
 /// (`src/utils/sync/transports/cloud.js:1211`), minus tombstones and the JS
 /// 413-halving / 429-backoff loops (the transport retries what it retries and
 /// the scheduler re-runs next tick).
+/// Decide which local assets must be re-downloaded because a peer replaced
+/// the same deterministic key with newer bytes. Existing local files baseline
+/// to the current manifest version; an advanced version forces a download and
+/// teaches `referenced` the filename so the hashed key can be materialized.
+fn detect_asset_replacements(
+    workspace_id: &str,
+    remote: &[(String, AssetKey)],
+    local: &[(String, String)],
+    live: &HashSet<String>,
+    remote_versions: &HashMap<String, i64>,
+    referenced: &mut HashMap<String, HashSet<String>>,
+    get_stored: impl Fn(&str) -> Option<i64>,
+    _set_stored: impl FnMut(&str, i64),
+) -> HashSet<(String, String)> {
+    let mut local_keys: HashMap<String, (String, String)> = HashMap::new();
+    for (note_id, filename) in local {
+        if !live.contains(note_id) {
+            continue;
+        }
+        if let Ok(flat) = encode_asset_key(ASSET_TYPE, workspace_id, note_id, filename) {
+            local_keys.insert(flat, (note_id.clone(), filename.clone()));
+        }
+    }
+    let mut forced: HashSet<(String, String)> = HashSet::new();
+    for (flat_key, decoded) in remote {
+        if decoded.ty != ASSET_TYPE
+            || !decoded.hashed_filename
+            || decoded.workspace_id.as_deref() != Some(workspace_id)
+            || !live.contains(&decoded.note_id)
+        {
+            continue;
+        }
+        let Some((note_id, filename)) = local_keys.get(flat_key) else {
+            continue;
+        };
+        let Some(version) = remote_versions.get(flat_key).copied().filter(|v| *v > 0) else {
+            continue;
+        };
+        match get_stored(flat_key) {
+            // No local version baseline (upgrade/restored DB): fetch the
+            // authoritative bytes once rather than trusting a potentially
+            // stale local copy; download_missing stores the version after.
+            None => {
+                forced.insert((note_id.clone(), filename.clone()));
+                referenced
+                    .entry(note_id.clone())
+                    .or_default()
+                    .insert(filename.clone());
+            }
+            Some(v) if v < version => {
+                forced.insert((note_id.clone(), filename.clone()));
+                referenced
+                    .entry(note_id.clone())
+                    .or_default()
+                    .insert(filename.clone());
+            }
+            _ => {}
+        }
+    }
+    forced
+}
+
 pub(crate) async fn sync_cloud_assets(
     app: &AppHandle,
     workspace_id: &str,
@@ -1533,7 +1670,7 @@ pub(crate) async fn sync_cloud_assets(
     // stays unset if any upload fails, so the next sync retries.
     repair_legacy_shared_assets(app, &client, &key, &shared, workspace_id, &base, &pool).await?;
 
-    let remote_list = list_remote_assets(&client).await?;
+    let (remote_list, remote_versions) = list_remote_assets_with_versions(&client).await?;
     let remote: Vec<(String, AssetKey)> = remote_list
         .iter()
         .filter_map(|k| decode_asset_key_with(k, &app_key, &shared).map(|d| (k.clone(), d)))
@@ -1543,6 +1680,7 @@ pub(crate) async fn sync_cloud_assets(
         let pool = pool.clone();
         let base = base.clone();
         let workspace_id = workspace_id.to_string();
+        let remote_versions = remote_versions.clone();
         tokio::task::spawn_blocking(move || -> Result<Vec<AssetOp>, AppError> {
             let live = live_note_ids(&pool)?;
             let local = walk_local_assets(&base)?;
@@ -1560,9 +1698,29 @@ pub(crate) async fn sync_cloud_assets(
             // they cannot resolve now, so scanning for them every tick would
             // burn the whole vault forever on one stale attachment.
             let skip = unresolved_scan_skip(&workspace_id, &remote, &live);
-            let (referenced, failed) =
+            let (mut referenced, failed) =
                 referenced_assets(&pool, &remote, &local, &live, &workspace_id, app_key, &skip)?;
             record_unresolved_assets(&workspace_id, &failed);
+            // Same-key replacement detection: a peer overwrote an asset under
+            // the same deterministic key (the filename hash is content-blind).
+            // Baseline existing local files to the current manifest version;
+            // when the manifest advances past our stored version, force a
+            // download so both devices converge on the replacement bytes.
+            let forced = detect_asset_replacements(
+                &workspace_id,
+                &remote,
+                &local,
+                &live,
+                &remote_versions,
+                &mut referenced,
+                |flat_key| {
+                    crate::db::db_get(&pool, &asset_version_key(flat_key), None)
+                        .ok()
+                        .flatten()
+                        .and_then(|s| s.trim().parse::<i64>().ok())
+                },
+                |flat_key, version| store_asset_version(&pool, flat_key, version),
+            );
             let encode =
                 |ws: &str, note: &str, file: &str| encode_asset_key(ASSET_TYPE, ws, note, file);
             plan_asset_ops(
@@ -1573,7 +1731,12 @@ pub(crate) async fn sync_cloud_assets(
                 &deleted,
                 &referenced,
                 encode,
-                |note_id, name| base.join(note_id).join(name).is_file(),
+                |note_id, name| {
+                    if forced.contains(&(note_id.to_string(), name.to_string())) {
+                        return false;
+                    }
+                    base.join(note_id).join(name).is_file()
+                },
             )
         })
         .await
@@ -1646,8 +1809,16 @@ pub(crate) async fn sync_cloud_assets(
             .map_err(CloudFail::Fatal)?;
     }
 
-    transferred +=
-        upload_batches(&client, &key, &shared, &base, Some(workspace_id), uploads).await?;
+    transferred += upload_batches(
+        &client,
+        &key,
+        &shared,
+        &base,
+        Some(workspace_id),
+        uploads,
+        &pool,
+    )
+    .await?;
     {
         let state = app.state::<AppState>();
         transferred += download_missing(
@@ -1659,6 +1830,8 @@ pub(crate) async fn sync_cloud_assets(
             &expected,
             &base,
             downloads,
+            &pool,
+            &remote_versions,
         )
         .await?;
     }
@@ -1678,6 +1851,7 @@ async fn upload_batches(
     base: &Path,
     workspace_id: Option<&str>,
     uploads: Vec<(String, String, String)>,
+    pool: &DbPool,
 ) -> Result<u64, CloudFail> {
     let mut batches: Vec<Vec<(String, String, Vec<u8>)>> = Vec::new();
     let mut current: Vec<(String, String, Vec<u8>)> = Vec::new();
@@ -1722,7 +1896,12 @@ async fn upload_batches(
     let mut uploaded = 0u64;
     for batch in batches {
         match batch_upload_assets(client, key, shared_keys, &batch, workspace_id).await {
-            Ok(()) => uploaded += batch.len() as u64,
+            Ok(versions) => {
+                uploaded += batch.len() as u64;
+                for (flat_key, version) in versions {
+                    store_asset_version(pool, &flat_key, version);
+                }
+            }
             Err(CloudFail::Unauthorized) => return Err(CloudFail::Unauthorized),
             Err(e) => {
                 crate::rs_log!(
@@ -1742,7 +1921,12 @@ async fn upload_batches(
                     )
                     .await
                     {
-                        Ok(()) => uploaded += 1,
+                        Ok(version) => {
+                            uploaded += 1;
+                            if let Some(v) = version {
+                                store_asset_version(pool, flat_key, v);
+                            }
+                        }
                         Err(CloudFail::Unauthorized) => return Err(CloudFail::Unauthorized),
                         Err(e) => crate::rs_log!(
                             "[sync::assets] individual upload failed {flat_key}: {}",
@@ -1765,7 +1949,12 @@ async fn upload_batches(
         )
         .await
         {
-            Ok(()) => uploaded += 1,
+            Ok(version) => {
+                uploaded += 1;
+                if let Some(v) = version {
+                    store_asset_version(pool, &flat_key, v);
+                }
+            }
             Err(CloudFail::Unauthorized) => return Err(CloudFail::Unauthorized),
             Err(e) => {
                 crate::rs_log!(
@@ -1792,6 +1981,8 @@ async fn download_missing(
     expected_shared: &HashSet<String>,
     base: &Path,
     downloads: Vec<(String, String, String)>,
+    pool: &DbPool,
+    remote_versions: &HashMap<String, i64>,
 ) -> Result<u64, CloudFail> {
     if downloads.is_empty() {
         return Ok(0);
@@ -1932,6 +2123,9 @@ async fn download_missing(
                 }
             }
         }
+        if let Some(version) = remote_versions.get(&flat_key).copied() {
+            store_asset_version(pool, &flat_key, version);
+        }
         downloaded += 1;
     }
     if skipped_needs_key > 0 {
@@ -1962,6 +2156,7 @@ async fn repair_legacy_shared_assets(
         return Ok(());
     }
     let marker = format!("asset_shared_repair_v1:{workspace_id}");
+    let failures_key = format!("asset_shared_repair_failures:{workspace_id}");
     let settings_pool = {
         let state = app.state::<AppState>();
         let guard = state
@@ -2017,6 +2212,7 @@ async fn repair_legacy_shared_assets(
 
     let mut repaired = 0usize;
     let mut failed = 0usize;
+    let mut throttled: Option<CloudFail> = None;
     for (note_id, filename, data) in files {
         let flat_key = encode_asset_key(ASSET_TYPE, workspace_id, &note_id, &filename)
             .map_err(CloudFail::Fatal)?;
@@ -2031,27 +2227,68 @@ async fn repair_legacy_shared_assets(
         )
         .await
         {
-            Ok(()) => repaired += 1,
+            Ok(_) => repaired += 1,
             Err(e) => {
                 failed += 1;
                 crate::rs_log!(
                     "[sync::assets] legacy shared repair failed {flat_key}: {}",
                     fail_str(&e)
                 );
+                // Hammering a throttled server per-asset only earns more
+                // 429s: bail and let the scheduler back off; the marker
+                // stays unset so the repair resumes next cycle.
+                if matches!(e, CloudFail::Typed(SyncError::Throttled)) {
+                    throttled = Some(e);
+                    break;
+                }
             }
         }
     }
     if failed == 0 {
         let marker_pool = settings_pool;
-        tokio::task::spawn_blocking(move || crate::db::db_set(&marker_pool, &marker, "1", None))
-            .await
-            .map_err(|e| CloudFail::Fatal(AppError::Other(e.to_string())))?
-            .map_err(CloudFail::Fatal)?;
+        tokio::task::spawn_blocking(move || {
+            crate::db::db_set(&marker_pool, &marker, "1", None)?;
+            crate::db::db_delete(&marker_pool, &failures_key)
+        })
+        .await
+        .map_err(|e| CloudFail::Fatal(AppError::Other(e.to_string())))?
+        .map_err(CloudFail::Fatal)?;
+    } else if throttled.is_none() {
+        // Dead-letter budget: a repair run that keeps failing per-asset
+        // (decrypt/seal errors, not throttling) must not retry every tick
+        // forever. After REPAIR_MAX_FAILED_RUNS consecutive failed runs,
+        // set the done-marker and stop; a future repair version can re-arm.
+        let budget_pool = settings_pool.clone();
+        let budget_marker = marker.clone();
+        let budget_key = failures_key.clone();
+        let runs = tokio::task::spawn_blocking(move || {
+            let count: u32 = crate::db::db_get(&budget_pool, &budget_key, None)?
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0)
+                + 1;
+            if count >= REPAIR_MAX_FAILED_RUNS {
+                crate::db::db_set(&budget_pool, &budget_marker, "1", None)?;
+            } else {
+                crate::db::db_set(&budget_pool, &budget_key, &count.to_string(), None)?;
+            }
+            Ok::<u32, AppError>(count)
+        })
+        .await
+        .map_err(|e| CloudFail::Fatal(AppError::Other(e.to_string())))?
+        .map_err(CloudFail::Fatal)?;
+        if runs >= REPAIR_MAX_FAILED_RUNS {
+            crate::rs_log!(
+                "[sync::assets] legacy shared asset repair giving up after {runs} failed runs (dead-letter)"
+            );
+        }
     }
     if repaired > 0 || failed > 0 {
         crate::rs_log!(
             "[sync::assets] legacy shared asset repair: {repaired} re-uploaded, {failed} failed"
         );
+    }
+    if let Some(e) = throttled {
+        return Err(e);
     }
     Ok(())
 }
@@ -2948,6 +3185,58 @@ mod tests {
         assert_eq!(local_asset_name("a.png.enc"), "a.png");
         assert_eq!(local_asset_name("a.png"), "a.png");
         assert_eq!(local_asset_name("archive.enc.zip"), "archive.enc.zip");
+    }
+
+    #[test]
+    fn detects_same_key_replacement_from_manifest_version() {
+        let workspace = "ws-1";
+        let note = "note-1";
+        let filename = "report.pdf";
+        let flat = encode_asset_key(ASSET_TYPE, workspace, note, filename).unwrap();
+        let decoded = decode_asset_key(&flat).unwrap();
+        let remote = vec![(flat.clone(), decoded)];
+        let local = vec![(note.to_string(), filename.to_string())];
+        let live: HashSet<String> = [note.to_string()].into_iter().collect();
+        let mut versions = HashMap::new();
+        versions.insert(flat.clone(), 200i64);
+        let stored = std::cell::RefCell::new(HashMap::new());
+        let mut referenced: HashMap<String, HashSet<String>> = HashMap::new();
+        // First observation with no local version baseline forces one download.
+        let forced = detect_asset_replacements(
+            workspace,
+            &remote,
+            &local,
+            &live,
+            &versions,
+            &mut referenced,
+            |k| stored.borrow().get(k).copied(),
+            |k, v| {
+                stored.borrow_mut().insert(k.to_string(), v);
+            },
+        );
+        assert!(forced.contains(&(note.to_string(), filename.to_string())));
+        assert!(referenced.get(note).unwrap().contains(filename));
+        // After download stores the version, a newer manifest version forces again.
+        stored.borrow_mut().insert(flat.clone(), 200);
+        versions.insert(flat.clone(), 300);
+        let forced = detect_asset_replacements(
+            workspace,
+            &remote,
+            &local,
+            &live,
+            &versions,
+            &mut referenced,
+            |k| stored.borrow().get(k).copied(),
+            |k, v| {
+                stored.borrow_mut().insert(k.to_string(), v);
+            },
+        );
+        assert!(forced.contains(&(note.to_string(), filename.to_string())));
+        assert_eq!(
+            stored.borrow().get(&flat).copied(),
+            Some(200),
+            "caller stores version after download"
+        );
     }
 
     #[test]

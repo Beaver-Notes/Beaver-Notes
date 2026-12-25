@@ -344,16 +344,23 @@ fn validate_backup_db(path: &Path, label: &str) -> Result<(), AppError> {
 /// (DELETE + INSERT SELECT per table inside one transaction).
 fn import_db(pool: &crate::db::DbPool, src: &Path) -> Result<(), AppError> {
     let conn = pool.get().map_err(|e| AppError::Other(e.to_string()))?;
-    // Finding 8: the swap below rewrites `kv`, which holds the per-note cloud
-    // push sequence (`sync:cloud:wseq:<note>`) the server dedupes on. Restoring
-    // older numbers makes every later push reuse recorded sequence numbers —
-    // the server drops them as duplicates while the ack still advances the
-    // cursor, so post-restore edits silently never reach peers. Capture the
-    // live cursors first and restore the per-key maximum inside the same
-    // transaction (values are plaintext device cursors, written without a key).
-    let live_wseq: Vec<(String, String)> = {
+    // Finding 8 + restore row churn: the swap below rewrites `kv`, which holds
+    // the per-note cloud push sequence (`sync:cloud:wseq:<note>`), push cursor
+    // (`sync:cloud:pushed`), snapshot generation (`sync:gen`) and the key-ring
+    // bookkeeping that decides whether a note's checkpoint is rewound. Keep
+    // live values for those keys so restoring an older backup does not make
+    // the client re-publish rows the server already has (2 extra rows per note
+    // in the restore test). The pull checkpoint is deliberately NOT preserved:
+    // keeping the live checkpoint would hide server edits newer than the
+    // backup; the backup checkpoint makes the next pull catch the note up.
+    let live_sync_kv: Vec<(String, String)> = {
         let mut stmt = conn
-            .prepare("SELECT key, value FROM kv WHERE key LIKE 'sync:cloud:wseq:%'")
+            .prepare(
+                "SELECT key, value FROM kv WHERE key LIKE 'sync:cloud:wseq:%' \
+                 OR key LIKE 'sync:cloud:pushed:%' OR key LIKE 'sync:gen:%' \
+                 OR key LIKE 'sync:keyids:%' OR key LIKE 'sync:cloud:sealkey:%' \
+                 OR key LIKE 'sync:ringfired:%'",
+            )
             .map_err(|e| AppError::Other(e.to_string()))?;
         let rows = stmt
             .query_map([], |row| {
@@ -399,9 +406,10 @@ fn import_db(pool: &crate::db::DbPool, src: &Path) -> Result<(), AppError> {
             conn.execute(&format!("DELETE FROM main.{table}"), [])
                 .map_err(|e| AppError::Other(e.to_string()))?;
         }
-        // Finding 8 (cont.): never rewind a captured cursor — per key, keep
-        // the larger of the live and the imported sequence.
-        for (key, live_value) in &live_wseq {
+        // Never rewind numeric cursors (keep the larger of live/imported) and
+        // keep the live device's key-ring bookkeeping so the restore does not
+        // trigger a checkpoint rewind and re-push of old rows.
+        for (key, live_value) in &live_sync_kv {
             let imported: Option<String> = conn
                 .query_row(
                     "SELECT value FROM main.kv WHERE key = ?1",
@@ -410,14 +418,21 @@ fn import_db(pool: &crate::db::DbPool, src: &Path) -> Result<(), AppError> {
                 )
                 .optional()
                 .map_err(|e| AppError::Other(e.to_string()))?;
-            let winner = match imported.as_deref() {
-                None => live_value.clone(),
-                Some(imported) => match (live_value.parse::<u64>(), imported.parse::<u64>()) {
-                    (Ok(live), Ok(seq)) if seq >= live => imported.to_string(),
-                    (Ok(_), Ok(_)) => live_value.clone(),
-                    // An unparsable live cursor is corrupt: trust the backup's.
-                    _ => imported.to_string(),
-                },
+            let monotonic = key.starts_with("sync:cloud:wseq:")
+                || key.starts_with("sync:cloud:pushed:")
+                || key.starts_with("sync:gen:");
+            let winner = if monotonic {
+                match imported.as_deref() {
+                    None => live_value.clone(),
+                    Some(imported) => match (live_value.parse::<u64>(), imported.parse::<u64>()) {
+                        (Ok(live), Ok(seq)) if seq >= live => imported.to_string(),
+                        (Ok(_), Ok(_)) => live_value.clone(),
+                        // An unparsable live cursor is corrupt: trust the backup's.
+                        _ => imported.to_string(),
+                    },
+                }
+            } else {
+                live_value.clone()
             };
             conn.execute(
                 "INSERT OR REPLACE INTO main.kv (key, value) VALUES (?1, ?2)",
@@ -1513,6 +1528,64 @@ mod tests {
         assert_eq!(wseq("n1"), Some(50), "live ahead of the backup: keep live");
         assert_eq!(wseq("n2"), Some(5), "a live-only cursor survives the swap");
         assert_eq!(wseq("n3"), Some(7), "a backup-only cursor arrives");
+
+        drop(pool);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Restoring an older backup used to bring back old key-ring bookkeeping,
+    /// making the next sync rewind the checkpoint and re-push rows the server
+    /// already had. Live push/key-ring cursors survive; the pull checkpoint
+    /// stays the backup's so newer server edits are still pulled.
+    #[test]
+    fn import_db_keeps_live_push_and_ring_bookkeeping() {
+        let root = unique_dir("beaver-notes-backup-sync-kv");
+        let live = root.join("live.db");
+        {
+            let pool = crate::db::open_pool(&live).expect("pool");
+            for (k, v) in [
+                ("sync:cloud:pushed:n1", "100"),
+                ("sync:gen:n1", "4"),
+                ("sync:keyids:n1", "live-fingerprint"),
+                ("sync:cloud:sealkey:n1", "live-seal"),
+                ("sync:ringfired:n1", "live-fired"),
+                ("sync:cloud:ckpt:n1", "999"),
+            ] {
+                crate::db::db_set(&pool, k, v, None).expect("seed live");
+            }
+        }
+        let backup = root.join("backup.db");
+        {
+            let pool = crate::db::open_pool(&backup).expect("pool");
+            for (k, v) in [
+                ("sync:cloud:pushed:n1", "5"),
+                ("sync:gen:n1", "2"),
+                ("sync:keyids:n1", "old-fingerprint"),
+                ("sync:cloud:sealkey:n1", "old-seal"),
+                ("sync:ringfired:n1", "old-fired"),
+                ("sync:cloud:ckpt:n1", "10"),
+            ] {
+                crate::db::db_set(&pool, k, v, None).expect("seed backup");
+            }
+        }
+
+        let pool = crate::db::open_pool(&live).expect("pool");
+        import_db(&pool, &backup).expect("import");
+
+        for (key, want) in [
+            ("sync:cloud:pushed:n1", "100"),
+            ("sync:gen:n1", "4"),
+            ("sync:keyids:n1", "live-fingerprint"),
+            ("sync:cloud:sealkey:n1", "live-seal"),
+            ("sync:ringfired:n1", "live-fired"),
+            ("sync:cloud:ckpt:n1", "10"),
+        ] {
+            assert_eq!(
+                crate::db::db_get(&pool, key, None).expect("get").as_deref(),
+                Some(want),
+                "{key}"
+            );
+        }
 
         drop(pool);
         let _ = std::fs::remove_dir_all(&root);

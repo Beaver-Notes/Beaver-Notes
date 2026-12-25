@@ -103,7 +103,7 @@ impl CloudClient {
     }
 
     pub(crate) async fn put_bytes(&self, path: &str, bytes: Vec<u8>) -> Result<(), CloudFail> {
-        let status = self.put_bytes_with_status(path, bytes, None).await?;
+        let (status, _) = self.put_bytes_with_status(path, bytes, None).await?;
         if !status.is_success() {
             return Err(status_fail(&self.url(path), status));
         }
@@ -118,7 +118,7 @@ impl CloudClient {
         path: &str,
         bytes: Vec<u8>,
         workspace_id: Option<&str>,
-    ) -> Result<reqwest::StatusCode, CloudFail> {
+    ) -> Result<(reqwest::StatusCode, Vec<u8>), CloudFail> {
         let mut req = self
             .client
             .put(self.url(path))
@@ -143,7 +143,12 @@ impl CloudClient {
         if let Some(fail) = map_status(status) {
             return Err(fail);
         }
-        Ok(status)
+        let body = if status.is_success() {
+            resp.bytes().await.map(|b| b.to_vec()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Ok((status, body))
     }
 
     pub(crate) async fn get_bytes(&self, path: &str) -> Result<Option<Vec<u8>>, CloudFail> {
@@ -251,11 +256,31 @@ async fn decode_json<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T, 
         // Let map_status decide: 401 is a dead session, 403 is a permission no.
         return Err(map_status(status).unwrap_or(CloudFail::Unauthorized));
     }
+    // 503 `sync_not_initialized` (pre-seed push refusal) is a transient gate,
+    // not a fatal error. Older servers used 409; accept both.
+    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        let url = resp.url().to_string();
+        let body = resp.text().await.unwrap_or_default();
+        if is_not_initialized_body(&body) {
+            return Err(CloudFail::Typed(SyncError::NotInitialized));
+        }
+        return Err(
+            map_status(status).unwrap_or_else(|| status_fail_with_body(&url, status, &body))
+        );
+    }
     if let Some(fail) = map_status(status) {
         return Err(fail);
     }
     if !status.is_success() {
-        return Err(status_fail(resp.url().as_str(), status));
+        if status == reqwest::StatusCode::CONFLICT {
+            let url = resp.url().to_string();
+            let body = resp.text().await.unwrap_or_default();
+            if is_not_initialized_body(&body) {
+                return Err(CloudFail::Typed(SyncError::NotInitialized));
+            }
+            return Err(status_fail_with_body(&url, status, &body));
+        }
+        return Err(fail_from_response(resp, status).await);
     }
     let text = resp.text().await.map_err(|e| map_reqwest_error(&e))?;
     serde_json::from_str(&text)
@@ -280,7 +305,7 @@ async fn decode_json_opt<T: DeserializeOwned>(
         return Ok(None);
     }
     if !status.is_success() {
-        return Err(status_fail(resp.url().as_str(), status));
+        return Err(fail_from_response(resp, status).await);
     }
     let text = resp.text().await.map_err(|e| map_reqwest_error(&e))?;
     serde_json::from_str(&text)
@@ -337,6 +362,47 @@ fn status_fail(url: &str, status: reqwest::StatusCode) -> CloudFail {
     CloudFail::Fatal(AppError::Other(format!(
         "sync: {url} failed with status {status}"
     )))
+}
+
+/// `status_fail` plus the server's structured error when it sent one (e.g.
+/// `note_workspace_mismatch` with `conflictingNoteIds`): the banner details
+/// then say *which* notes conflict instead of a bare 409.
+fn status_fail_with_body(url: &str, status: reqwest::StatusCode, body: &str) -> CloudFail {
+    let base = format!("sync: {url} failed with status {status}");
+    let suffix = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            let error = v.get("error")?.as_str()?;
+            let mut s = format!(" ({error}");
+            if let Some(ids) = v.get("conflictingNoteIds").and_then(|x| x.as_array()) {
+                if !ids.is_empty() {
+                    let shown: Vec<&str> = ids.iter().filter_map(|x| x.as_str()).take(5).collect();
+                    s.push_str(&format!(
+                        "; {} note(s) belong to another workspace: {}",
+                        ids.len(),
+                        shown.join(", ")
+                    ));
+                }
+            }
+            s.push(')');
+            Some(s)
+        })
+        .unwrap_or_default();
+    CloudFail::Fatal(AppError::Other(format!("{base}{suffix}")))
+}
+
+async fn fail_from_response(resp: reqwest::Response, status: reqwest::StatusCode) -> CloudFail {
+    let url = resp.url().to_string();
+    let body = resp.text().await.unwrap_or_default();
+    status_fail_with_body(&url, status, &body)
+}
+
+pub(crate) fn is_not_initialized_body(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+        .as_deref()
+        == Some("sync_not_initialized")
 }
 
 pub(crate) fn map_status(status: reqwest::StatusCode) -> Option<CloudFail> {
@@ -427,5 +493,43 @@ mod tests {
         assert!(is_sso_required_body(r#"{"error":"sso_required"}"#));
         assert!(!is_sso_required_body(r#"{"error":"not_workspace_owner"}"#));
         assert!(!is_sso_required_body(""));
+    }
+
+    #[test]
+    fn status_fail_with_body_surfaces_server_error_and_conflicts() {
+        let fail = status_fail_with_body(
+            "http://localhost:4000/sync/initialize/complete",
+            StatusCode::CONFLICT,
+            r#"{"error":"note_workspace_mismatch","conflictingNoteIds":["n1","n2"]}"#,
+        );
+        match fail {
+            CloudFail::Fatal(AppError::Other(msg)) => {
+                assert!(msg.contains("status 409"), "{msg}");
+                assert!(msg.contains("note_workspace_mismatch"), "{msg}");
+                assert!(msg.contains("2 note(s)"), "{msg}");
+                assert!(msg.contains("n1"), "{msg}");
+            }
+            _ => panic!("expected Fatal"),
+        }
+        // Non-JSON body: bare status, no suffix, no panic.
+        let fail = status_fail_with_body("http://x/y", StatusCode::CONFLICT, "nope");
+        match fail {
+            CloudFail::Fatal(AppError::Other(msg)) => {
+                assert_eq!(msg, "sync: http://x/y failed with status 409 Conflict");
+            }
+            _ => panic!("expected Fatal"),
+        }
+    }
+
+    #[test]
+    fn not_initialized_body_classifies_only_sync_not_initialized() {
+        assert!(is_not_initialized_body(
+            r#"{"error":"sync_not_initialized","status":"empty"}"#
+        ));
+        assert!(!is_not_initialized_body(
+            r#"{"error":"note_workspace_mismatch"}"#
+        ));
+        assert!(!is_not_initialized_body(""));
+        assert!(!is_not_initialized_body("sync_not_initialized"));
     }
 }

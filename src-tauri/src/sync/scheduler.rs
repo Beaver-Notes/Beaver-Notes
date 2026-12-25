@@ -34,6 +34,12 @@ const PUSH_MIN_INTERVAL: Duration = Duration::from_secs(30);
 /// Hundreds, not thousands: a single document's log stays small without
 /// compacting on every edit.
 const MAX_NOTE_UPDATES_BEFORE_COMPACTION: i64 = 500;
+/// Consecutive seed failures before seeding stops for this identity
+/// (dead-letter). Identity change, Stop, and seed success reset the count;
+/// plain `sync_start` re-runs (boot/auth/manual sync) deliberately do not,
+/// or the cap would never hold. Prevents the every-tick retry loop a
+/// persistent 409/400 used to cause.
+const SEED_MAX_FAILURES: u32 = 10;
 
 /// Exponential backoff budget for transports: 1s floor, doubling per
 /// consecutive failure, 60s cap. `record_success` resets to the floor.
@@ -112,6 +118,8 @@ enum KickKind {
 struct SchedState {
     config: Option<StoredConfig>,
     backoff_until: Option<Instant>,
+    seed_failures: u32,
+    seed_backoff_until: Option<Instant>,
     retry: RetryBudget,
     /// Server 401/403: stop pushing until the identity inputs change.
     no_push_auth: bool,
@@ -125,6 +133,8 @@ impl SchedState {
         Self {
             config: None,
             backoff_until: None,
+            seed_failures: 0,
+            seed_backoff_until: None,
             retry: RetryBudget::new(),
             no_push_auth: false,
             last_push_at: None,
@@ -398,6 +408,43 @@ fn note_success() {
     }
 }
 
+fn reset_seed_budget(state: &mut SchedState) {
+    state.seed_failures = 0;
+    state.seed_backoff_until = None;
+}
+
+/// Record a seed failure: exponential backoff (shared `RetryBudget` delays)
+/// and a dead-letter cap. Returns the consecutive-failure count.
+fn note_seed_failed() -> u32 {
+    match sched().lock() {
+        Ok(mut s) => {
+            s.seed_failures = s.seed_failures.saturating_add(1);
+            let delay = s.retry.delay_ms(s.seed_failures.max(1));
+            s.seed_backoff_until = Some(Instant::now() + Duration::from_millis(delay));
+            s.seed_failures
+        }
+        Err(_) => 0,
+    }
+}
+
+fn note_seed_succeeded() {
+    if let Ok(mut s) = sched().lock() {
+        reset_seed_budget(&mut s);
+    }
+}
+
+fn seed_retry_allowed() -> bool {
+    match sched().lock() {
+        Ok(s) => {
+            s.seed_failures < SEED_MAX_FAILURES
+                && s.seed_backoff_until
+                    .map(|until| Instant::now() >= until)
+                    .unwrap_or(true)
+        }
+        Err(_) => true,
+    }
+}
+
 fn note_pushed() {
     if let Ok(mut s) = sched().lock() {
         s.last_push_at = Some(Instant::now());
@@ -441,7 +488,7 @@ fn push_due(force: bool) -> bool {
 /// Seed only when this device has local notes and no seed has taken effect
 /// this session.
 fn should_seed(has_notes: bool) -> bool {
-    has_notes && !SEED_ATTEMPTED.load(Ordering::Relaxed)
+    has_notes && !SEED_ATTEMPTED.load(Ordering::Relaxed) && seed_retry_allowed()
 }
 
 /// Bootstrap until snapshots have actually been applied. An empty probe (no
@@ -663,18 +710,22 @@ async fn run_tick_inner(app: &AppHandle, force: bool, epoch: u64) -> Result<Sync
 
         // Seed an empty cloud workspace from this device. `seed_cloud_workspace`
         // re-probes server state and no-ops when the workspace already exists or
-        // another device won initialization.
-        // Checkpoints mean this device already pulled rows from a non-empty
-        // workspace, so there is nothing left to seed. Without this the probe
-        // re-ran every tick and logged `not seedable yet` forever (F39).
-        if should_seed(has_notes) && !has_checkpoints {
+        // another device won initialization. The probe — not local checkpoints —
+        // decides: journal pushes/pulls can leave checkpoints while the server
+        // workspace is still uninitialized, and gating on them skipped the seed
+        // forever. An already-initialized probe latches via `Gate::Done`.
+        if should_seed(has_notes) {
             emit_progress(app, "seed", 0, 0);
             match seed_cloud_workspace(app, &cfg.workspace_id, &cfg.server_url, &cfg.token).await {
                 Ok(true) => {
+                    note_seed_succeeded();
                     SEED_ATTEMPTED.store(true, Ordering::Relaxed);
-                    // Origin device already holds every snapshot.
-                    BOOTSTRAP_ATTEMPTED.store(true, Ordering::Relaxed);
-                    crate::rs_log!("[sync] cloud workspace seeded from this device");
+                    // Do not latch BOOTSTRAP_ATTEMPTED here: Gate::Done also
+                    // returns Ok(true) on a second device joining an already
+                    // initialized workspace, and that device still needs the
+                    // seeded snapshots bootstrapped. The bootstrap pass itself
+                    // is a no-op on the origin device (cached snapshots valid).
+                    crate::rs_log!("[sync] cloud workspace seeded/initialized");
                 }
                 Ok(false) => {
                     // Not (yet) seedable: a new workspace can 404 before it
@@ -694,6 +745,12 @@ async fn run_tick_inner(app: &AppHandle, force: bool, epoch: u64) -> Result<Sync
                         CloudFail::Fatal(e) => e.to_string(),
                     };
                     crate::rs_log!("[sync] seed failed: {}", why);
+                    let failures = note_seed_failed();
+                    if failures >= SEED_MAX_FAILURES {
+                        crate::rs_log!(
+                            "[sync] seed giving up after {failures} consecutive failures (dead-letter; manual retry resets)"
+                        );
+                    }
                     absorb_cloud_fail(app, fail, &mut status)?
                 }
             }
@@ -993,12 +1050,16 @@ fn ensure_loop(
     if identity_changed {
         state.no_push_auth = false;
         state.backoff_until = None;
+        reset_seed_budget(&mut state);
         // New workspace/account: allow seed/bootstrap to probe once again.
         SEED_ATTEMPTED.store(false, Ordering::Relaxed);
         BOOTSTRAP_ATTEMPTED.store(false, Ordering::Relaxed);
         // New identity may be the owner: allow owner-only calls again.
         OWNER_ONLY_FORBIDDEN.store(false, Ordering::Relaxed);
     }
+    // NOTE: no unconditional seed-budget reset here. `sync_start` re-runs on
+    // boot/auth/manual sync; resetting would defeat the dead-letter cap.
+    // Manual recovery is Stop (clears the budget) then Sync now.
     let folder_changed = state.config.as_ref().and_then(|c| c.folder_id.clone()) != cfg.folder_id;
     if folder_changed {
         FOLDER_BLOCKED.store(false, Ordering::Release);
@@ -1141,6 +1202,7 @@ pub(crate) async fn sync_stop() -> Result<(), AppError> {
     let tx = sched().lock().map(|s| s.tx.clone()).unwrap_or(None);
     if let Ok(mut s) = sched().lock() {
         s.running = false;
+        reset_seed_budget(&mut s);
     }
     SEED_ATTEMPTED.store(false, Ordering::Relaxed);
     BOOTSTRAP_ATTEMPTED.store(false, Ordering::Relaxed);
@@ -1162,6 +1224,7 @@ pub(crate) fn stop_for_workspace_change() {
     if let Ok(mut s) = sched().lock() {
         s.running = false;
         s.config = None;
+        reset_seed_budget(&mut s);
     }
     SEED_ATTEMPTED.store(false, Ordering::Relaxed);
     BOOTSTRAP_ATTEMPTED.store(false, Ordering::Relaxed);
@@ -1324,6 +1387,36 @@ mod tests {
         super::BOOTSTRAP_ATTEMPTED.store(true, super::Ordering::Relaxed);
         assert!(!super::should_seed(true));
         assert!(!super::should_bootstrap(false));
+    }
+
+    #[test]
+    fn seed_budget_backs_off_then_dead_letters() {
+        super::note_seed_succeeded();
+        super::SEED_ATTEMPTED.store(false, super::Ordering::Relaxed);
+        assert!(super::should_seed(true));
+
+        // First failure parks seeding for the backoff window.
+        assert_eq!(super::note_seed_failed(), 1);
+        assert!(!super::should_seed(true));
+
+        // Below the cap, clearing the window (time passing) re-allows tries.
+        if let Ok(mut s) = super::sched().lock() {
+            s.seed_backoff_until = None;
+        }
+        assert!(super::should_seed(true));
+
+        // At the cap, seeding dead-letters even outside the window.
+        for _ in 0..(super::SEED_MAX_FAILURES - 1) {
+            super::note_seed_failed();
+            if let Ok(mut s) = super::sched().lock() {
+                s.seed_backoff_until = None;
+            }
+        }
+        assert!(!super::should_seed(true));
+
+        // Success (or a manual retry reset) restores the budget.
+        super::note_seed_succeeded();
+        assert!(super::should_seed(true));
     }
 
     #[test]

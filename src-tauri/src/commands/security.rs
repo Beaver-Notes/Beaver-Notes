@@ -894,6 +894,24 @@ pub(crate) fn sync_expect_shared_note(
     Ok(())
 }
 
+/// Durable "expected shared" marks this device still defers because no
+/// collaboration key has been registered. The shared-notes reconcile compares
+/// them with the server's collaborator lists so abandoned shares stop
+/// deferring (and logging "deferring shared note…") forever.
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn sync_expected_shared_notes(
+    app: AppHandle,
+    state: State<AppState>,
+) -> Result<Vec<String>, AppError> {
+    let pool = crate::shared::data_pool(&app, state.inner())?;
+    let mut ids: Vec<String> = crate::db::expected_shared_notes(&pool)?
+        .into_iter()
+        .collect();
+    ids.sort();
+    Ok(ids)
+}
+
 /// Forget every registered collaboration key (account/workspace switch, lock).
 #[tauri::command]
 #[specta::specta]

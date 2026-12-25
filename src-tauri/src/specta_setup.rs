@@ -131,6 +131,9 @@ pub fn generate_bindings() {
                 specta::_fn_datatype!(crate::commands::security::sync_expect_shared_note)(
                     &mut types,
                 ),
+                specta::_fn_datatype!(crate::commands::security::sync_expected_shared_notes)(
+                    &mut types,
+                ),
                 specta::_fn_datatype!(crate::commands::security::sync_clear_shared_keys)(
                     &mut types,
                 ),

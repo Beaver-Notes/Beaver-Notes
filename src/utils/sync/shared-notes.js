@@ -150,5 +150,21 @@ export async function applySharedNoteAccess(rows, { selfId = null } = {}) {
       ]),
     ),
   );
+  // Also release the Rust "awaiting a shared key" mark for notes that left the
+  // shared-with-me list. That mark persists across sessions; without clearing
+  // it the push loop defers the note forever (and logs it every tick).
+  const cleared = changed
+    .filter(([, workspaceId]) => !workspaceId)
+    .map(([noteId]) => noteId);
+  if (cleared.length) {
+    try {
+      const { expectSharedSyncNote } = await import('@/utils/sync/shared-keys');
+      await Promise.all(
+        cleared.map((noteId) =>
+          expectSharedSyncNote(noteId, false).catch(() => {}),
+        ),
+      );
+    } catch {}
+  }
   return changed.length;
 }

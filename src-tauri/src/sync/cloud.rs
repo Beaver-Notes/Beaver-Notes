@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use super::local::{get_or_create_device_id, parse_commit_filename};
-use super::merge::{covered_by_vector, load_vector, refresh_vector};
+use super::merge::refresh_vector;
 use crate::db::{self, DbPool};
 use crate::shared::{
     aead_decrypt_bytes, aead_decrypt_json, aead_encrypt_bytes, current_app_key, data_pool,
@@ -60,6 +60,11 @@ pub(crate) enum SyncError {
     /// user "Server is busy — retrying shortly" while retrying forever; the
     /// owner has to free space or upgrade.
     StorageFull,
+    /// The server answered 409 `sync_not_initialized`: journal writes are
+    /// refused until the owner device finishes seeding this workspace.
+    /// Transient on member devices (the owner's first tick resolves it);
+    /// retrying next tick is correct, a fatal banner is not.
+    NotInitialized,
 }
 
 impl SyncError {
@@ -75,6 +80,7 @@ impl SyncError {
             SyncError::SsoRequired => "sso-required",
             SyncError::PlanUpgradeRequired => "plan-upgrade-required",
             SyncError::StorageFull => "storage-full",
+            SyncError::NotInitialized => "not-initialized",
         }
     }
 }
@@ -129,6 +135,12 @@ impl SyncStatus {
 pub(crate) struct PullOutcome {
     pub(crate) pulled: u64,
     pub(crate) applied: Vec<String>,
+    /// Notes whose pull cursor was behind a compacted snapshot; the caller must
+    /// bootstrap those snapshots (journal rows they missed were reclaimed).
+    pub(crate) stale_notes: Vec<String>,
+    /// Coverage checkpoint of the snapshot each stale note must settle to
+    /// after a successful bootstrap (prevents a perpetual re-bootstrap loop).
+    pub(crate) stale_coverage: HashMap<String, serde_json::Value>,
 }
 
 pub(crate) struct PushOutcome {
@@ -183,11 +195,11 @@ fn ckpt_key(note_id: &str) -> String {
     format!("sync:cloud:ckpt:{note_id}")
 }
 
-fn hold_key(note_id: &str) -> String {
+pub(crate) fn hold_key(note_id: &str) -> String {
     format!("sync:hold:{note_id}")
 }
 
-fn gap_key(note_id: &str) -> String {
+pub(crate) fn gap_key(note_id: &str) -> String {
     format!("sync:cloud:gap:{note_id}")
 }
 
@@ -278,22 +290,25 @@ pub(crate) fn reset_checkpoint_on_ring_change(
     let fingerprint = ring_fingerprint(ring);
     let stored = db::db_get(pool, &keyids_key(note), None)?;
     db::db_set(pool, &keyids_key(note), &fingerprint, None)?;
-    // The set fingerprint is order-insensitive, so a ring whose head (the seal
-    // key) changed can look unchanged. Compare what this device actually sealed
-    // its last push with: while that lags the head, peers holding the new head
-    // cannot open the rows it already published, and only a re-push heals them.
-    let head_stale = match (ring.first(), db::db_get(pool, &sealkey_key(note), None)?) {
-        (Some(head), Some(sealed)) => seal_key_fingerprint(head) != sealed,
-        _ => false,
+    // Rows this device already pushed were sealed with one ring key. Peers
+    // try every ring key when decrypting, so a head change alone is harmless
+    // (the sealed key is still in the ring). Only when the sealed-with key
+    // has left the ring (evicted past the cap / replaced outright) can peers
+    // fail to open our rows — then rewind so the next push re-seals them.
+    // Head comparison churned here: the two registration paths hand the same
+    // set in different orders, flip-flopping the head every sweep.
+    let sealed_orphaned = match db::db_get(pool, &sealkey_key(note), None)? {
+        Some(sealed) => !ring.iter().any(|k| seal_key_fingerprint(k) == sealed),
+        None => false,
     };
-    if !head_stale && stored.as_deref() == Some(fingerprint.as_str()) {
+    if !sealed_orphaned && stored.as_deref() == Some(fingerprint.as_str()) {
         // Unchanged ring: no reset, ever. A breach marker alone must not re-fire
         // this — two registration paths hand slightly different rings for the
         // same note, and a breach-triggered reset per sweep turned every
         // workspace load into a re-pull loop that churned note docs empty.
         return Ok(());
     }
-    if stored.is_none() && !head_stale {
+    if stored.is_none() && !sealed_orphaned {
         // First-ever registration. Routine: nothing to recover, and a reset here
         // would re-pull the workspace every boot. EXCEPT the recovery case: this
         // device already held rows it could not open (a hold breach advanced the
@@ -434,6 +449,8 @@ struct PullPage {
     next_checkpoint: serde_json::Value,
     #[serde(default)]
     stale: bool,
+    #[serde(rename = "snapshotCovered", default)]
+    snapshot_covered: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -713,8 +730,9 @@ fn collect_dirty_filtered(
             Some(k) => (k, SHARED_PAYLOAD_VERSION),
             None => (*app_key, SYNC_PAYLOAD_VERSION),
         };
-        // Remember the key these rows were sealed with: a later ring whose head
-        // differs makes them unreadable for peers and must trigger a re-push.
+        // Remember the key these rows were sealed with: if it ever leaves
+        // the ring entirely, peers holding the current ring cannot open
+        // them and a re-push must trigger (see `reset_checkpoint_on_ring_change`).
         let _ = db::db_set(
             pool,
             &sealkey_key(&note),
@@ -822,6 +840,10 @@ struct PushReport {
     /// `store_push_acks`; unlike the batch-wide high-water mark, a rejected
     /// chunk can never move the cursor past rows it did not deliver.
     attempted: HashMap<String, (i64, u64)>,
+    /// Per-note coverage checkpoints acknowledged by the server for our own
+    /// pushed rows. Merged into `sync:cloud:ckpt:<note>` so a later snapshot
+    /// can safely tell the server which journal rows it supersedes.
+    checkpoints: HashMap<String, serde_json::Value>,
 }
 
 /// Append chunk note ids in first-seen order, deduplicated across chunks
@@ -937,6 +959,57 @@ fn acked_cursors(
     cursors
 }
 
+/// Merge a server push-response checkpoint into a note's device map. The push
+/// response carries the single highest `{ deviceId, ts, sequence }` row the
+/// server stored for this batch; the pull checkpoint uses
+/// `{ deviceId: { ts, sequence } }`.
+fn merge_pushed_checkpoint(
+    target: &mut HashMap<String, serde_json::Value>,
+    note: &str,
+    cp: &serde_json::Value,
+) {
+    let mut map = target
+        .remove(note)
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let mut merge_one = |device: &str, ts: i64, sequence: i64| {
+        if device.is_empty() || ts < 0 || sequence < 0 {
+            return;
+        }
+        let replace = match map.get(device) {
+            Some(existing) => {
+                let old_ts = existing.get("ts").and_then(|v| v.as_i64()).unwrap_or(-1);
+                let old_seq = existing
+                    .get("sequence")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(-1);
+                ts > old_ts || (ts == old_ts && sequence > old_seq)
+            }
+            None => true,
+        };
+        if replace {
+            map.insert(
+                device.to_string(),
+                serde_json::json!({ "ts": ts, "sequence": sequence }),
+            );
+        }
+    };
+    if let Some(device) = cp.get("deviceId").and_then(|v| v.as_str()) {
+        let ts = cp.get("ts").and_then(|v| v.as_i64()).unwrap_or(-1);
+        let sequence = cp.get("sequence").and_then(|v| v.as_i64()).unwrap_or(-1);
+        merge_one(device, ts, sequence);
+    } else if let Some(obj) = cp.as_object() {
+        for (device, value) in obj {
+            let ts = value.get("ts").and_then(|v| v.as_i64()).unwrap_or(-1);
+            let sequence = value.get("sequence").and_then(|v| v.as_i64()).unwrap_or(-1);
+            merge_one(device, ts, sequence);
+        }
+    }
+    if !map.is_empty() {
+        target.insert(note.to_string(), serde_json::Value::Object(map));
+    }
+}
+
 async fn push_items(
     client: &reqwest::Client,
     base: &str,
@@ -951,6 +1024,7 @@ async fn push_items(
         unauthorized: false,
         note_ids: Vec::new(),
         attempted: HashMap::new(),
+        checkpoints: HashMap::new(),
     };
     if items.is_empty() {
         return Ok(report);
@@ -995,6 +1069,10 @@ async fn push_items(
             .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
             .header(device_id_header(), device)
             .header(device_label_header(), label)
+            .header(
+                reqwest::header::HeaderName::from_static("x-sync-init-gate"),
+                "1",
+            )
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(reqwest::header::ACCEPT, "application/json")
             .body(body)
@@ -1008,6 +1086,20 @@ async fn push_items(
                 }
             })?;
         let status = resp.status();
+        // Pre-seed push refusal: 503 with `sync_not_initialized` (older servers
+        // used 409). Transient: retry next tick, never a fatal banner.
+        if status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+            || status == reqwest::StatusCode::CONFLICT
+        {
+            let body = resp.text().await.unwrap_or_default();
+            if super::remote::is_not_initialized_body(&body) {
+                return Err(CloudFail::Typed(SyncError::NotInitialized));
+            }
+            if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+                return Err(CloudFail::Typed(SyncError::Throttled));
+            }
+            return Err(CloudFail::Fatal(AppError::Other(status_snapshot(status))));
+        }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
             return Err(CloudFail::Typed(SyncError::Throttled));
         }
@@ -1059,6 +1151,15 @@ async fn push_items(
                 CloudFail::Fatal(AppError::Other(format!("sync: push response: {e}")))
             })?)
             .map_err(|e| CloudFail::Fatal(AppError::Other(format!("sync: push decode: {e}"))))?;
+        if let Some(cps) = parsed.checkpoints.as_ref() {
+            for (note, cp) in cps {
+                merge_pushed_checkpoint(&mut report.checkpoints, note, cp);
+            }
+        } else if order.len() == 1 {
+            if let Some(cp) = parsed.checkpoint.as_ref() {
+                merge_pushed_checkpoint(&mut report.checkpoints, &order[0], cp);
+            }
+        }
         report.pushed += (parsed.accepted.max(0) + parsed.duplicate.max(0)) as u64;
         let acked = chunk_acks(&order, chunk.len(), &parsed);
         record_pushed_ids(&mut report.note_ids, &accepted_chunk_ids(&order, &acked));
@@ -1079,7 +1180,53 @@ fn store_push_acks(pool: &DbPool, attempted: &HashMap<String, (i64, u64)>) -> Re
     Ok(())
 }
 
-fn load_server_checkpoint(pool: &DbPool, note_id: &str) -> Option<serde_json::Value> {
+fn store_push_checkpoints(
+    pool: &DbPool,
+    checkpoints: &HashMap<String, serde_json::Value>,
+) -> Result<(), AppError> {
+    for (note, incoming) in checkpoints {
+        let mut current = load_server_checkpoint(pool, note)
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        if let Some(obj) = incoming.as_object() {
+            for (device, value) in obj {
+                let ts = value.get("ts").and_then(|v| v.as_i64()).unwrap_or(-1);
+                let sequence = value.get("sequence").and_then(|v| v.as_i64()).unwrap_or(-1);
+                if device.is_empty() || ts < 0 || sequence < 0 {
+                    continue;
+                }
+                let replace = match current.get(device) {
+                    Some(existing) => {
+                        let old_ts = existing.get("ts").and_then(|v| v.as_i64()).unwrap_or(-1);
+                        let old_seq = existing
+                            .get("sequence")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(-1);
+                        ts > old_ts || (ts == old_ts && sequence > old_seq)
+                    }
+                    None => true,
+                };
+                if replace {
+                    current.insert(
+                        device.clone(),
+                        serde_json::json!({ "ts": ts, "sequence": sequence }),
+                    );
+                }
+            }
+        }
+        if !current.is_empty() {
+            db::db_set(
+                pool,
+                &ckpt_key(note),
+                &serde_json::Value::Object(current).to_string(),
+                None,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn load_server_checkpoint(pool: &DbPool, note_id: &str) -> Option<serde_json::Value> {
     db::db_get(pool, &ckpt_key(note_id), None)
         .ok()
         .flatten()
@@ -1128,6 +1275,7 @@ async fn pull_all(
         Vec<(String, RemoteUpdate)>,
         HashMap<String, serde_json::Value>,
         Vec<String>,
+        HashMap<String, serde_json::Value>,
     ),
     CloudFail,
 > {
@@ -1167,7 +1315,7 @@ async fn pull_all(
         // team): the branch below already treats it as empty state, and the 401
         // check that used to sit above was shadowing it.
         if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::FORBIDDEN {
-            return Ok((Vec::new(), HashMap::new(), Vec::new()));
+            return Ok((Vec::new(), HashMap::new(), Vec::new(), HashMap::new()));
         }
         if !status.is_success() {
             return Err(CloudFail::Fatal(AppError::Other(status_snapshot(status))));
@@ -1199,7 +1347,7 @@ async fn pull_all(
         docs
     };
     if docs.is_empty() {
-        return Ok((Vec::new(), HashMap::new(), Vec::new()));
+        return Ok((Vec::new(), HashMap::new(), Vec::new(), HashMap::new()));
     }
 
     let mut checkpoints: HashMap<String, serde_json::Value> = HashMap::new();
@@ -1211,6 +1359,7 @@ async fn pull_all(
     let mut raw: Vec<(String, RemoteUpdate)> = Vec::new();
     let mut pending: HashMap<String, serde_json::Value> = HashMap::new();
     let mut stale: Vec<String> = Vec::new();
+    let mut stale_coverage: HashMap<String, serde_json::Value> = HashMap::new();
     let mut current = docs;
     let pull_url = format!("{base}/yjs/pull-batch");
     for _ in 0..PULL_MAX_PAGES {
@@ -1298,6 +1447,11 @@ async fn pull_all(
             }
             if page.stale {
                 stale.push(note.clone());
+                if let Some(cov) = page.snapshot_covered.clone() {
+                    if cov.as_object().is_some_and(|o| !o.is_empty()) {
+                        stale_coverage.insert(note.clone(), cov);
+                    }
+                }
             } else if got_updates {
                 // Advance the request cursor only on updates (mirrors JS):
                 // an empty checkpoint poisons future pulls.
@@ -1315,7 +1469,7 @@ async fn pull_all(
             break;
         }
     }
-    Ok((raw, pending, stale))
+    Ok((raw, pending, stale, stale_coverage))
 }
 
 /// True when every envelope candidate for `note` decoded. A note with any
@@ -1533,36 +1687,7 @@ fn decode_append_store(
         }
         return Ok((Vec::new(), 0));
     }
-    // Delta pull: drop updates the stored per-note vector (`sync:vec:{note}`)
-    // already covers — replayed or duplicate-fanout deliveries skip SQLite
-    // entirely. Notes without a vector keep everything; server checkpoints
-    // stay the fallback either way.
-    let mut by_note: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (i, (n, _, _)) in decoded.iter().enumerate() {
-        by_note.entry(n.as_str()).or_default().push(i);
-    }
-    let mut skip: HashSet<usize> = HashSet::new();
-    for (note, idxs) in &by_note {
-        let Some(stored) = load_vector(pool, note) else {
-            continue;
-        };
-        let cands: Vec<Vec<u8>> = idxs.iter().map(|&i| decoded[i].1.clone()).collect();
-        if covered_by_vector(&cands, &stored) {
-            skip.extend(idxs.iter().copied());
-        }
-    }
-    if !skip.is_empty() {
-        let mut kept = Vec::with_capacity(decoded.len() - skip.len());
-        for (i, item) in decoded.into_iter().enumerate() {
-            if !skip.contains(&i) {
-                kept.push(item);
-            }
-        }
-        decoded = kept;
-    }
     if decoded.is_empty() {
-        // Everything was already integrated: still advance the server
-        // checkpoints (data seen, nothing new) but report nothing applied.
         for (note, cp) in &pending {
             settle_checkpoint(pool, note, cp, fully_decoded(note))?;
         }
@@ -1571,6 +1696,13 @@ fn decode_append_store(
         }
         return Ok((Vec::new(), 0));
     }
+    // No state-vector "already covered" skip here: after two devices edit the
+    // same open note concurrently, the stored vector could mark a peer's
+    // concurrent update as covered and drop it while the checkpoint advanced
+    // (observed: server had both rows, receiving device never stored the
+    // peer's). Yjs integration is idempotent, so append every delivered row;
+    // the compactor folds duplicates back down and the server checkpoint is
+    // still the only cursor.
     // Content-loss guard: refuse a pull that would erase a large note's
     // stored content (server-state corruption signature). Refused notes keep
     // their checkpoints unset so the server re-delivers instead of the loss
@@ -1788,12 +1920,15 @@ async fn sync_cloud_pull_impl(
         return Ok(PullOutcome {
             pulled: 0,
             applied: Vec::new(),
+            stale_notes: Vec::new(),
+            stale_coverage: HashMap::new(),
         });
     }
     let client = http_client().map_err(CloudFail::Fatal)?;
     let base = server_url.trim_end_matches('/');
-    let (raw, pending, stale) =
+    let (raw, pending, stale, stale_coverage) =
         pull_all(&client, base, workspace_id, token, pool, only_note).await?;
+    let stale_notes = stale.clone();
     let pool2 = pool.clone();
     let shared = shared_keys.clone();
     let (applied, pulled) = tokio::task::spawn_blocking(move || {
@@ -1801,7 +1936,22 @@ async fn sync_cloud_pull_impl(
     })
     .await
     .map_err(|e| CloudFail::Fatal(AppError::Other(e.to_string())))??;
-    Ok(PullOutcome { pulled, applied })
+    Ok(PullOutcome {
+        pulled,
+        applied,
+        stale_notes,
+        stale_coverage,
+    })
+}
+
+/// A workspace's journal may only be pulled once initialization finished.
+/// Pre-seed rows (legacy/pre-fix) are sealed with a key the adopting device
+/// may not hold yet; pulling them advanced checkpoints past undecryptable
+/// rows and wedged the device. Only `initialized` is safe; `empty`,
+/// `initializing`, `recovering`, and unknown statuses wait for snapshot
+/// bootstrap to deliver the seeded state instead.
+fn pull_status_allows(status: Option<&str>) -> bool {
+    status == Some("initialized")
 }
 
 /// Cloud pull: fetch unseen updates, decrypt fail-closed, append via
@@ -1816,14 +1966,57 @@ pub(crate) async fn sync_cloud_pull(
         return Ok(PullOutcome {
             pulled: 0,
             applied: Vec::new(),
+            stale_notes: Vec::new(),
+            stale_coverage: HashMap::new(),
         });
     }
     // Fail fast while locked; the sealing key is read under the migration
     // barrier by the apply closure (`WriterKey::Session`).
     let pool = writer_gate(app)?;
+    // Second-device-before-seed gap: a device that adopts a workspace whose
+    // owner has not finished seeding must not pull journal rows yet. Rows
+    // undecryptable at that stage advance checkpoints past them and wedge
+    // the device (gap/heal loops). The seed gate (`Gate::Done`) and snapshot
+    // bootstrap handle the transition; pull resumes once initialized.
+    let probe = super::remote::CloudClient::new(server_url, token).map_err(CloudFail::Fatal)?;
+    let state_path = format!(
+        "/sync/state?workspaceId={}",
+        urlencoding::encode(workspace_id)
+    );
+    match probe.get_json_opt::<serde_json::Value>(&state_path).await {
+        Ok(Some(state)) => {
+            let status = state.get("status").and_then(|s| s.as_str());
+            let has_documents = state
+                .get("documents")
+                .and_then(|d| d.as_array())
+                .is_some_and(|d| !d.is_empty());
+            if !pull_status_allows(status) && !(status == Some("empty") && has_documents) {
+                crate::rs_log!(
+                    "[sync:cloud] pull skipped: workspace not initialized (status={})",
+                    status.unwrap_or("missing")
+                );
+                return Ok(PullOutcome {
+                    pulled: 0,
+                    applied: Vec::new(),
+                    stale_notes: Vec::new(),
+                    stale_coverage: HashMap::new(),
+                });
+            }
+        }
+        Ok(None) => {
+            crate::rs_log!("[sync::cloud] pull skipped: workspace state missing");
+            return Ok(PullOutcome {
+                pulled: 0,
+                applied: Vec::new(),
+                stale_notes: Vec::new(),
+                stale_coverage: HashMap::new(),
+            });
+        }
+        Err(e) => return Err(e),
+    }
     let shared = crate::shared::shared_note_keys(app.state::<AppState>().inner())
         .map_err(CloudFail::Fatal)?;
-    sync_cloud_pull_with_keys(
+    let mut outcome = sync_cloud_pull_with_keys(
         &pool,
         WriterKey::Session(app.clone()),
         &shared,
@@ -1831,7 +2024,47 @@ pub(crate) async fn sync_cloud_pull(
         server_url,
         token,
     )
-    .await
+    .await?;
+    if !outcome.stale_notes.is_empty() {
+        let force: HashSet<String> = outcome.stale_notes.iter().cloned().collect();
+        match super::bootstrap::bootstrap_from_snapshots(
+            app,
+            workspace_id,
+            server_url,
+            token,
+            &force,
+        )
+        .await
+        {
+            Ok((ids, _complete)) => {
+                for id in ids {
+                    if !outcome.applied.contains(&id) {
+                        outcome.applied.push(id);
+                        outcome.pulled += 1;
+                    }
+                }
+                // Settle each stale note to the snapshot coverage so the next
+                // tick does not flag it stale again and re-download the same
+                // snapshot forever.
+                if !outcome.stale_coverage.is_empty() {
+                    let pool = pool.clone();
+                    let coverage = outcome.stale_coverage.clone();
+                    let _ = tokio::task::spawn_blocking(move || -> Result<(), AppError> {
+                        for (note, cp) in coverage {
+                            db::db_set(&pool, &ckpt_key(&note), &cp.to_string(), None)?;
+                        }
+                        Ok(())
+                    })
+                    .await;
+                }
+            }
+            Err(e) => {
+                crate::rs_log!("[sync::cloud] stale snapshot bootstrap failed");
+                return Err(e);
+            }
+        }
+    }
+    Ok(outcome)
 }
 
 /// Cloud push with an explicit pool + key + device (no AppHandle): the
@@ -1977,10 +2210,20 @@ async fn sync_cloud_push_impl(
         &attempted,
     )
     .await?;
-    if !report.attempted.is_empty() {
+    if !report.attempted.is_empty() || !report.checkpoints.is_empty() {
         let attempted = report.attempted;
+        let checkpoints = report.checkpoints;
         let pool = pool.clone();
-        blocking(move || store_push_acks(&pool, &attempted)).await?;
+        blocking(move || -> Result<(), AppError> {
+            if !attempted.is_empty() {
+                store_push_acks(&pool, &attempted)?;
+            }
+            if !checkpoints.is_empty() {
+                store_push_checkpoints(&pool, &checkpoints)?;
+            }
+            Ok(())
+        })
+        .await?;
     }
     Ok(PushOutcome {
         pushed: report.pushed,
@@ -2091,6 +2334,8 @@ pub(crate) async fn sync_cloud_note(
             PullOutcome {
                 pulled: 0,
                 applied: Vec::new(),
+                stale_notes: Vec::new(),
+                stale_coverage: HashMap::new(),
             },
             PushOutcome {
                 pushed: 0,
@@ -3077,6 +3322,67 @@ mod tests {
                 .expect("ckpt get")
                 .is_some(),
             "unchanged ring must leave the checkpoint alone"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pull_status_allows_only_initialized() {
+        // Regression anchor for the E→Duo wedge: a second device must not
+        // pull journal rows before the owner's seed finished.
+        assert!(super::pull_status_allows(Some("initialized")));
+        assert!(!super::pull_status_allows(Some("empty")));
+        assert!(!super::pull_status_allows(Some("initializing")));
+        assert!(!super::pull_status_allows(Some("recovering")));
+        assert!(!super::pull_status_allows(Some("")));
+        assert!(!super::pull_status_allows(None));
+    }
+
+    #[test]
+    fn reset_head_flip_alone_does_not_rewind_but_sealed_key_eviction_does() {
+        let (pool, root) = unique_temp_db("beaver-ring-headflip");
+        let note = "flipping-note";
+        let old_key: [u8; 32] = [7u8; 32];
+        let new_key: [u8; 32] = [8u8; 32];
+        let evicted_key: [u8; 32] = [9u8; 32];
+
+        // Register [new, old], then "seal" a push with old (the ring tail).
+        super::reset_checkpoint_on_ring_change(&pool, note, &[new_key, old_key]).expect("register");
+        crate::db::db_set(
+            &pool,
+            &super::sealkey_key(note),
+            &super::seal_key_fingerprint(&old_key),
+            None,
+        )
+        .expect("seed sealkey");
+
+        // Same set, flipped head: peers try every ring key, so no rewind.
+        crate::db::db_set(&pool, &super::ckpt_key(note), "999", None).expect("re-seed ckpt");
+        super::reset_checkpoint_on_ring_change(&pool, note, &[old_key, new_key])
+            .expect("re-register flipped");
+        assert!(
+            crate::db::db_get(&pool, &super::ckpt_key(note), None)
+                .expect("ckpt get")
+                .is_some(),
+            "a head flip with the sealed key still in the ring must not rewind"
+        );
+
+        // Sealed-with key evicted from the ring entirely: rewind even though
+        // the ring set is unchanged since the last registration.
+        crate::db::db_set(
+            &pool,
+            &super::sealkey_key(note),
+            &super::seal_key_fingerprint(&evicted_key),
+            None,
+        )
+        .expect("reseal with evicted key");
+        super::reset_checkpoint_on_ring_change(&pool, note, &[old_key, new_key])
+            .expect("re-register same set");
+        assert!(
+            crate::db::db_get(&pool, &super::ckpt_key(note), None)
+                .expect("ckpt get")
+                .is_none(),
+            "sealed key leaving the ring must rewind for re-sealing"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

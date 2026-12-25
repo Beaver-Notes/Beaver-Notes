@@ -1363,6 +1363,18 @@ export function useAccountAuth() {
       );
     }
 
+    // A locked (or not-yet-created) vault cannot seed: the Rust scheduler
+    // returns idle without ever emitting progress, which surfaced as an 8s
+    // "Sync setup timed out" on fresh devices that signed in before entering
+    // their Notes password. Report the real cause immediately instead.
+    const { isKeyLoaded } = await import('@/utils/crypto/encryption.js');
+    if (!isKeyLoaded()) {
+      return skipSeed(
+        'vault-locked',
+        'Unlock your Notes password to finish setting up sync.'
+      );
+    }
+
     accountStore.setSeedStatus('seeding');
     accountStore.setSeedError('');
     accountStore.setSeedProgress({ phase: 'starting', uploaded: 0, total: 0 });

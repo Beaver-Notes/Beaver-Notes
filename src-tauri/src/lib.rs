@@ -92,8 +92,23 @@ fn prepare_linux_fontconfig() {
     std::env::set_var("FONTCONFIG_FILE", &path);
 }
 
+/// A relaunch child is spawned while the old process still owns the
+/// single-instance socket/mutex and data-directory lock. It blocks here until
+/// the old process exits and closes the stdin pipe, then continues normally.
+#[cfg(desktop)]
+fn wait_for_relaunch_signal() {
+    if std::env::var_os("BEAVER_RELAUNCH_WAIT_STDIN").is_none() {
+        return;
+    }
+    std::env::remove_var("BEAVER_RELAUNCH_WAIT_STDIN");
+    let mut byte = [0u8; 1];
+    let _ = std::io::Read::read(&mut std::io::stdin(), &mut byte);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(desktop)]
+    wait_for_relaunch_signal();
     install_rustls_provider();
 
     #[cfg(target_os = "linux")]
@@ -319,6 +334,7 @@ pub fn run() {
             commands::security::sync_register_shared_key,
             commands::security::sync_register_shared_keys,
             commands::security::sync_expect_shared_note,
+            commands::security::sync_expected_shared_notes,
             commands::security::sync_clear_shared_keys,
             commands::security::sync_register_shared_note_location,
             commands::security::encryption_reconcile_key_params,

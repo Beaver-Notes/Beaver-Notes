@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   keyLoaded: true,
   publish: null,
   setup: null,
+  seedCalls: [],
 }));
 
 vi.mock('@/store/account', () => ({
@@ -42,7 +43,10 @@ vi.mock('@/composable/useAccountAuth', () => ({
     signUpWithPassword: vi.fn(async () => {
       h.authenticated = true;
     }),
-    triggerSeed: vi.fn(),
+    triggerSeed: (...a) => {
+      h.seedCalls.push(a);
+      return Promise.resolve();
+    },
     refreshProfile: vi.fn(async () => {}),
     signOut: vi.fn(),
     signOutEverywhere: vi.fn(),
@@ -84,6 +88,7 @@ describe('useSettingsAccount vault key for a fresh account', () => {
     h.keyLoaded = true;
     h.publish = null;
     h.setup = null;
+    h.seedCalls = [];
   });
 
   // C-44: a freshly created account has no account-scope key params row, so
@@ -104,6 +109,24 @@ describe('useSettingsAccount vault key for a fresh account', () => {
     expect(h.authenticated).toBe(true);
     expect(h.publish).toEqual([{ force: true }]);
     expect(h.setup).toBeNull();
+    expect(h.seedCalls).toHaveLength(1);
+  });
+
+  it('does not start seeding while a sign-in vault key is still locked', async () => {
+    h.keyLoaded = false;
+    const account = useSettingsAccount({
+      dialog: makeDialog(),
+      translations: ref({ account: {}, dialog: { cancel: 'Cancel' } }),
+    });
+    account.signInEmail.value = 'ui-d@example.test';
+    account.signInPassword.value = 'AuditPassw0rd!';
+
+    await account.handleSignUpWithPassword();
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Seeding now would hit the Rust scheduler while the vault is locked
+    // (`!vault.0` → idle, no progress) and surface as "Sync setup timed out".
+    expect(h.seedCalls).toHaveLength(0);
   });
 
   it('asks for a key when the device has none yet', async () => {

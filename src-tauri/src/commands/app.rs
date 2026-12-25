@@ -544,6 +544,37 @@ pub(crate) fn app_ready(app: AppHandle, state: State<AppState>) -> Result<(), Ap
 #[tauri::command]
 #[specta::specta]
 pub(crate) fn helper_relaunch(app: AppHandle) -> Result<(), AppError> {
+    // `AppHandle::restart` spawns the replacement before this process exits.
+    // The replacement then loses the single-instance socket/mutex and
+    // data-directory lock race and quits, leaving no window behind (backup
+    // restore relaunch). Spawn the same binary with a stdin pipe held open by
+    // this process; the child blocks at the top of `run()` until this process
+    // exits and closes the pipe, then starts normally. Pure std, desktop-wide.
+    #[cfg(desktop)]
+    {
+        let exe = tauri::process::current_binary(&app.env())?;
+        let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(&args)
+            .env("BEAVER_RELAUNCH_WAIT_STDIN", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let child = cmd
+            .spawn()
+            .map_err(|e| AppError::Other(format!("relaunch helper: {e}")))?;
+        // Keep the write end open until this process exits; the OS closes it
+        // then and the child's stdin read returns EOF.
+        std::mem::forget(child);
+        app.exit(0);
+        return Ok(());
+    }
+    #[allow(unreachable_code)]
     app.restart();
     #[allow(unreachable_code)]
     Ok(())

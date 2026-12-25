@@ -134,9 +134,13 @@ fn json_truthy(v: &serde_json::Value) -> bool {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Gate {
     Proceed,
     Skip,
+    /// Server workspace already initialized (by any device): latch the seed
+    /// attempt off instead of re-probing every tick.
+    Done,
 }
 
 /// Marks a server snapshot this device could not open, with the timestamp it
@@ -219,17 +223,43 @@ async fn state_gate(client: &CloudClient, workspace_id: &str) -> Result<Gate, Cl
     // empty document set would skip a never-initialized workspace forever.
     // Claiming from `empty` is always allowed; contention is resolved by the
     // claim itself (a losing device yields on 409).
-    let empty = status == "empty";
     // A completed-but-never-finished init must wait for its claim to expire
     // before the server lets this device re-claim it.
-    let stalled = status == "initializing" && (documents.is_empty() || initialization_expired);
-    if empty || stalled {
-        crate::rs_log!("[sync::bootstrap] state gate: proceed (status={status})");
-        Ok(Gate::Proceed)
-    } else {
-        crate::rs_log!("[sync::bootstrap] state gate: skip (status={status})");
-        Ok(Gate::Skip)
+    let gate = classify_state(status, !documents.is_empty(), initialization_expired);
+    match gate {
+        Gate::Proceed => crate::rs_log!("[sync::bootstrap] state gate: proceed (status={status})"),
+        Gate::Done => crate::rs_log!("[sync::bootstrap] state gate: done (status=initialized)"),
+        Gate::Skip => crate::rs_log!("[sync::bootstrap] state gate: skip (status={status})"),
     }
+    Ok(gate)
+}
+
+/// Pure seed/init gate over the server-reported status.
+///
+/// - `empty` → this device may claim and seed.
+/// - `initialized` → already seeded (by any device); latch the attempt off
+///   rather than re-probing every tick (`Gate::Done`).
+/// - `initializing` with no docs yet, or with an expired lease → the holder
+///   never wrote anything and/or crashed; this device may reclaim.
+/// - `initializing` with docs and a live lease → another device owns the
+///   seed; wait (`Gate::Skip`).
+/// - `recovering` (or anything else) → skip until the server settles it.
+///
+/// Regression anchor for the E→Duo wedge: a second device that polls a
+/// workspace while the owner is seeding must see `Skip` (not proceed and not
+/// treat it as seeded), and once initialized it must latch `Done` so the
+/// probe stops; the probe must never depend on local checkpoints.
+fn classify_state(status: &str, has_documents: bool, initialization_expired: bool) -> Gate {
+    if status == "empty" {
+        return Gate::Proceed;
+    }
+    if status == "initialized" {
+        return Gate::Done;
+    }
+    if status == "initializing" && (!has_documents || initialization_expired) {
+        return Gate::Proceed;
+    }
+    Gate::Skip
 }
 
 /// Publish this device's vault key params (`vault-key-params.js:74-96`):
@@ -551,6 +581,7 @@ pub(crate) async fn seed_cloud_workspace(
 
     match state_gate(&client, workspace_id).await? {
         Gate::Skip => return Ok(false),
+        Gate::Done => return Ok(true),
         Gate::Proceed => {}
     }
 
@@ -580,7 +611,7 @@ pub(crate) async fn seed_cloud_workspace(
     let claim: serde_json::Value = match client
         .post_json(
             "/sync/initialize/claim",
-            &serde_json::json!({ "workspaceId": workspace_id }),
+            &serde_json::json!({ "workspaceId": workspace_id, "leaseRenewal": true }),
         )
         .await
     {
@@ -629,19 +660,65 @@ pub(crate) async fn seed_cloud_workspace(
         .ok_or_else(|| seed_fail("claim", "initialization claim missing token"))?
         .to_string();
 
-    // Everything past the claim runs under a 30-minute server lease. Any failure
-    // here without a release leaves the row at `status=initializing` with no way
+    // Everything past the claim runs under the server lease (5-min TTL,
+    // renewed by the heartbeat below while seeding). Any failure here
+    // without a release leaves the row at `status=initializing` with no way
     // back in until the TTL lapses, so the post-claim work is wrapped and the
     // lease released on Err before the original error travels on.
-    let seeded = seed_after_claim(
+    let heartbeat = {
+        let Ok(hb_client) = CloudClient::new(server_url, token) else {
+            return Err(seed_fail("claim", "heartbeat client unavailable"));
+        };
+        let hb_workspace = workspace_id.to_string();
+        let hb_token = claim_token.clone();
+        let handle: tokio::task::JoinHandle<Result<(), CloudFail>> = tokio::spawn(async move {
+            // Claim TTL is 2 minutes on the server; renew every 30s leaves
+            // room for a missed tick before another device could take over.
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+            tick.tick().await; // first tick is immediate; wait a full interval
+            loop {
+                tick.tick().await;
+                if let Err(e) = hb_client
+                    .post_json::<_, serde_json::Value>(
+                        "/sync/initialize/renew",
+                        &serde_json::json!({ "workspaceId": hb_workspace, "token": hb_token }),
+                    )
+                    .await
+                {
+                    crate::rs_log!(
+                        "[sync::bootstrap] initialization lease renew failed: {}",
+                        fail_str(&e)
+                    );
+                    return Err(e);
+                }
+            }
+        });
+        handle
+    };
+    let mut seed_fut = Box::pin(seed_after_claim(
         app,
         &client,
         workspace_id,
         &snapshots,
         &shared,
         &claim_token,
-    )
-    .await;
+    ));
+    let mut heartbeat = heartbeat;
+    let seeded = tokio::select! {
+        res = &mut seed_fut => {
+            heartbeat.abort();
+            res
+        }
+        hb = &mut heartbeat => {
+            // Lease renewal failed: stop seeding before another device can
+            // reclaim the workspace, and release only our own claim token.
+            release_initialize_claim(&client, workspace_id, &claim_token).await;
+            match hb {
+                Ok(Err(e)) => return Err(e),
+                _ => return Err(seed_fail("claim", "initialization lease heartbeat stopped")),
+            }
+        }
+    };
     match seeded {
         Ok(()) => {
             crate::rs_log!(
@@ -651,7 +728,7 @@ pub(crate) async fn seed_cloud_workspace(
             Ok(true)
         }
         Err(e) => {
-            release_initialize_claim(&client, workspace_id).await;
+            release_initialize_claim(&client, workspace_id, &claim_token).await;
             Err(e)
         }
     }
@@ -766,7 +843,7 @@ async fn seed_after_claim(
 /// Best-effort release of the initialization lease this device holds
 /// (`POST /sync/initialize/reset`). Never returns an error: the caller must
 /// surface the seeding failure, not a cleanup failure.
-async fn release_initialize_claim(client: &CloudClient, workspace_id: &str) {
+async fn release_initialize_claim(client: &CloudClient, workspace_id: &str, token: &str) {
     let result = client
         .post_json::<_, serde_json::Value>(
             "/sync/initialize/reset",
@@ -774,6 +851,7 @@ async fn release_initialize_claim(client: &CloudClient, workspace_id: &str) {
                 "workspaceId": workspace_id,
                 "confirm": true,
                 "confirmWorkspaceId": workspace_id,
+                "token": token,
             }),
         )
         .await;
@@ -849,6 +927,23 @@ fn is_valid_yjs_update(bytes: &[u8]) -> bool {
 /// True when the local cached snapshot is missing, empty, or corrupt, so
 /// bootstrap re-downloads the authoritative copy (JS `needsBootstrap`,
 /// `cloud.js:182-187`).
+/// Whether a server snapshot doc needs downloading on this pass, given the
+/// cached local snapshot, its dead-marker timestamp, and gap-force.
+/// A dead marker only blocks the snapshot it was written for: a newer one
+/// passes (F33b). A forced heal (gap repair) must pass unconditionally —
+/// the marker's timestamp is the *failure* time, always newer than the
+/// snapshot's own ts, so gating force on it wedged gapped notes permanently
+/// (a key arriving after the first failed decrypt could never heal).
+fn bootstrap_doc_needed(
+    doc: &BootstrapDoc,
+    cached: Option<&[u8]>,
+    dead_ts: Option<u64>,
+    forced: bool,
+) -> bool {
+    let dead_ok = forced || dead_ts.map_or(true, |ts| ts < doc.snapshot_ts.unwrap_or(0));
+    dead_ok && (forced || snapshot_needs_bootstrap(cached))
+}
+
 fn snapshot_needs_bootstrap(cached: Option<&[u8]>) -> bool {
     match cached {
         None => true,
@@ -1018,7 +1113,11 @@ pub(crate) async fn heal_gaps(
     })
     .await
     .map_err(|e| CloudFail::Fatal(AppError::Other(e.to_string())))?;
-    crate::rs_log!("[sync::bootstrap] healed {} gapped note(s)", applied.len());
+    // Logged only on progress: a pre-seed workspace has gaps but no snapshot
+    // docs to heal from, and this runs every tick.
+    if !applied.is_empty() {
+        crate::rs_log!("[sync::bootstrap] healed {} gapped note(s)", applied.len());
+    }
     Ok(applied)
 }
 
@@ -1087,14 +1186,12 @@ pub(crate) async fn bootstrap_from_snapshots(
     let needs: Vec<&BootstrapDoc> = docs
         .iter()
         .filter(|d| {
-            // A dead marker only blocks the snapshot it was written for: a
-            // newer one, including a forced heal, passes (F33b).
-            let dead_ok = dead
-                .get(&d.note_id)
-                .map_or(true, |ts| *ts < d.snapshot_ts.unwrap_or(0));
-            dead_ok
-                && (force.contains(&d.note_id)
-                    || snapshot_needs_bootstrap(cached.get(&d.note_id).map(Vec::as_slice)))
+            bootstrap_doc_needed(
+                d,
+                cached.get(&d.note_id).map(Vec::as_slice),
+                dead.get(&d.note_id).copied(),
+                force.contains(&d.note_id),
+            )
         })
         .collect();
     if needs.is_empty() {
@@ -1529,6 +1626,46 @@ mod tests {
             b"definitely not a yjs update"
         )));
         assert!(!snapshot_needs_bootstrap(Some(&valid_yjs_update())));
+    }
+
+    #[test]
+    fn classify_state_covers_seed_gate_matrix() {
+        // Fresh workspace: seedable.
+        assert_eq!(classify_state("empty", false, false), Gate::Proceed);
+        // Another device holds a live lease and has written docs: wait.
+        assert_eq!(classify_state("initializing", true, false), Gate::Skip);
+        // Lease expired mid-seed: reclaimable (crashed holder).
+        assert_eq!(classify_state("initializing", true, true), Gate::Proceed);
+        // Lease held but holder wrote nothing yet: proceed to claim (server
+        // arbitrates contention with 409).
+        assert_eq!(classify_state("initializing", false, false), Gate::Proceed);
+        // Seeded: latch done, never re-probe/re-claim.
+        assert_eq!(classify_state("initialized", true, false), Gate::Done);
+        // Server-side recovery in progress: leave it alone.
+        assert_eq!(classify_state("recovering", true, false), Gate::Skip);
+    }
+
+    #[test]
+    fn bootstrap_doc_needed_forced_heal_bypasses_dead_marker() {
+        let doc = BootstrapDoc {
+            note_id: "n".into(),
+            snapshot_ts: Some(1000),
+            note_ts: None,
+        };
+        let valid = valid_yjs_update();
+        // Dead marker from a failed decrypt at t=2000 (after the snapshot's
+        // own ts): blocks a normal pass, and a valid cache needs nothing.
+        assert!(!bootstrap_doc_needed(&doc, None, Some(2000), false));
+        assert!(!bootstrap_doc_needed(&doc, Some(&valid), Some(2000), false));
+        // Forced heal passes regardless of the marker or cache state.
+        assert!(bootstrap_doc_needed(&doc, None, Some(2000), true));
+        assert!(bootstrap_doc_needed(&doc, Some(&valid), Some(2000), true));
+        // A newer snapshot (ts > marker) passes unforced when uncached.
+        let newer = BootstrapDoc {
+            snapshot_ts: Some(3000),
+            ..doc.clone()
+        };
+        assert!(bootstrap_doc_needed(&newer, None, Some(2000), false));
     }
 }
 

@@ -27,9 +27,14 @@ export function mergeNoteEntry(existing, meta) {
   let needsSnapshot = false;
   if (merged.isLocked) {
     merged.cardPreview = EMPTY_CARD_PREVIEW;
-  } else if (meta.cardPreview && meta.cardPreview.blocks) {
+  } else if (meta.cardPreview && Array.isArray(meta.cardPreview.blocks) && meta.cardPreview.blocks.length > 0) {
     // Persisted preview: no content load or conversion (launch speed).
     merged.cardPreview = meta.cardPreview;
+  } else if (meta.cardPreview && Array.isArray(meta.cardPreview.blocks) && meta.cardPreview.blocks.length === 0) {
+    // An explicit empty preview can mean the note was cleared; don't keep a
+    // stale non-empty card. Load the snapshot to confirm the current content.
+    merged.cardPreview = meta.cardPreview;
+    needsSnapshot = true;
   } else if (
     existing.cardPreview &&
     JSON.stringify(existing.cardPreview) !== JSON.stringify(EMPTY_CARD_PREVIEW)

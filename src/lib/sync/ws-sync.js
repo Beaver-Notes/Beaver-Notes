@@ -1,4 +1,6 @@
 import { WebsocketProvider } from 'y-websocket'
+import * as encoding from 'lib0/encoding'
+import * as syncProtocol from 'y-protocols/sync'
 import * as awarenessProtocol from 'y-protocols/awareness'
 import { shallowRef, ref } from 'vue'
 import { useAccountStore } from '@/store/account'
@@ -521,6 +523,41 @@ export async function ensureMetaRoomKey(workspaceId) {
   return workspaceKeyHex
 }
 
+// y-websocket hard-codes a 30s `messageReconnectTimeout`: a connected socket
+// that receives no frame for 30s is closed and retried with a fresh ticket.
+// Our relay only fans frames out to *other* sockets and sends no sync-step
+// reply, so an idle room (meta with nobody editing, or a note nobody has open
+// elsewhere) receives nothing after the handshake and is torn down and
+// reconnected every ~30s — visible as constant ws-ticket churn and "upgrade
+// rejected" rejoin races. Refresh the provider's liveness clock while its
+// socket is actually open: real closes still arrive through the socket close
+// event, and the relay's own ping/pong heartbeat reaps dead sockets.
+function keepIdleProviderAlive(provider) {
+  if (!provider || typeof provider.destroy !== 'function') return provider
+  const timer = setInterval(() => {
+    // Send a real sync step 1 so the relay answers with sync step 2: a live
+    // socket refreshes wsLastMessageReceived from real traffic, while a dead
+    // blackholed socket never gets a reply and y-websocket's 30s timeout
+    // reconnects it instead of being kept artificially alive forever.
+    const ws = provider.ws
+    if (!provider.wsconnected || !ws || ws.readyState !== 1) return
+    try {
+      const encoder = encoding.createEncoder()
+      encoding.writeVarUint(encoder, 0) // messageSync
+      syncProtocol.writeSyncStep1(encoder, provider.doc)
+      ws.send(encoding.toUint8Array(encoder))
+    } catch (err) {
+      logger.warn('[ws-sync] keepalive sync probe failed:', err?.message || err)
+    }
+  }, 10_000)
+  const destroy = provider.destroy.bind(provider)
+  provider.destroy = (...args) => {
+    clearInterval(timer)
+    return destroy(...args)
+  }
+  return provider
+}
+
 function createWsSync() {
   const workspaceStore = useWorkspaceStore()
 
@@ -779,6 +816,8 @@ function createWsSync() {
         ),
       })
 
+      keepIdleProviderAlive(provider)
+
       // Mark the room's first-sync state on the shared awareness so the
       // live-collab extension can ignore the opening catch-up (it would
       // otherwise flash a highlight over the note's pre-existing content).
@@ -911,6 +950,7 @@ function createWsSync() {
           collabKeys.get(roomName),
         ),
       })
+      keepIdleProviderAlive(provider)
       metaRoomAwareness.value = provider.awareness
 
       // On connection/reconnection: re-attach notification listener, trigger a

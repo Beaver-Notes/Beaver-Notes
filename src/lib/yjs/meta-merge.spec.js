@@ -51,6 +51,18 @@ describe('mergeNoteEntry', () => {
     expect(needsSnapshot).toBe(false);
   });
 
+  it('does not accept an empty persisted cardPreview as final preview', () => {
+    // A card created before its first content edit carries {blocks: []}. A
+    // receiving device must still load the snapshot, or the card reads
+    // "No content" until the note is opened.
+    const { note, needsSnapshot } = mergeNoteEntry(
+      {},
+      { id: '1', title: 'x', cardPreview: { version: 1, blocks: [], hasMore: false } }
+    );
+    expect(needsSnapshot).toBe(true);
+    expect(note.cardPreview).toBeTruthy();
+  });
+
   it('uses a persisted cardPreview from the workspace doc (no snapshot load)', () => {
     const cardPreview = { blocks: [{ kind: 'text', text: 'Hello' }], hasMore: false };
     const { note: merged, needsSnapshot } = mergeNoteEntry(

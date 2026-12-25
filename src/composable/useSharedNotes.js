@@ -1,5 +1,5 @@
 import { ref } from 'vue';
-import { listSharedWithMe } from '@/lib/api/collaboration';
+import { listSharedWithMe, listCollaborators } from '@/lib/api/collaboration';
 import { logger } from '@/utils/logger';
 import { isSharedNote, sharedNoteRole, applySharedNoteAccess, syncSharedNote } from '@/utils/sync/shared-notes';
 import { expectSharedSyncNote } from '@/utils/sync/shared-keys';
@@ -117,6 +117,40 @@ export function scheduleSharedNotePush(noteId) {
   void push();
 }
 
+// Stale expectation cleanup: a note can stay durably marked "expected shared"
+// (abandoned share, revoked invite, crash mid-provision). Shared-with-me only
+// covers incoming shares, so ask the server for each remaining marked note's
+// collaborators; when nobody else is invited, release the mark or the push
+// defers the note forever with "deferring shared note with no registered key".
+async function reconcileStaleSharedExpectations({ serverUrl, selfId, incomingIds }) {
+  let expected = [];
+  try {
+    const { backend } = await import('@/lib/tauri-bridge');
+    expected = (await backend.invoke('sync:expectedSharedNotes')) || [];
+  } catch (err) {
+    logger.warn('[shared-notes] expected list unavailable:', err?.message || err);
+    return;
+  }
+  if (!Array.isArray(expected) || expected.length === 0) return;
+  const incoming = new Set(incomingIds || []);
+  for (const noteId of expected) {
+    if (!noteId || incoming.has(noteId)) continue;
+    let invitations;
+    try {
+      invitations = await listCollaborators(noteId, { baseUrl: serverUrl });
+    } catch {
+      // Unknown (offline, not pushed yet): keep deferring, fail closed.
+      continue;
+    }
+    const others = (invitations || []).filter(
+      (inv) => inv && inv.userId && inv.userId !== selfId
+    );
+    if (others.length === 0) {
+      await expectSharedSyncNote(noteId, false).catch(() => {});
+    }
+  }
+}
+
 async function fetchSharedNotes({ force = false } = {}) {
   if (fetchInFlight && !force) return fetchInFlight;
   const { accountStore } = await stores();
@@ -147,6 +181,11 @@ async function fetchSharedNotes({ force = false } = {}) {
       // session before any content can be pushed.
       await materializeSharedNotes();
       await applySharedNoteAccess(rows, { selfId: accountStore.profile?.id || null });
+      await reconcileStaleSharedExpectations({
+        serverUrl: accountStore.serverUrl,
+        selfId: accountStore.profile?.id || null,
+        incomingIds: (rows || []).map((row) => row?.noteId),
+      });
       await syncSharedNotes();
       // Keys that resolve only now missed the decrypt window of that pull, so
       // re-pull them keyed instead of leaving the note empty until reopen.

@@ -251,7 +251,6 @@ async function persistUpdate(noteId, update) {
     );
     return false;
   }
-  queueSyncWrite(noteId);
   // A locally persisted update is a user edit: only those become versions.
   // Sync also pushes chunk re-seeds, manifest bumps and echoes, and committing
   // those filled history with entries nobody made.
@@ -259,7 +258,15 @@ async function persistUpdate(noteId, update) {
   return true;
 }
 
-const FLUSH_DELAY_MS = 300;
+// Local SQLite durability cadence (crash loss window), deliberately separate
+// from the sync push cadence: a hard kill inside this window lost the last
+// keystrokes because the Yjs delta lived only in memory. 50ms makes that
+// window negligible while sync pushes stay debounced (SYNC_KICK_DEBOUNCE_MS)
+// so typing never turns into per-50ms uploads.
+const FLUSH_DELAY_MS = 50;
+// Sync dirty-kick stays trailing-debounced after the last local persist: the
+// same effective push cadence as before eager local flushing.
+const SYNC_KICK_DEBOUNCE_MS = 300;
 // Failed persists stay buffered; retry on a slower cadence so a transient IPC
 // failure recovers without a tight loop, and a persistent one keeps retrying.
 const PERSIST_RETRY_DELAY_MS = 2000;
@@ -292,6 +299,8 @@ export function useNoteYjs() {
   const pendingByNote = new Map();
   let flushTimer = null;
   let retryTimer = null;
+  let syncKickTimer = null;
+  let lastFlushedNoteId = null;
   let lastCompactAt = Date.now();
   let updatesSinceCompact = 0;
 
@@ -385,6 +394,17 @@ export function useNoteYjs() {
     }, PERSIST_RETRY_DELAY_MS);
   }
 
+  // Trailing sync dirty-kick: local SQLite is already durable, this only
+  // tells Rust there is something to upload once typing settles.
+  function scheduleSyncKick(noteId) {
+    lastFlushedNoteId = noteId || lastFlushedNoteId;
+    if (syncKickTimer) clearTimeout(syncKickTimer);
+    syncKickTimer = setTimeout(() => {
+      syncKickTimer = null;
+      queueSyncWrite(lastFlushedNoteId);
+    }, SYNC_KICK_DEBOUNCE_MS);
+  }
+
   // Flush buffered deltas. With no noteId, every buffered note is flushed (note
   // switch / teardown). A failed note stays buffered for a later retry.
   async function flushPendingUpdates(noteId) {
@@ -406,6 +426,9 @@ export function useNoteYjs() {
         scheduleRetryFlush();
         continue;
       }
+      // Local write succeeded: schedule one trailing dirty-kick, not one per
+      // 50ms flush (queueSyncWrite itself would kick per persist before).
+      scheduleSyncKick(id);
 
       // Keep the search index in sync with the Yjs content — persistUpdate only
       // writes updates to storage; without this, content edits were invisible

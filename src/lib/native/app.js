@@ -77,8 +77,17 @@ export function openFileExternal(path) {
   return backend.invoke('open-file-external', path);
 }
 
-export function relaunchApp() {
-  return backend.invoke('helper:relaunch');
+export async function relaunchApp() {
+  if (backend.isDesktopRuntime()) return backend.invoke('helper:relaunch');
+  // Mobile OSes cannot reliably spawn a replacement process; stop the native
+  // scheduler and reload the webview in place so the restored DB is re-read.
+  try {
+    const { stopRustSync } = await import('@/utils/sync/rust-shim.js');
+    await stopRustSync();
+  } catch {}
+  if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+    window.location.reload();
+  }
 }
 
 export function quitApp() {

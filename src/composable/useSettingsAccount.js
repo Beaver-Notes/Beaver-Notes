@@ -99,7 +99,32 @@ export function useSettingsAccount({ dialog, translations }) {
     draftServerUrl.value = defaultServerUrl;
   }
 
+  // Auth attempts must land on the draft server, not the stored one: persist
+  // it first (same dance as Onboarding) and abort on a rejected/invalid URL
+  // so the error stays visible instead of signing in against the old host.
+  async function ensureServerUrl() {
+    const url = (draftServerUrl.value || '').trim();
+    if (!url || url === accountStore.serverUrl) return true;
+    await saveServerUrl();
+    return !accountStore.error;
+  }
+
+  // Signing in is not enough to seed: a fresh device with a remote vault must
+  // join it (enter the Notes password) before the vault key is loaded. The
+  // join prompt is non-blocking, so seeding right after it started the seed
+  // watcher while the vault was still locked and always timed out.
+  async function seedIfVaultReady() {
+    const { isKeyLoaded } = await import('@/utils/crypto/encryption.js');
+    if (!isKeyLoaded()) return;
+    try {
+      await auth.triggerSeed();
+    } catch (e) {
+      logger.warn('[settings] account seed failed:', e);
+    }
+  }
+
   async function handleSignInWithPassword() {
+    if (!(await ensureServerUrl())) return;
     clearError();
     if (!signInEmail.value?.trim() || !signInPassword.value) {
       accountStore.setError(
@@ -116,9 +141,7 @@ export function useSettingsAccount({ dialog, translations }) {
       signInPassword.value = '';
       if (accountStore.isAuthenticated) {
         if (await detectAndPromptVaultJoin()) {
-          auth.triggerSeed().catch((e) =>
-            logger.warn('[settings] account seed failed:', e)
-          );
+          await seedIfVaultReady();
         }
       }
     } catch {
@@ -127,6 +150,7 @@ export function useSettingsAccount({ dialog, translations }) {
   }
 
   async function handleSignUpWithPassword() {
+    if (!(await ensureServerUrl())) return;
     clearError();
     if (!signInEmail.value?.trim() || !signInPassword.value) {
       accountStore.setError(
@@ -145,9 +169,7 @@ export function useSettingsAccount({ dialog, translations }) {
       signUpUsername.value = '';
       if (accountStore.isAuthenticated) {
         if (await detectAndPromptVaultJoin()) {
-          auth.triggerSeed().catch((e) =>
-            logger.warn('[settings] account seed failed:', e)
-          );
+          await seedIfVaultReady();
         }
       }
     } catch {
@@ -156,14 +178,13 @@ export function useSettingsAccount({ dialog, translations }) {
   }
 
   async function handleSignInWithPasskey() {
+    if (!(await ensureServerUrl())) return;
     clearError();
     try {
       await auth.signInWithPasskey(passkeyEmail.value?.trim() || null);
       if (accountStore.isAuthenticated) {
         if (await detectAndPromptVaultJoin()) {
-          auth.triggerSeed().catch((e) =>
-            logger.warn('[settings] account seed failed:', e)
-          );
+          await seedIfVaultReady();
         }
       }
     } catch {
@@ -172,14 +193,13 @@ export function useSettingsAccount({ dialog, translations }) {
   }
 
   async function handleSignUpWithPasskey() {
+    if (!(await ensureServerUrl())) return;
     clearError();
     try {
       await auth.signUpWithPasskey(passkeyEmail.value?.trim() || null);
       if (accountStore.isAuthenticated) {
         if (await detectAndPromptVaultJoin()) {
-          auth.triggerSeed().catch((e) =>
-            logger.warn('[settings] account seed failed:', e)
-          );
+          await seedIfVaultReady();
         }
       }
     } catch {
@@ -783,6 +803,7 @@ export function useSettingsAccount({ dialog, translations }) {
     workspaceLabel,
     saveServerUrl,
     resetServerUrl,
+    ensureServerUrl,
     handleSignInWithPassword,
     handleSignUpWithPassword,
     handleSignInWithPasskey,

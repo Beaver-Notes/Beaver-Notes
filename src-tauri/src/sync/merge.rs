@@ -205,6 +205,32 @@ pub(crate) async fn compact_note(app: AppHandle, note_id: String) -> Result<(), 
     let upload_pool = pool.clone();
     let upload_note_in_closure = note_id.clone();
     let upload = tokio::task::spawn_blocking(move || -> Result<MergedUpload, AppError> {
+        // Capture coverage BEFORE reading rows and before any async upload:
+        // rows pulled/pushed after this point are not in the snapshot. If a
+        // gap/hold marker exists, send no coverage at all so the server keeps
+        // every journal row until the gap heals.
+        let has_gap = crate::db::db_get(
+            &upload_pool,
+            &super::cloud::gap_key(&upload_note_in_closure),
+            None,
+        )
+        .ok()
+        .flatten()
+        .is_some()
+            || crate::db::db_get(
+                &upload_pool,
+                &super::cloud::hold_key(&upload_note_in_closure),
+                None,
+            )
+            .ok()
+            .flatten()
+            .is_some();
+        let covered = if has_gap {
+            serde_json::json!({})
+        } else {
+            super::cloud::load_server_checkpoint(&upload_pool, &upload_note_in_closure)
+                .unwrap_or_else(|| serde_json::json!({}))
+        };
         let rows = db::yjs_get_updates(&upload_pool, &upload_note_in_closure, Some(key))?;
         if rows.is_empty() {
             return Ok(None);
@@ -250,6 +276,7 @@ pub(crate) async fn compact_note(app: AppHandle, note_id: String) -> Result<(), 
             Ok(sealed) => Some((
                 sealed,
                 last_generation(&upload_pool, &upload_note_in_closure),
+                covered,
             )),
             Err(e) => {
                 crate::rs_log!(
@@ -268,7 +295,7 @@ pub(crate) async fn compact_note(app: AppHandle, note_id: String) -> Result<(), 
     // leaves the update rows for a later pass. Detached for the same reason the
     // scheduler compacts off-tick — no network I/O inside the DB closure, and no
     // caller waiting on it.
-    if let Some(((sealed, snapshot_ts), last_generation)) = upload {
+    if let Some(((sealed, snapshot_ts), last_generation, covered)) = upload {
         let upload_pool = pool.clone();
         let upload_note = note_id.clone();
         tauri::async_runtime::spawn(async move {
@@ -278,6 +305,7 @@ pub(crate) async fn compact_note(app: AppHandle, note_id: String) -> Result<(), 
                 last_generation.saturating_add(1),
                 snapshot_ts,
                 sealed,
+                covered,
             )
             .await;
         });
@@ -333,7 +361,7 @@ fn store_generation(pool: &DbPool, note_id: &str, generation: i64) {
 
 /// Snapshot bytes with their row timestamp, and the merged clock, for an
 /// upload that has a snapshot to send.
-type MergedUpload = Option<((Vec<u8>, u64), i64)>;
+type MergedUpload = Option<((Vec<u8>, u64), i64, serde_json::Value)>;
 
 fn fail_str(e: &CloudFail) -> String {
     match e {
@@ -372,6 +400,7 @@ async fn upload_compaction_snapshot(
     generation: i64,
     snapshot_ts: u64,
     sealed: Vec<u8>,
+    covered: serde_json::Value,
 ) {
     if super::scheduler::owner_only_forbidden() {
         return;
@@ -407,6 +436,7 @@ async fn upload_compaction_snapshot(
                 "noteId": note_id,
                 "generation": generation,
                 "snapshotTs": snapshot_ts,
+                "covered": covered,
                 "data": BASE64.encode(&sealed),
             }),
         )

@@ -171,7 +171,18 @@ async function applyStored(backend, noteId, snapshot) {
   // now that Rust gzips every snapshot, a local base64 decode yields gzip bytes
   // and `applyRemote` throws `fs[t&31]`, so go through the inflating helper.
   if (snapshot?.length) {
-    applyRemote(noteId, await snapshotBytes(snapshot));
+    try {
+      applyRemote(noteId, await snapshotBytes(snapshot));
+    } catch (err) {
+      // A merged snapshot can be rejected by Yjs integration (orphaned struct
+      // origin) while the per-update log still applies cleanly. Fall through to
+      // the update replay instead of dropping the whole note from the batch.
+      logger.warn(
+        '[sync] snapshot apply failed, replaying stored updates for',
+        noteId,
+        err?.message,
+      );
+    }
   }
   // Only an open doc needs the update replay: buffering it for every closed
   // note churns the 8-entry pending buffer and the note reloads from disk on
@@ -222,7 +233,7 @@ export async function applySyncedNotes(noteIds) {
         if (!noteId) continue;
         await applyStored(backend, noteId, snapshot);
       } catch (err) {
-        logger.warn('[sync] snapshot apply failed, skipping note in batch', err?.message);
+        logger.warn('[sync] snapshot apply failed, skipping note in batch', noteId, err?.message);
       }
     }
   } catch {

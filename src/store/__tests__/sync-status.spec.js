@@ -85,6 +85,14 @@ describe('describeStatus', () => {
     expect(describeStatus('storage-full').text).toMatch(/storage is full/i)
   })
 
+  it('reports not-initialized pushes as transient, not a failure', () => {
+    // The server refuses journal writes until the owner seeds the workspace;
+    // a member device hits this on its first ticks. It resolves on its own
+    // once seeding completes, so no alarm and no sign-in prompt.
+    expect(describeStatus('not-initialized').tone).toBe('transient')
+    expect(describeStatus('not-initialized').text).toMatch(/setting up/i)
+  })
+
   it('an oversized item surfaces a message instead of failing silently', () => {
     // The Rust push engine reports item-too-large rather than advancing past a
     // rejected row. Unmapped, the sync strip would show nothing at all.

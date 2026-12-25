@@ -59,14 +59,30 @@ async function readFileAsUint32(file) {
   });
 }
 
+function randomToken() {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // fall through to Math.random
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 async function createFileDestination(file, id) {
   const appDirectory = await getAppDirectory();
   const { ext, name } = path.parse(sourceFileName(file));
-  const fileName = `${name}${ext}`;
+  const displayName = `${name}${ext}`;
+  // Store under a unique name so two devices attaching different files with
+  // the same display name never overwrite each other's asset slot/key. The
+  // node's fileName attribute keeps the user-facing original name.
+  const storedBase = await sha256Hex(`${displayName}:${Date.now()}:${randomToken()}`);
+  const fileName = `${storedBase}${ext}`;
   const assetsPath = path.join(appDirectory, 'assets', id);
   await backend.invoke('fs:ensureDir', assetsPath);
   const destPath = path.join(assetsPath, fileName);
-  return { destPath, fileName };
+  return { destPath, fileName, displayName };
 }
 
 export async function saveFile(file, id) {
@@ -75,7 +91,7 @@ export async function saveFile(file, id) {
   }
   const t = speed('asset_save_file');
   try {
-    const { fileName, destPath } = await createFileDestination(file, id);
+    const { fileName, displayName, destPath } = await createFileDestination(file, id);
     if (typeof file === 'string') {
       // Rust streams the encrypt; the file never enters the WebView.
       await copyPath(file, destPath);
@@ -88,7 +104,7 @@ export async function saveFile(file, id) {
     }
     const relativePath = `assets://${id}/${fileName}`;
     t?.end();
-    return { fileName, relativePath };
+    return { fileName: displayName, storedFileName: fileName, relativePath };
   } catch (error) {
     console.error(error);
     throw new Error('Failed to save file', { cause: error });
@@ -103,7 +119,7 @@ async function sha256Hex(input) {
 async function createImageDestination(file, id, timestamp) {
   const appDirectory = await getAppDirectory();
   const { ext, name } = path.parse(sourceFileName(file));
-  const fileName = `${await sha256Hex(name + timestamp)}${ext}`;
+  const fileName = `${await sha256Hex(name + timestamp + randomToken())}${ext}`;
   const assetsPath = path.join(appDirectory, 'assets', id);
   await backend.invoke('fs:ensureDir', assetsPath);
   const destPath = path.join(assetsPath, fileName);
