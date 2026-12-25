@@ -342,7 +342,7 @@ export async function seedWorkspaceDocFromData(
   deletedIds,
   deletedFolderIds,
   excludeIds,
-  { skipExistingNotes = false } = {},
+  { skipExistingNotes = false, mergeExistingNotes = false } = {},
 ) {
   const doc = getWorkspaceDoc();
   const yNotes = doc.getMap('notes');
@@ -367,6 +367,7 @@ export async function seedWorkspaceDocFromData(
   ];
 
   let seededNotes = 0;
+  let updatedNotes = 0;
   let seededFolders = 0;
   let seededLabels = 0;
   // A note/folder the legacy app deleted must never be recreated by an import.
@@ -388,6 +389,45 @@ export async function seedWorkspaceDocFromData(
       // A resumed import must not clobber titles/previews edited since the
       // partial import (nor resurrect notes the user deleted).
       if (skipExistingNotes && yNotes.has(id)) continue;
+      const existingNote = yNotes.get(id);
+      if (existingNote instanceof Y.Map && mergeExistingNotes) {
+        // Twin repair: a shared note whose source copy is newer updates its
+        // metadata in place without replacing the Y.Map identity.
+        for (const field of SEED_META_FIELDS) {
+          if (field === 'createdAt' || field === 'updatedAt') {
+            const raw = note[field];
+            if (raw === undefined) continue;
+            const normalized = normalizeEpochTimestamp(raw);
+            if (!Number.isFinite(normalized)) continue;
+            const year = new Date(normalized).getUTCFullYear();
+            if (year < 2000 || year > 2100) continue;
+            existingNote.set(field, normalized);
+          } else if (field === 'labels' && Array.isArray(note.labels)) {
+            // Labels are a Y.Array so concurrent add/remove merges per element;
+            // replacing it with a plain array would be whole-array LWW.
+            const desired = note.labels.filter((label) => typeof label === 'string');
+            const current = existingNote.get('labels');
+            if (current instanceof Y.Array) {
+              const present = current.toArray();
+              for (let i = present.length - 1; i >= 0; i--) {
+                if (!desired.includes(present[i])) current.delete(i, 1);
+              }
+              const after = current.toArray();
+              for (const label of desired) {
+                if (!after.includes(label)) current.push([label]);
+              }
+            } else {
+              const arr = new Y.Array();
+              if (desired.length) arr.push(desired);
+              existingNote.set('labels', arr);
+            }
+          } else if (note[field] !== undefined) {
+            existingNote.set(field, note[field]);
+          }
+        }
+        updatedNotes++;
+        continue;
+      }
       const yNote = new Y.Map();
       for (const field of SEED_META_FIELDS) {
         if (field === 'createdAt' || field === 'updatedAt') {
@@ -402,6 +442,11 @@ export async function seedWorkspaceDocFromData(
           const year = new Date(normalized).getUTCFullYear();
           if (year < 2000 || year > 2100) continue;
           yNote.set(field, normalized);
+        } else if (field === 'labels' && Array.isArray(note.labels)) {
+          const arr = new Y.Array();
+          const desired = note.labels.filter((label) => typeof label === 'string');
+          if (desired.length) arr.push(desired);
+          yNote.set('labels', arr);
         } else if (note[field] !== undefined) {
           yNote.set(field, note[field]);
         }
@@ -428,7 +473,7 @@ export async function seedWorkspaceDocFromData(
     }
   }, 'seed');
 
-  return { seededNotes, seededFolders, seededLabels };
+  return { seededNotes, updatedNotes, seededFolders, seededLabels };
 }
 
 /** Reader adoption for a received note: when the meta mirror never carried a

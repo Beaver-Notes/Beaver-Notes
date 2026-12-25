@@ -79,10 +79,13 @@ describe('workspace repair', () => {
     expect(carried).toEqual({ ids: [], meta: [], folders: {}, labels: [], labelColors: {} });
   });
 
-  it('does nothing without a workspace or ids', async () => {
+  it('does nothing without a workspace; empty ids still reads metadata', async () => {
     const empty = { ids: [], meta: [], folders: {}, labels: [], labelColors: {} };
     expect(await carryNotesIntoActiveWorkspace('', ['n1'])).toEqual(empty);
+    snapshotsSpy.mockImplementation(async (workspaceId, ids) => {
+      if (ids.includes('meta')) return { meta: metaSnapshot([]) };
+      return {};
+    });
     expect(await carryNotesIntoActiveWorkspace('local-1', [])).toEqual(empty);
-    expect(snapshotsSpy).not.toHaveBeenCalled();
   });
 });

@@ -128,8 +128,20 @@ async function run({ reason = 'boot' } = {}) {
     const newer = source.readable ? newerNoteIds(source, active) : [];
     const toBring = [...new Set([...localOnly.map((note) => note.id), ...newer])];
     const cloudOnly = (difference?.cloudOnly || []).length;
+    const missingFolders = source.readable
+      ? Object.keys(source.folders || {}).filter((id) => !active.folders?.[id]).length
+      : 0;
+    const missingLabels = source.readable
+      ? (source.labels || []).filter((name) => !(active.labels || []).includes(name)).length
+      : 0;
+    const missingLabelColors = source.readable
+      ? Object.entries(source.labelColors || {}).filter(
+          ([name, color]) => color && !active.labelColors?.[name],
+        ).length
+      : 0;
+    const needsMeta = missingFolders > 0 || missingLabels > 0 || missingLabelColors > 0;
 
-    if (toBring.length === 0 && source.readable) {
+    if (toBring.length === 0 && !needsMeta && source.readable) {
       // The account already holds everything this workspace holds, at least as
       // new. Nothing to choose, nothing to ask: the extra copy just goes.
       try {
@@ -142,23 +154,47 @@ async function run({ reason = 'boot' } = {}) {
       continue;
     }
 
-    if (toBring.length === 0) {
+    if (toBring.length === 0 && !needsMeta) {
       // Same shapes on both sides but no readable meta to compare freshness
       // with: do not quietly archive a workspace that may hold an edit. Leave
       // the pair open; a build that can read it, or the next launch, decides.
       continue;
     }
 
-    const onlyHere = toBring.length;
-    const sentences = [
-      `“${local.name}” has ${countLabel(onlyHere, 'note')} your account doesn't have.`,
-    ];
+    const newCount = localOnly.length;
+    const updatedCount = newer.length;
+    const sentences = [];
+    if (newCount > 0 && updatedCount > 0) {
+      sentences.push(
+        `“${local.name}” has ${countLabel(newCount, 'note')} your account doesn't have and ${countLabel(updatedCount, 'note')} with newer edits.`,
+      );
+    } else if (newCount > 0) {
+      sentences.push(
+        `“${local.name}” has ${countLabel(newCount, 'note')} your account doesn't have.`,
+      );
+    } else if (updatedCount > 0) {
+      sentences.push(
+        `“${local.name}” has ${countLabel(updatedCount, 'note')} with newer edits.`,
+      );
+    }
     if (cloudOnly > 0) {
       sentences.push(
         `${target.name ? `“${target.name}”` : 'Your account'} keeps its ${countLabel(cloudOnly, 'note')}.`,
       );
     }
-    sentences.push('This extra copy is removed after the move.');
+    if (needsMeta) {
+      const parts = [];
+      if (missingFolders > 0) parts.push(countLabel(missingFolders, 'folder'));
+      if (missingLabels > 0) parts.push(countLabel(missingLabels, 'label'));
+      if (missingLabels === 0 && missingLabelColors > 0) {
+        parts.push(countLabel(missingLabelColors, 'label color'));
+      }
+      sentences.push(`Missing ${parts.join(' and ')} are added.`);
+    }
+    if (toBring.length > 0) sentences.push('Attachments for these notes come along.');
+    sentences.push(
+      'This extra copy is kept as deleted for 10 days, so you can restore it from the workspace switcher.',
+    );
 
     const move = await ask({
       title: 'Bring these notes into your account?',
@@ -183,12 +219,12 @@ async function run({ reason = 'boot' } = {}) {
     try {
       const { carryNotesIntoActiveWorkspace } = await import('@/lib/workspace-repair');
       const carried = await carryNotesIntoActiveWorkspace(local.id, toBring);
-      if (!carried.ids.length) {
+      if (toBring.length > 0 && !carried.ids.length) {
         throw new Error('The notes could not be read from this device.');
       }
       // Bodies first, then the metadata that makes them show up. Only the
       // account's workspace is written; the local copy is untouched until the
-      // retirement below.
+      // retirement below. Shared notes with newer local meta merge in place.
       const { seedWorkspaceDocFromData, writeStoresFromWorkspace } = await import(
         '@/lib/yjs/meta-store'
       );
@@ -201,6 +237,7 @@ async function run({ reason = 'boot' } = {}) {
         {},
         {},
         new Set(),
+        { mergeExistingNotes: true },
       );
       await writeStoresFromWorkspace();
       // Push the carried notes on the next cycle rather than waiting for an

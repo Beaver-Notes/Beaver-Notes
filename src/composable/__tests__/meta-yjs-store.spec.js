@@ -281,6 +281,38 @@ describe('seedWorkspaceDocFromData (frontend-led import)', () => {
     expect(doc.getMap('notes').get('n1').get('title')).toBe('edited');
     expect(doc.getMap('notes').get('n2').get('title')).toBe('new');
   });
+
+  it('merges newer twin metadata into an existing note in place', async () => {
+    const { seedWorkspaceDocFromData } = await import('@/lib/yjs/meta-store.js');
+    const doc = docHolder.doc;
+    const existing = new Y.Map();
+    existing.set('id', 'n1');
+    existing.set('title', 'stale');
+    existing.set('folderId', 'old-folder');
+    doc.getMap('notes').set('n1', existing);
+
+    const result = await seedWorkspaceDocFromData(
+      { n1: { id: 'n1', title: 'newer', folderId: 'f2', labels: ['work'], updatedAt: 1700000000000 } },
+      { f2: { id: 'f2', name: 'Work' } },
+      ['work'],
+      { work: '#00ff00' },
+      {},
+      {},
+      new Set(),
+      { mergeExistingNotes: true },
+    );
+
+    const merged = doc.getMap('notes').get('n1');
+    expect(merged).toBe(existing);
+    expect(merged.get('title')).toBe('newer');
+    expect(merged.get('folderId')).toBe('f2');
+    expect(merged.get('labels')).toBeInstanceOf(Y.Array);
+    expect(merged.get('labels').toArray()).toEqual(['work']);
+    expect(merged.get('updatedAt')).toBe(1700000000000);
+    expect(result.updatedNotes).toBe(1);
+    expect(doc.getMap('folders').get('f2').get('name')).toBe('Work');
+    expect(doc.getArray('labels').toArray()).toEqual(['work']);
+  });
 });
 
 describe('adoptDocTitle', () => {

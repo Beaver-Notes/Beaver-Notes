@@ -105,44 +105,53 @@ export async function readWorkspaceMeta(workspaceId) {
  * cannot prove the target is current counts as needing it, because a merge that
  * appends a stored update is harmless while a skipped one loses an edit.
  */
+export function isNewerNote(sourceNote, targetNote) {
+  const mine = Number(sourceNote?.updatedAt);
+  const theirs = Number(targetNote?.updatedAt);
+  if (!Number.isFinite(theirs)) return true;
+  if (!Number.isFinite(mine)) return true;
+  return mine > theirs;
+}
+
+function isNewerMetadata(sourceNote, targetNote) {
+  const mine = Number(sourceNote?.updatedAt);
+  const theirs = Number(targetNote?.updatedAt);
+  return Number.isFinite(mine) && Number.isFinite(theirs) && mine > theirs;
+}
+
 export function newerNoteIds(source, target) {
   const ids = [];
   for (const [id, note] of Object.entries(source?.notes || {})) {
     if (!target?.notes?.[id]) continue;
-    const mine = Number(note?.updatedAt);
-    const theirs = Number(target.notes[id]?.updatedAt);
-    if (!Number.isFinite(mine) || !Number.isFinite(theirs) || mine > theirs) ids.push(id);
+    if (isNewerNote(note, target.notes[id])) ids.push(id);
   }
   return ids;
 }
 
 /**
- * Every folder a note needs, following `parentId` up, in the shape the workspace
- * doc's `folders` map takes. Folders the target already has are left out: a
- * repair fills gaps, it never renames or moves what is already there.
+ * Every folder the source workspace has that the target lacks. A twin archive
+ * is being retired, so empty folders and the folder tree are part of what the
+ * user is keeping; folders with the same id already in the target are left
+ * alone (the active workspace wins a metadata collision).
  */
-function foldersToSeed(notes, allFolders, existingFolders) {
+function foldersToSeed(allFolders, existingFolders) {
   const wanted = {};
-  const add = (id) => {
-    if (!id || wanted[id] || existingFolders?.[id] || !allFolders?.[id]) return;
-    wanted[id] = allFolders[id];
-    add(allFolders[id].parentId);
-  };
-  for (const note of notes) add(note.folderId);
+  for (const [id, folder] of Object.entries(allFolders || {})) {
+    if (!id || existingFolders?.[id] || !folder) continue;
+    wanted[id] = folder;
+  }
   return wanted;
 }
 
-/** Labels the carried notes wear, with their colours, that the target lacks. */
-function labelsToSeed(notes, allColors, existingLabels) {
+/** All source labels and colours the target lacks, not just those on new notes. */
+function labelsToSeed(sourceLabels, allColors, existingLabels, existingColors = {}) {
   const have = new Set(existingLabels || []);
   const labels = [];
   const labelColors = {};
-  for (const note of notes) {
-    for (const name of note.labels || []) {
-      if (!name || have.has(name) || labels.includes(name)) continue;
-      labels.push(name);
-      if (allColors?.[name]) labelColors[name] = allColors[name];
-    }
+  for (const name of sourceLabels || []) {
+    if (!name || labels.includes(name)) continue;
+    if (!have.has(name)) labels.push(name);
+    if (allColors?.[name] && !existingColors?.[name]) labelColors[name] = allColors[name];
   }
   return { labels, labelColors };
 }
@@ -169,32 +178,46 @@ function labelsToSeed(notes, allColors, existingLabels) {
  */
 export async function carryNotesIntoActiveWorkspace(sourceId, noteIds) {
   const ids = [...new Set((Array.isArray(noteIds) ? noteIds : []).filter(Boolean))];
-  if (!sourceId || ids.length === 0) {
+  if (!sourceId) {
     return { ids: [], meta: [], folders: {}, labels: [], labelColors: {} };
   }
 
   const [bodies, source] = await Promise.all([
-    getWorkspaceSnapshots(sourceId, ids),
+    ids.length ? getWorkspaceSnapshots(sourceId, ids) : Promise.resolve({}),
     readWorkspaceMeta(sourceId),
   ]);
   // A note whose body never reached the store (created but never opened) has
   // nothing to carry; skipping it beats creating a card that opens empty.
   const carried = ids.filter((id) => bodies[id] && bodies[id].length > 0);
-  if (carried.length === 0) {
-    return { ids: [], meta: [], folders: {}, labels: [], labelColors: {} };
+  if (carried.length > 0) {
+    await appendBatch(
+      carried,
+      carried.map((id) => bodies[id]),
+      carried.map(() => getDeviceId()),
+    );
   }
 
-  await appendBatch(
-    carried,
-    carried.map((id) => bodies[id]),
-    carried.map(() => getDeviceId()),
-  );
-
   const active = readActiveWorkspaceMeta();
-  const meta = carried
-    .filter((id) => !active.notes[id])
-    .map((id) => source.notes[id] || { id, title: '' });
-  const folders = foldersToSeed(meta, source.folders, active.folders);
-  const { labels, labelColors } = labelsToSeed(meta, source.labelColors, active.labels);
+  // New notes get their full meta. A shared note whose local copy is newer
+  // also carries its meta (title, folder, labels, dates) so the merge is not
+  // body-only and the user's newer metadata is not lost to the stale copy.
+  const meta = [];
+  for (const id of carried) {
+    const sourceNote = source.notes[id];
+    const existing = active.notes[id];
+    if (!existing) {
+      meta.push(sourceNote || { id, title: '' });
+    } else if (sourceNote && isNewerMetadata(sourceNote, existing)) {
+      // Never overwrite an existing note from missing/stale local meta.
+      meta.push(sourceNote);
+    }
+  }
+  const folders = foldersToSeed(source.folders, active.folders);
+  const { labels, labelColors } = labelsToSeed(
+    source.labels,
+    source.labelColors,
+    active.labels,
+    active.labelColors,
+  );
   return { ids: carried, meta, folders, labels, labelColors };
 }

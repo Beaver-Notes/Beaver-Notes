@@ -328,9 +328,11 @@ describe('one device holding two copies of the same notes', () => {
     await resolveWorkspaceTwins({ reason: 'test' });
 
     expect(appendSpy).toHaveBeenCalledWith(['n1'], [new Uint8Array([1, 2, 3])], ['dev-1']);
-    // Metadata is not rewritten for a note the account already has: its title
-    // and dates belong to the account's copy.
-    expect(Object.keys(seedSpy.mock.calls[0][0])).toEqual([]);
+    // A shared note whose local copy is newer carries its metadata too, merged
+    // into the existing account note instead of silently keeping the stale one.
+    expect(Object.keys(seedSpy.mock.calls[0][0])).toEqual(['n1']);
+    expect(seedSpy.mock.calls[0][0].n1.title).toBe('Edited here');
+    expect(seedSpy.mock.calls[0][7]).toEqual({ mergeExistingNotes: true });
   });
 
   it('never archives a workspace whose meta cannot be read', async () => {
