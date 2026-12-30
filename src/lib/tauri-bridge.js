@@ -1,6 +1,6 @@
 import { emit, listen } from '@tauri-apps/api/event';
 import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
-import { bindCloseHandlers, addCloseHandler } from '@/lib/tauri/close-handlers';
+import { bindCloseHandlers, addCloseHandler, bindBackButton } from '@/lib/tauri/close-handlers';
 import {
   buildPath,
   dirnameSync,
@@ -85,5 +85,6 @@ export function onFileOpened(callback) {
 }
 
 bindCloseHandlers();
+bindBackButton();
 
 export { addCloseHandler };

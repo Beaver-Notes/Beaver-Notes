@@ -78,6 +78,8 @@ import { kickRustSync, kickRustDirty } from '@/utils/sync/rust-shim.js';
 
 import { buildMenuContext, pushMenuContext } from '@/utils/ui/menuContext';
 import { useSidebar } from '@/composable/useSidebar';
+import { isAndroidRuntime } from '@/lib/tauri/runtime';
+import { armBackButtonRestoreGuard } from '@/lib/tauri/close-handlers';
 
 // Re-exported here so it stays unit-testable via this module
 // (see src/composable/__tests__/menu-context.spec.js).
@@ -260,6 +262,7 @@ export function useAppShell(onboardingCompleted = true) {
   const route = useRoute();
   const router = useRouter();
   const settingsStorage = useStorage('settings');
+
   const appStore = useAppStore();
 
   useSoundActions();
@@ -1128,7 +1131,15 @@ export function useAppShell(onboardingCompleted = true) {
           lastNoteEdit &&
           (!noteWorkspace || !activeWorkspace || noteWorkspace === activeWorkspace)
         ) {
-          router.push(`/note/${lastNoteEdit}`);
+          // Android: the restored note becomes the only history entry, so the
+          // native back gesture has nothing to go back to. Arm the back-button
+          // guard (registered in the bridge) to route that first press to the
+          // note list instead of the launcher. Other platforms keep the push:
+          // back returns through the history stack like on desktop.
+          router[isAndroidRuntime() ? 'replace' : 'push'](`/note/${lastNoteEdit}`);
+          if (isAndroidRuntime()) {
+            armBackButtonRestoreGuard(() => router.push('/'));
+          }
         }
       } catch (err) {
         console.warn('[app] last-note restore failed:', err);

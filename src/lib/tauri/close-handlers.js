@@ -1,6 +1,51 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { isTauri } from '@tauri-apps/api/core';
+import { isAndroidRuntime } from '@/lib/tauri/runtime';
 
 const closeFnList = [];
+
+// Android back-gesture handler. The native AppPlugin forwards every back press
+// here once a JS listener is registered — until then it does its own
+// canGoBack/exit dance. Route the gesture inside the SPA: when the app was
+// opened straight into the last-edited note (openLastEdited restore), the
+// WebView history holds only that note, so the native default would exit to
+// the launcher — send the user to the note list instead.
+let backButtonBound = false;
+let restoreNavGuard = null;
+
+export function bindBackButton() {
+  if (backButtonBound) return;
+  if (!isTauri() || !isAndroidRuntime()) return;
+  backButtonBound = true;
+  import('@tauri-apps/api/app')
+    .then(({ onBackButtonPress }) =>
+      onBackButtonPress(({ canGoBack }) => {
+        // The boot restore parks the user on a note with an empty history
+        // underneath. While that guard is armed, a back press means "leave the
+        // restored note" — navigate once, then disarm.
+        if (restoreNavGuard) {
+          const guard = restoreNavGuard;
+          restoreNavGuard = null;
+          guard();
+          return;
+        }
+        if (canGoBack) {
+          window.history.back();
+          return;
+        }
+        // No history and no guard: leave the default exit to the native side.
+      }),
+    )
+    .catch((error) => {
+      // A failed registration must not break anything — back keeps the native
+      // default behavior.
+      console.warn('[back-button] listener registration failed:', error);
+    });
+}
+
+export function armBackButtonRestoreGuard(fn) {
+  restoreNavGuard = fn;
+}
 
 export function addCloseHandler(fn) {
   if (!closeFnList.includes(fn)) {
