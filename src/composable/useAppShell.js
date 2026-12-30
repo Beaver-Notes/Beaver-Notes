@@ -389,6 +389,13 @@ export function useAppShell(onboardingCompleted = true) {
     if (viewportHeight > maxVisualViewportHeight) {
       maxVisualViewportHeight = viewportHeight;
     }
+    // Expose the keyboard-driven viewport shrink as a CSS variable so fixed
+    // chrome (note toolbar) can lift above the keyboard even when the native
+    // keyboard event plugin is silent (Android WebView).
+    document.documentElement.style.setProperty(
+      '--visual-viewport-height',
+      `${viewportHeight}px`,
+    );
     const activeElement = document.activeElement;
     const hasEditableFocus = isEditableElement(activeElement);
     const keyboardDelta = maxVisualViewportHeight - viewportHeight;
