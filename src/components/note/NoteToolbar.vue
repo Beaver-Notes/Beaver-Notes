@@ -9,7 +9,13 @@
           ? 'opacity-0 hover:opacity-100 mobile:hidden tablet:hidden'
           : 'opacity-100'
       "
-      :style="[boundsStyle, { bottom: 'var(--app-keyboard-inset-bottom)' }]"
+      :style="[
+        boundsStyle,
+        {
+          bottom:
+            'max(var(--app-keyboard-inset-bottom), calc(100dvh - var(--visual-viewport-height, 100dvh)))',
+        },
+      ]"
     >
       <div
         class="pointer-events-auto relative h-14 max-w-full tablet:max-w-xl overflow-hidden rounded-2xl border bg-white shadow-sm dark:bg-neutral-900 dark:shadow-2xl"
