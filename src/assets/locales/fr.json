@@ -328,6 +328,8 @@
   "useRegex": "Utiliser une expression rationnelle (Alt+R)"
  },
  "settings": {
+  "firstLineTitle": "Première ligne en titre",
+  "firstLineTitleDescription": "Première ligne comme titre : la première ligne de la note devient son titre. Appuyez sur Entrée pour passer au corps.",
   "about": "À propos",
   "aboutDataEncryption": "À propos du chiffrement des données",
   "advancedSettings": "Paramètres avancés",

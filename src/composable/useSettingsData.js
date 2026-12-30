@@ -142,6 +142,15 @@ export function useSettingsData({
     },
   });
 
+  const firstLineTitle = computed({
+    get() {
+      return appStore.setting.firstLineTitle;
+    },
+    set(value) {
+      appStore.setSettingStorage('firstLineTitle', value);
+    },
+  });
+
   const todayDateFormat = ref(getSettingSync('todayDateFormat'));
   const timeFormat = ref(getSettingSync('timeFormat'));
   const hasSyncFolder = computed(() => Boolean(state.syncPath?.trim()));
@@ -766,6 +775,7 @@ export function useSettingsData({
     collapsibleHeading,
     openLastEdited,
     openAfterCreation,
+    firstLineTitle,
     todayDateFormat,
     timeFormat,
     dateFormats,

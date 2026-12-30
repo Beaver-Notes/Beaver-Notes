@@ -328,6 +328,8 @@
   "useRegex": "Usa espressioni regolari (Alt+R)"
  },
  "settings": {
+  "firstLineTitle": "Prima riga come titolo",
+  "firstLineTitleDescription": "Prima riga come titolo: la prima riga della nota diventa il titolo. Premi Invio per passare al corpo.",
   "about": "Informazioni",
   "aboutDataEncryption": "Informazioni sulla crittografia dei dati",
   "advancedSettings": "Impostazioni avanzate",

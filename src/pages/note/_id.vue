@@ -125,7 +125,7 @@
         </button>
       </div>
       <div
-        v-if="!isLocked"
+        v-if="!isLocked && !appStore.setting.firstLineTitle"
         class="editor prose dark:prose-invert max-w-none w-full mb-6 mobile:mb-6"
       >
         <h1
@@ -1315,6 +1315,7 @@ export default {
       id,
       isMobile,
       isFoldableDevice,
+      appStore,
       showBack,
       previousNote,
       backTarget,

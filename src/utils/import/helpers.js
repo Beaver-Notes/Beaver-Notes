@@ -19,6 +19,8 @@ import { buildNotePreview } from '@/utils/note/cardPreview.js';
 import { extractTextFromContent } from '@/utils/note/serializer.js';
 import { ensureKeyReadyForWrite } from '@/utils/crypto/encryption.js';
 import { parseDateValue } from '@/utils/note/timestamps.js';
+import { getSettingSync } from '@/lib/settings.js';
+import { extractFirstLineTitle } from '@/utils/note/firstLineTitle.js';
 
 const _pendingImportNotes = [];
 
@@ -32,9 +34,21 @@ export function addImportedNote(noteStore, payload) {
   });
   const searchText = hidden ? '' : (extractTextFromContent(payload.content) || payload.searchText || '');
 
+  // First-line mode: the first body line IS the title, so a stored
+  // title that differs from it would be glued on top by the open-time
+  // migration — producing a duplicated/junk first line (e.g. the file name
+  // above a real H1). Derive the title from the first line instead so the
+  // invariant holds from creation and no migration fires.
+  let title = payload.title;
+  if (getSettingSync('firstLineTitle') === true) {
+    const derived = extractFirstLineTitle(payload.content);
+    if (derived) title = derived;
+    else if ((payload.title || '').trim()) title = '';
+  }
+
   _pendingImportNotes.push({
     id: payload.id,
-    title: payload.title,
+    title,
     content: payload.content,
     labels: payload.labels || [],
     folderId: payload.folderId || null,

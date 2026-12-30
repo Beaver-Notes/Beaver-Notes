@@ -12,6 +12,7 @@ import {
   localAssetFileName,
 } from '@/utils/assets/paths.js';
 import { extensions, CollapseHeading, heading } from '@/lib/tiptap';
+import { getSettingSync } from '@/lib/settings.js';
 
 const handlers = [];
 
@@ -716,7 +717,15 @@ function renderMarkdownBlocks(nodes, ctx) {
 
 export function buildFrontmatter(note, folderPath) {
   if (!note) return '';
-  const parts = ['---', `title: ${quoteYaml(note.title || 'Untitled')}`];
+  // First-line mode: the first body paragraph IS the title, so the
+  // frontmatter title would duplicate it on every md export/re-import. The
+  // title survives in the body and in note filenames, so it is omitted here.
+  let omitTitle = false;
+  try {
+    omitTitle = getSettingSync('firstLineTitle') === true;
+  } catch {}
+  const parts = ['---'];
+  if (!omitTitle) parts.push(`title: ${quoteYaml(note.title || 'Untitled')}`);
   if (Array.isArray(note.labels) && note.labels.length) {
     parts.push('labels:');
     note.labels.forEach((label) => parts.push(`  - ${quoteYaml(label)}`));

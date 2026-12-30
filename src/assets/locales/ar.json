@@ -328,6 +328,8 @@
   "useRegex": "استخدم التعبيرات النمطية (Alt+R)"
  },
  "settings": {
+  "firstLineTitle": "السطر الأول كعنوان",
+  "firstLineTitleDescription": "السطر الأول كعنوان: يصبح السطر الأول في الملاحظة عنوانها. اضغط Enter للانتقال إلى المتن.",
   "about": "حول",
   "aboutDataEncryption": "حول تشفير البيانات",
   "advancedSettings": "الإعدادات المتقدمة",

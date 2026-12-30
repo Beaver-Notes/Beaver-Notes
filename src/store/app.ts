@@ -8,6 +8,7 @@ interface AppSetting {
   openAfterCreation: boolean;
   soundsEnabled: boolean;
   spotlightEnabled: boolean;
+  firstLineTitle: boolean;
 }
 
 export const useAppStore = defineStore('appStore', () => {
@@ -17,6 +18,7 @@ export const useAppStore = defineStore('appStore', () => {
     openAfterCreation: getSettingSync('openAfterCreation') as boolean,
     soundsEnabled: getSettingSync('soundsEnabled') as boolean,
     spotlightEnabled: getSettingSync('spotlightEnabled') as boolean,
+    firstLineTitle: getSettingSync('firstLineTitle') as boolean,
   });
 
   const loading = ref(false);

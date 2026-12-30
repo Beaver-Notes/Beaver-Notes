@@ -96,6 +96,16 @@
         />
       </settings-row>
       <settings-row
+        control-id="general-first-line-title"
+        :label="translations.settings.firstLineTitle || 'First line as title'"
+        :description="
+          translations.settings.firstLineTitleDescription ||
+          'First-line: the first line of the note becomes its title. Press Enter to move into the body.'
+        "
+      >
+        <ui-switch id="general-first-line-title" v-model="firstLineTitle" />
+      </settings-row>
+      <settings-row
         control-id="general-date-format"
         :description="
           translations.settings.todayDateFormatDescription ||

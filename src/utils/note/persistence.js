@@ -1,3 +1,5 @@
+import { useAppStore } from '@/store/app';
+
 const PERSIST_DELAY_MS = 300;
 
 /**
@@ -11,6 +13,7 @@ export function useNotePersistence({
   labelStore,
   appEncryptedLocked,
 }) {
+  const appStore = useAppStore();
   let pendingPersistTimer = null;
   let pendingPersistNoteId = null;
   let pendingPersistPromise = null;
@@ -91,7 +94,11 @@ export function useNotePersistence({
     });
 
     const currentContent = editor?.getJSON();
-    const currentTitle = titleDiv?.value ?? titleDiv?.innerText ?? '';
+    // First-line mode: the title lives in the first body line, so the
+    // hidden title <h1> must not overwrite the derived title on flush.
+    const currentTitle = appStore.setting.firstLineTitle
+      ? (noteStore.getById(noteId)?.title ?? '')
+      : (titleDiv?.value ?? titleDiv?.innerText ?? '');
     const currentCursorPosition = editor?.state?.selection?.to;
 
     return {

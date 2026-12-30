@@ -32,6 +32,7 @@ import { useNoteSharing } from './useNoteSharing.js';
 import { useWorkspaceStore } from '@/store/workspace';
 import { resolveNoteWorkspaceId, syncSharedNote } from '@/utils/sync/shared-notes.js';
 import { useNoteStore } from '@/store/note';
+import { useAppStore } from '@/store/app';
 import { commands } from '@/lib/tauri/bindings';
 import { speed } from '@/utils/speed.js';
 
@@ -74,6 +75,29 @@ function yFragmentPlainText(fragment) {
   };
   walk(fragment);
   return parts.join(' ');
+}
+
+/**
+ * Plain text of the first top-level block of a Yjs content fragment — the
+ * First-line title source. Returns '' when the fragment is empty.
+ */
+function yFragmentFirstBlockText(fragment) {
+  if (!(fragment instanceof Y.XmlFragment)) return '';
+  const children = fragment.toArray();
+  if (children.length === 0) return '';
+  const parts = [];
+  const walk = (node) => {
+    if (node instanceof Y.XmlText) {
+      parts.push(node.toString());
+    } else if (
+      node instanceof Y.XmlElement ||
+      node instanceof Y.XmlFragment
+    ) {
+      for (const child of node.toArray()) walk(child);
+    }
+  };
+  walk(children[0]);
+  return parts.join('').trim();
 }
 
 async function retryWrite(fn, label) {
@@ -415,20 +439,37 @@ export function useNoteYjs() {
           const text = yFragmentPlainText(currentDoc.getXmlFragment('content'));
           const noteStore = useNoteStore();
           const note = noteStore.data?.[id];
-          if (note && text !== note.searchText) {
-            note.searchText = text;
-            note.updatedAt = Date.now();
-            void commands.retrievalUpsert({
-              id: note.id,
-              title: note.title || '',
-              body: note.searchText || '',
-              labels: Array.isArray(note.labels) ? note.labels : [],
-              folderId: note.folderId ?? null,
-              updatedAt: note.updatedAt || 0,
-              locked: !!note.isLocked || isEncryptedContent(note.content),
-            });
-            const { syncNoteMeta } = await import('@/lib/yjs/workspace-doc.js');
-            syncNoteMeta(note);
+          if (note) {
+            // First-line title: the first body line is the title. Keep
+            // the store/meta mirror in sync so cards, FTS, Spotlight and
+            // exports all see the derived title without a separate field.
+            let firstLineTitle = note.title || '';
+            if (useAppStore().setting.firstLineTitle) {
+              const derived = yFragmentFirstBlockText(
+                currentDoc.getXmlFragment('content'),
+              );
+              if (derived !== note.title) {
+                note.title = derived;
+                firstLineTitle = derived;
+              }
+            }
+            if (text !== note.searchText || firstLineTitle !== note.title) {
+              note.searchText = text;
+              note.updatedAt = Date.now();
+              void commands.retrievalUpsert({
+                id: note.id,
+                title: note.title || '',
+                body: note.searchText || '',
+                labels: Array.isArray(note.labels) ? note.labels : [],
+                folderId: note.folderId ?? null,
+                updatedAt: note.updatedAt || 0,
+                locked: !!note.isLocked || isEncryptedContent(note.content),
+              });
+              const { syncNoteMeta } = await import(
+                '@/lib/yjs/workspace-doc.js'
+              );
+              syncNoteMeta(note);
+            }
           }
         } catch (err) {
           console.warn('[yjs] search index update failed:', err);
@@ -613,6 +654,42 @@ export function useNoteYjs() {
     // The store/meta title is NOT seeded into the collaborative Y.Text here.
     // The title is carried by the workspace meta doc; the first real edit goes
     // through applyTitleDelta, which authors it as a normal diff.
+
+    // First-line migration: when the first-line-title mode is on and the
+    // note still carries a stored title that is not its first body line, fold
+    // the title into a new first paragraph so the derived-title invariant holds
+    // from the first render. Idempotent: after the insert the first line equals
+    // the title, so reopening never duplicates it.
+    // Reads the setting from the localStorage mirror (getSettingSync) instead of
+    // the Pinia store so unit tests that drive load() without an active Pinia
+    // still work; the mirror is seeded from the same kv on boot.
+    const { getSettingSync } = await import('@/lib/settings.js');
+    if (getSettingSync('firstLineTitle') === true) {
+      try {
+        const { useNoteStore } = await import('@/store/note');
+        const noteStore = useNoteStore();
+        const note = noteStore.data?.[noteId];
+        const title = (note?.title || '').trim();
+        const firstLine = yFragmentFirstBlockText(activeDoc.getXmlFragment('content'));
+        if (title && firstLine !== title) {
+          activeDoc.transact(() => {
+            const fragment = activeDoc.getXmlFragment('content');
+            const element = new Y.XmlElement('p');
+            const text = new Y.XmlText();
+            text.insert(0, title);
+            element.insert(0, [text]);
+            fragment.insert(0, [element]);
+          }, 'local');
+          if (note) {
+            note.title = title;
+            const { syncNoteMeta } = await import('@/lib/yjs/workspace-doc.js');
+            syncNoteMeta(note);
+          }
+        }
+      } catch (e) {
+        console.warn('[yjs] first-line-title migration failed:', e);
+      }
+    }
 
     activeDoc.on('update', (update, origin, _doc, transaction) => {
       if (origin === 'load' || origin === 'sync' || origin === 'ws-relay') return;

@@ -328,6 +328,8 @@
   "useRegex": "Dùng regex (Alt+R)"
  },
  "settings": {
+  "firstLineTitle": "Dòng đầu tiên làm tiêu đề",
+  "firstLineTitleDescription": "Dòng đầu làm tiêu đề: dòng đầu tiên của ghi chú trở thành tiêu đề. Nhấn Enter để chuyển vào nội dung.",
   "about": "Giới thiệu",
   "aboutDataEncryption": "Giới thiệu mã hóa dữ liệu",
   "advancedSettings": "Cài đặt nâng cao",

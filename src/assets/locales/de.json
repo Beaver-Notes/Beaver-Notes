@@ -328,6 +328,8 @@
   "useRegex": "Reguläre Ausdrücke verwenden (Alt+R)"
  },
  "settings": {
+  "firstLineTitle": "Erste Zeile als Titel",
+  "firstLineTitleDescription": "Erste Zeile als Titel: Die erste Zeile der Notiz wird ihr Titel. Mit Enter geht es in den Text.",
   "about": "Über",
   "aboutDataEncryption": "Über die Datenverschlüsselung",
   "advancedSettings": "Erweiterte Einstellungen",
