@@ -623,19 +623,111 @@ fn parse_apple_note_block(block: &str) -> Result<ImportNotePayload, AppError> {
     };
 
     let title = read_line("TITLE:");
+    // The source format repeats the note title as the first line of its HTML
+    // body, so a faithful import would render it twice (field + first body
+    // line). Strip the leading title paragraph from the body to keep the body
+    // clean; the title stays in the dedicated field.
+    let body_trimmed = strip_leading_title_paragraph(body, &title);
     Ok(ImportNotePayload {
         title: if title.is_empty() {
             "Untitled".into()
         } else {
             title
         },
-        content: body.trim().to_string(),
+        content: body_trimmed,
         labels: vec![],
         folder: read_line("FOLDER:"),
         created_at: parse_apple_notes_timestamp(&read_line("CREATED:")),
         updated_at: parse_apple_notes_timestamp(&read_line("MODIFIED:")),
         resources: vec![],
     })
+}
+
+/// Remove the first block-level element of `body` when its plain text equals
+/// `title` (case-insensitive, whitespace-normalized). These bodies start with
+/// `<div><div>Title</div>...`; dropping that one block removes the visible
+/// duplicate without touching the rest of the note. Returns the original body
+/// unchanged when no leading block matches.
+fn strip_leading_title_paragraph(body: &str, title: &str) -> String {
+    let title = title.trim();
+    if title.is_empty() {
+        return body.trim().to_string();
+    }
+    let trimmed = body.trim_start();
+    // Only act on HTML bodies; leave plain text untouched.
+    if !trimmed.starts_with('<') {
+        return trimmed.to_string();
+    }
+    // Find the first block element (div/p/h1..h6) and its closing tag.
+    let (open, tag) = match find_first_block_open(trimmed) {
+        Some(pair) => pair,
+        None => return trimmed.to_string(),
+    };
+    let close_tag = format!("</{tag}>");
+    let Some(close_rel) = trimmed[open..].find(&close_tag) else {
+        return trimmed.to_string();
+    };
+    let block_end = open + close_rel + close_tag.len();
+    let block = &trimmed[open..block_end];
+    let block_text = strip_html_tags(block);
+    if normalize_for_compare(&block_text) == normalize_for_compare(title) {
+        return trimmed[block_end..].trim_start().to_string();
+    }
+    trimmed.to_string()
+}
+
+/// Locate the first top-level `<div|p|h1..h6 ...>` opening tag, returning its
+/// byte offset and tag name.
+fn find_first_block_open(html: &str) -> Option<(usize, String)> {
+    let bytes = html.as_bytes();
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'<' {
+            // Skip comments.
+            if html[i..].starts_with("<!--") {
+                i += 4;
+                while i + 3 < bytes.len() && &html[i..i + 4] != "-->" {
+                    i += 1;
+                }
+                i += 3;
+                continue;
+            }
+            let mut j = i + 1;
+            while j < bytes.len() && (bytes[j].is_ascii_alphabetic()) {
+                j += 1;
+            }
+            let tag = html[i + 1..j].to_lowercase();
+            if matches!(tag.as_str(), "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+            {
+                return Some((i, tag));
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Crude tag stripper for comparison purposes (no attribute/CDATA fidelity
+/// needed — we only compare plain text against the title).
+fn strip_html_tags(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Normalize text for title comparison: collapse whitespace, trim.
+fn normalize_for_compare(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[tauri::command]

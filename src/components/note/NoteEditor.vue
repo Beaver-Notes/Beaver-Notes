@@ -62,6 +62,7 @@ import { canEdit } from '@/utils/permissions';
 import VersionPreview from '@/lib/tiptap/exts/version-preview';
 import { virtualizeTopLevelFor } from '@/lib/tiptap/virtualize';
 import LiveCollab from '@/lib/tiptap/exts/live-collab';
+import { FirstLineTitle } from '@/lib/tiptap/exts/first-line-title';
 import { NodeRangeSelection } from '@tiptap/extension-node-range';
 import { DragHandle } from '@tiptap/extension-drag-handle-vue-3';
 import { useAppStore } from '../../store/app';
@@ -276,6 +277,7 @@ export default {
         : heading
     );
     exts.push(VersionPreview);
+    exts.push(FirstLineTitle);
     // Live (Google-Docs-style) attribution for remote websocket edits. Stays
     // editable and does NOT touch the async review/banner path.
     exts.push(
@@ -493,6 +495,28 @@ export default {
         }
       });
     }
+
+    // First-line first-line title: toggle the decoration with the
+    // setting. The plugin re-reads `storage.enabled` on every transaction, so
+    // flipping it only needs a redraw. The editor is created asynchronously by
+    // useEditor, so an immediate watch would run before `editor.value` exists
+    // and the setting would never apply on first open — seed it from mount.
+    function applyFirstLineTitleSetting() {
+      const storage = editor.value?.storage.firstLineTitle;
+      if (!storage) return;
+      storage.setEnabled(appStore.setting.firstLineTitle);
+      storage.placeholder = translations.editor?.untitledNote || '';
+      editor.value?.view?.dispatch((tr) => tr.setMeta('addToHistory', false));
+    }
+    onMounted(() => {
+      applyFirstLineTitleSetting();
+    });
+    watch(
+      () => appStore.setting.firstLineTitle,
+      () => {
+        applyFirstLineTitleSetting();
+      },
+    );
 
     function destroyEditor({ defer = false } = {}) {
       const instance = editor.value;

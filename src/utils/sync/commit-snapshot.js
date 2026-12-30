@@ -62,10 +62,33 @@ async function snapshotFromDoc(doc) {
     // Title-first as Y.Text (useNoteYjs stores it so): whichever accessor runs
     // first binds unintegrated update items, so Text must win over XmlFragment.
     let title = '';
-    try {
-      const ytext = doc.getText('title');
-      title = ytext.toString() || '';
-    } catch {}
+    // First-line mode: the title is derived from the first body line,
+    // not the standalone Y.Text — capture it from content instead. Reads the
+    // setting from the localStorage mirror so unit tests without an active
+    // Pinia still work.
+    const { getSettingSync } = await import('@/lib/settings.js');
+    if (getSettingSync('firstLineTitle') === true && contentFrag.length > 0) {
+      try {
+        const json = await yXmlFragmentToProsemirrorJSON(contentFrag);
+        const first = json?.content?.[0];
+        if (first) {
+          const parts = [];
+          const walk = (node) => {
+            if (!node) return;
+            if (node.type === 'text') parts.push(node.text || '');
+            for (const child of node.content || []) walk(child);
+          };
+          walk(first);
+          title = parts.join('').trim();
+        }
+      } catch {}
+    }
+    if (!title) {
+      try {
+        const ytext = doc.getText('title');
+        title = ytext.toString() || '';
+      } catch {}
+    }
     if (!title) {
       try {
         const titleFrag = doc.getXmlFragment('title');

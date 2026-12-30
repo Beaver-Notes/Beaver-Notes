@@ -328,6 +328,8 @@
   "useRegex": "使用正则表达式 (Alt+R)"
  },
  "settings": {
+  "firstLineTitle": "首行作标题",
+  "firstLineTitleDescription": "首行作为标题：笔记的第一行将成为标题。按 Enter 键进入正文。",
   "about": "关于",
   "aboutDataEncryption": "关于数据加密",
   "advancedSettings": "高级设置",

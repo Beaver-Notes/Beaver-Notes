@@ -328,6 +328,8 @@
   "useRegex": "Usar regex (Alt+R)"
  },
  "settings": {
+  "firstLineTitle": "Primeira linha como título",
+  "firstLineTitleDescription": "Primeira linha como título: a primeira linha da nota se torna o título. Pressione Enter para ir para o corpo.",
   "about": "Sobre",
   "aboutDataEncryption": "Sobre criptografia de dados",
   "advancedSettings": "Configurações avançadas",

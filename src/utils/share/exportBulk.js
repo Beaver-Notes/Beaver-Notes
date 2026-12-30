@@ -38,6 +38,16 @@ import {
   buildWebPageCss,
 } from '@/utils/share/export/css';
 import { HIGHLIGHT_RGBA } from '@/utils/share/export/highlight';
+import { getSettingSync } from '@/lib/settings.js';
+
+/**
+ * First-line mode: the first body block already IS the title, so a
+ * separate export title <h1> would print it twice. The cloned editor DOM
+ * carries the first line, so the extra heading is suppressed.
+ */
+function exportTitleDuplicateSuppressed() {
+  return getSettingSync('firstLineTitle') === true;
+}
 
 export async function chooseRootExportDir(title) {
   const { canceled, filePaths = [] } = await chooseExportDirectory(title);
@@ -468,7 +478,7 @@ export async function exportAllHTML(onProgress) {
 </head>
 <body>
   <div class="export-root prose prose-stone max-w-none">
-    <h1 class="export-title">${title}</h1>
+    ${exportTitleDuplicateSuppressed() ? '' : `<h1 class="export-title">${title}</h1>`}
     ${htmlBody}
   </div>
 </body>
@@ -1153,7 +1163,7 @@ export async function buildWebExportDocument(editor, options = {}) {
 </head>
 <body>
   ${
-    title && title !== 'Untitled'
+    title && title !== 'Untitled' && !exportTitleDuplicateSuppressed()
       ? `<h1 class="export-title" dir="auto">${escapeHtml(title)}</h1>`
       : ''
   }

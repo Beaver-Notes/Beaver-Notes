@@ -328,6 +328,8 @@
   "useRegex": "Gebruik regex (Alt+R)"
  },
  "settings": {
+  "firstLineTitle": "Eerste regel als titel",
+  "firstLineTitleDescription": "Eerste regel als titel: de eerste regel van de notitie wordt de titel. Druk op Enter om naar de tekst te gaan.",
   "about": "Over",
   "aboutDataEncryption": "Over gegevensversleuteling",
   "advancedSettings": "Geavanceerde instellingen",

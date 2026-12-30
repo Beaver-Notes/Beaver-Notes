@@ -323,6 +323,8 @@
   "useRegex": "שימוש בביטוי רגולרי (Alt+R)"
  },
  "settings": {
+  "firstLineTitle": "השורה הראשונה ככותרת",
+  "firstLineTitleDescription": "שורה ראשונה ככותרת: השורה הראשונה של הפתק הופכת לכותרת שלו. לחץ Enter למעבר לגוף.",
   "about": "על אודות",
   "aboutDataEncryption": "על הצפנת הנתונים",
   "advancedSettings": "הגדרות מתקדמות",

@@ -199,9 +199,23 @@ async function processImportedNote(noteData, router, folderId = null) {
         ? noteData.isLocked
         : !!(noteData.lockedNotes && noteData.lockedNotes[noteId]);
     const content = sanitizeNoteContent(noteData.content);
+    // First-line mode: derive the title from the first body line. A
+    // stored title that differs would be glued on top by the open-time
+    // migration, duplicating it; a BEA exported from the new mode always has
+    // title === first line, so this is a no-op for those.
+    let title = noteData.title;
+    try {
+      const { getSettingSync } = await import('@/lib/settings.js');
+      if (getSettingSync('firstLineTitle') === true) {
+        const { extractFirstLineTitle } = await import(
+          '@/utils/note/firstLineTitle.js'
+        );
+        title = extractFirstLineTitle(content) || '';
+      }
+    } catch {}
     const notePayload = {
       id: noteId,
-      title: noteData.title,
+      title,
       content,
       labels: noteData.labels || [],
       folderId,

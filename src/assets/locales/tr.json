@@ -328,6 +328,8 @@
   "useRegex": "Regex kullan (Alt+R)"
  },
  "settings": {
+  "firstLineTitle": "Başlık olarak ilk satır",
+  "firstLineTitleDescription": "İlk satır başlık olarak: notun ilk satırı başlığı olur. Gövdeye geçmek için Enter'a basın.",
   "about": "Hakkında",
   "aboutDataEncryption": "Veri şifreleme hakkında",
   "advancedSettings": "Gelişmiş Seçenekler",

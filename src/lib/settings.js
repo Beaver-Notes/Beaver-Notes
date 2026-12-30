@@ -110,6 +110,13 @@ const settingDefs = {
     defaultValue: false,
     parse: (value) => value === true || value === 'true',
   },
+  // First-line titles: the first line of the note body IS the title.
+  // Off by default; the separate title <h1> stays the source of truth when off.
+  firstLineTitle: {
+    legacyKey: 'firstLineTitle',
+    defaultValue: false,
+    parse: (value) => value === true || value === 'true',
+  },
   toolbarConfig: {
     legacyKey: 'toolbarConfig',
     defaultValue: null,
