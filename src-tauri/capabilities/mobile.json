@@ -10,6 +10,7 @@
     "pdf-render:allow-render",
     "core:webview:default",
     "core:webview:allow-print",
+    "core:app:allow-exit",
     "scoped-storage:default",
     "fs:default",
     "opener:default",

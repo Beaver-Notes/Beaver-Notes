@@ -33,7 +33,12 @@ export function bindBackButton() {
           window.history.back();
           return;
         }
-        // No history and no guard: leave the default exit to the native side.
+        // No history and no guard: the native default would exit, but with a
+        // JS listener registered the native side no longer runs it — exit
+        // through the app plugin so the gesture still closes the app.
+        import('@tauri-apps/api/app')
+          .then(({ exit }) => exit(0))
+          .catch(() => {});
       }),
     )
     .catch((error) => {
